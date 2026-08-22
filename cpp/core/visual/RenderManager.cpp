@@ -8,6 +8,7 @@ typedef krkr::PixelFormat CCPixelFormat;
 #include <assert.h>
 #include <algorithm>
 #include "ThreadIntf.h"
+#include <mutex>
 #include "argb.h"
 extern "C" {
 #include <stdint.h>
@@ -337,25 +338,32 @@ bool tTVPBitmap::Is8bit() const {
 #endif
 //---------------------------------------------------------------------------
 
+static std::mutex _textureDeleteMutex;
 static std::vector<iTVPTexture2D *> _toDeleteTextures;
 
 void iTVPTexture2D::RecycleProcess() {
-    if(_toDeleteTextures.empty())
-        return;
-    for(iTVPTexture2D *tex : _toDeleteTextures) {
+    std::vector<iTVPTexture2D *> toDelete;
+    {
+        std::lock_guard<std::mutex> lock(_textureDeleteMutex);
+        if(_toDeleteTextures.empty())
+            return;
+        toDelete.swap(_toDeleteTextures);
+    }
+    for(iTVPTexture2D *tex : toDelete) {
         delete tex;
     }
-    _toDeleteTextures.clear();
-    glFlush();
 }
 static tTVPAtExit TVPReleaseTexture2D(TVP_ATEXIT_PRI_RELEASE + 500,
                                       iTVPTexture2D::RecycleProcess);
 
 void iTVPTexture2D::Release() {
-    if(RefCount == 1)
+    std::lock_guard<std::mutex> lock(_textureDeleteMutex);
+    if(RefCount <= 1) {
+        RefCount = 0;
         _toDeleteTextures.push_back(this);
-    else
+    } else {
         --RefCount;
+    }
 }
 
 class iTVPSoftwareTexture2D : public iTVPTexture2D {
