@@ -34,75 +34,14 @@ iTJSDispatch2 *ResolveLayerTreeOwnerBase(iTJSDispatch2 *base) {
 
 static iTJSDispatch2 *GetSeparateAdaptorRenderTarget(motion::SeparateLayerAdaptor *adaptor) {
     if(!adaptor) return nullptr;
-    if(adaptor->getTarget()) return adaptor->getTarget();
-
     auto *owner = adaptor->getOwner();
     if(!owner) return nullptr;
 
-    tTJSVariant windowVar;
-    iTJSDispatch2 *windowObj = owner;
-    if(TJS_SUCCEEDED(owner->PropGet(0, TJS_W("window"), nullptr, &windowVar, owner)) &&
-       windowVar.Type() == tvtObject && windowVar.AsObjectNoAddRef()) {
-        windowObj = windowVar.AsObjectNoAddRef();
-    }
+    // Ensure owner layer type is ltAlpha (not ltBinder) so Kirikiri compositor renders it!
+    tTJSVariant typeVal(static_cast<tjs_int>(2)); // ltAlpha = 2
+    owner->PropSet(TJS_MEMBERENSURE, TJS_W("type"), nullptr, &typeVal, owner);
 
-    tTJSVariant parentVar;
-    if(TJS_FAILED(owner->PropGet(0, TJS_W("primaryLayer"), nullptr, &parentVar, owner)) ||
-       parentVar.Type() != tvtObject || !parentVar.AsObjectNoAddRef()) {
-        if(TJS_FAILED(windowObj->PropGet(0, TJS_W("primaryLayer"), nullptr, &parentVar, windowObj)) ||
-           parentVar.Type() != tvtObject || !parentVar.AsObjectNoAddRef()) {
-            return owner;
-        }
-    }
-
-    iTJSDispatch2 *global = TVPGetScriptDispatch();
-    if(!global) return owner;
-
-    tTJSVariant layerClassVar;
-    if(TJS_FAILED(global->PropGet(0, TJS_W("Layer"), nullptr, &layerClassVar, global)) ||
-       layerClassVar.Type() != tvtObject || !layerClassVar.AsObjectNoAddRef()) {
-        global->Release();
-        return owner;
-    }
-
-    iTJSDispatch2 *layerClass = layerClassVar.AsObjectNoAddRef();
-    tTJSVariant args[2] = { tTJSVariant(windowObj, windowObj),
-                            tTJSVariant(parentVar.AsObjectNoAddRef(), parentVar.AsObjectNoAddRef()) };
-    tTJSVariant *argv[] = { &args[0], &args[1] };
-    iTJSDispatch2 *layerObj = nullptr;
-    const auto hr = layerClass->CreateNew(0, nullptr, nullptr, &layerObj, 2, argv, layerClass);
-    global->Release();
-    if(TJS_FAILED(hr) || !layerObj) {
-        return owner;
-    }
-
-    auto syncProp = [&](const tjs_char *name) {
-        tTJSVariant value;
-        if(TJS_SUCCEEDED(owner->PropGet(0, name, nullptr, &value, owner))) {
-            layerObj->PropSet(TJS_MEMBERENSURE, name, nullptr, &value, layerObj);
-        }
-    };
-    syncProp(TJS_W("left"));
-    syncProp(TJS_W("top"));
-    syncProp(TJS_W("width"));
-    syncProp(TJS_W("height"));
-    syncProp(TJS_W("visible"));
-    syncProp(TJS_W("opacity"));
-    syncProp(TJS_W("name"));
-
-    // Prevent the render target from intercepting mouse events;
-    // hitThreshold=256 makes hit test always fail (max alpha is 255)
-    tTJSVariant htVal(static_cast<tjs_int>(256));
-    layerObj->PropSet(TJS_MEMBERENSURE, TJS_W("hitThreshold"), nullptr, &htVal, layerObj);
-
-    // Ensure the owner AnimKAGLayer passes hit test even without its own bitmap;
-    // hitThreshold=0 means bounds-only checking (no alpha test needed)
-    tTJSVariant ownerHtVal(static_cast<tjs_int>(0));
-    owner->PropSet(TJS_MEMBERENSURE, TJS_W("hitThreshold"), nullptr, &ownerHtVal, owner);
-
-    adaptor->setTarget(layerObj);
-    layerObj->Release();
-    return adaptor->getTarget() ? adaptor->getTarget() : owner;
+    return owner;
 }
 
 static tjs_error SeparateLayerAdaptor_getWidth(tTJSVariant *r, tjs_int, tTJSVariant **,
