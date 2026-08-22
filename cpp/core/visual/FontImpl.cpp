@@ -142,6 +142,15 @@ static int TVPInternalEnumFonts(
                 info.Index = i;
                 info.Getter = getter;
                 TVPFontNames.Add(fontname, info);
+
+                if(fontface->style_name) {
+                    ttstr stylename;
+                    TVPEncodeUTF8ToUTF16(stylename, std::string(fontface->style_name));
+                    if(!stylename.IsEmpty()) {
+                        ttstr fullname = fontname + TJS_W(" ") + stylename;
+                        TVPFontNames.Add(fullname, info);
+                    }
+                }
             }
             ++faceCount;
         }
@@ -405,6 +414,13 @@ TVPFontNamePathInfo *TVPFindFont(const ttstr &fontname) {
     }
     if(!info) {
         info = TVPFontNames.Find(fontname);
+    }
+    if(!info && !fontname.IsEmpty()) {
+        tjs_int space_idx = fontname.Find(TJS_W(' '));
+        if(space_idx >= 0) {
+            ttstr family = fontname.SubString(0, space_idx);
+            info = TVPFontNames.Find(family);
+        }
     }
     return info;
 }

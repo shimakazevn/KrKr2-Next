@@ -545,6 +545,11 @@ static tjs_error EmotePlayer_setMaskMode(tTJSVariant *, tjs_int count, tTJSVaria
     return TJS_S_OK;
 }
 
+static tjs_error EmotePlayer_getLoopTime(tTJSVariant *r, tjs_int, tTJSVariant **, iTJSDispatch2 *) {
+    if(r) *r = tTJSVariant(static_cast<tjs_int>(-1));
+    return TJS_S_OK;
+}
+
 NCB_REGISTER_SUBCLASS_DELAY(EmotePlayer) {
     NCB_CONSTRUCTOR((ResourceManager));
     NCB_PROPERTY(useD3D, getUseD3D, setUseD3D);
@@ -553,6 +558,8 @@ NCB_REGISTER_SUBCLASS_DELAY(EmotePlayer) {
     // Reuse Player methods since EmotePlayer inherits from Player and GetPlayerInstance supports it
     NCB_PROPERTY_RAW_CALLBACK_RO(playing, Player_getPlaying, 0);
     NCB_PROPERTY_RAW_CALLBACK_RO(allplaying, Player_getAllplaying, 0);
+    NCB_PROPERTY_RAW_CALLBACK_RO(animating, Player_getPlaying, 0);
+    NCB_PROPERTY_RAW_CALLBACK_RO(loopTime, EmotePlayer_getLoopTime, 0);
     NCB_PROPERTY_RAW_CALLBACK(motion, Player_getMotion, Player_setMotion, 0);
     NCB_PROPERTY_RAW_CALLBACK(chara, Player_getChara, Player_setChara, 0);
     NCB_PROPERTY_RAW_CALLBACK(tickCount, Player_getTickCount, Player_setTickCount, 0);
@@ -562,6 +569,7 @@ NCB_REGISTER_SUBCLASS_DELAY(EmotePlayer) {
     NCB_METHOD_RAW_CALLBACK(play, Player_play, 0);
     NCB_METHOD_RAW_CALLBACK(stop, Player_stop, 0);
     NCB_METHOD_RAW_CALLBACK(progress, Player_progress, 0);
+    NCB_METHOD_RAW_CALLBACK(skip, Player_skipToSync, 0);
     NCB_METHOD_RAW_CALLBACK(skipToSync, Player_skipToSync, 0);
     NCB_METHOD_RAW_CALLBACK(setDrawAffineTranslateMatrix, Player_setDrawAffineTranslateMatrix, 0);
     NCB_METHOD_RAW_CALLBACK(setCoord, Player_setCoord, 0);
@@ -630,6 +638,18 @@ public:
         return TJS_S_OK;
     }
 
+    static tjs_error getMaskModeAlpha(tTJSVariant *r, tjs_int, tTJSVariant **,
+                                      iTJSDispatch2 *) {
+        if(r) *r = tTJSVariant(static_cast<tjs_int>(0));
+        return TJS_S_OK;
+    }
+
+    static tjs_error getMaskModeAdd(tTJSVariant *r, tjs_int, tTJSVariant **,
+                                    iTJSDispatch2 *) {
+        if(r) *r = tTJSVariant(static_cast<tjs_int>(1));
+        return TJS_S_OK;
+    }
+
     static tjs_error getShapeTypeQuad(tTJSVariant *r, tjs_int, tTJSVariant **,
                                       iTJSDispatch2 *) {
         if(r) *r = tTJSVariant(static_cast<tjs_int>(3));
@@ -669,6 +689,8 @@ NCB_REGISTER_CLASS(Motion) {
     NCB_PROPERTY_RAW_CALLBACK_RO(ShapeTypeCircle, Motion::getShapeTypeCircle, TJS_STATICMEMBER);
     NCB_PROPERTY_RAW_CALLBACK_RO(ShapeTypeRect, Motion::getShapeTypeRect, TJS_STATICMEMBER);
     NCB_PROPERTY_RAW_CALLBACK_RO(ShapeTypeQuad, Motion::getShapeTypeQuad, TJS_STATICMEMBER);
+    NCB_PROPERTY_RAW_CALLBACK_RO(MaskModeAlpha, Motion::getMaskModeAlpha, TJS_STATICMEMBER);
+    NCB_PROPERTY_RAW_CALLBACK_RO(MaskModeAdd, Motion::getMaskModeAdd, TJS_STATICMEMBER);
     NCB_SUBCLASS(ResourceManager, ResourceManager);
     NCB_SUBCLASS(Player, Player);
     NCB_SUBCLASS(EmotePlayer, EmotePlayer);
