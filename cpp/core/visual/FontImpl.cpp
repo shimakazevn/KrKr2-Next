@@ -143,14 +143,25 @@ static int TVPInternalEnumFonts(
                 info.Getter = getter;
                 TVPFontNames.Add(fontname, info);
 
+                if(TVPDefaultFontName.IsEmpty() && !fontname.IsEmpty()) {
+                    TVPDefaultFontName = fontname;
+                }
+
                 if(fontface->style_name) {
                     ttstr stylename;
                     TVPEncodeUTF8ToUTF16(stylename, std::string(fontface->style_name));
                     if(!stylename.IsEmpty()) {
                         ttstr fullname = fontname + TJS_W(" ") + stylename;
                         TVPFontNames.Add(fullname, info);
+                        if(fullname.IndexOf(TJS_W("Medium")) >= 0 || fullname.IndexOf(TJS_W("Signika")) >= 0) {
+                            TVPDefaultFontName = fullname;
+                        }
                     }
                 }
+
+                TVPFontNames.Add(TJS_W("user"), info);
+                TVPFontNames.Add(TJS_W("default"), info);
+                TVPFontNames.Add(TJS_W("system"), info);
             }
             ++faceCount;
         }
@@ -421,6 +432,12 @@ TVPFontNamePathInfo *TVPFindFont(const ttstr &fontname) {
             ttstr family = fontname.SubString(0, space_idx);
             info = TVPFontNames.Find(family);
         }
+    }
+    if(!info) {
+        info = TVPFontNames.Find(TJS_W("user"));
+    }
+    if(!info && !TVPDefaultFontName.IsEmpty()) {
+        info = TVPFontNames.Find(TVPDefaultFontName);
     }
     return info;
 }

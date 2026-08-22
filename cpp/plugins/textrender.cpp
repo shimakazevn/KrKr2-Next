@@ -75,7 +75,7 @@ static bool is_word_break_char(tjs_char ch) {
 struct TextRenderState {
   bool bold = false;
   bool italic = false;
-  tjs_ustring face{TJS_W("user")};
+  tjs_ustring face{TJS_W("Signika Negative Medium")};
   int fontSize = 24;
   RgbColor chColor = 0xffffff;
   int rubySize = 10;
