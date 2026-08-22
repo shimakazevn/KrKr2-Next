@@ -416,7 +416,7 @@ TVPFontNamePathInfo *TVPFindFont(const ttstr &fontname) {
         info = TVPFontNames.Find(fontname);
     }
     if(!info && !fontname.IsEmpty()) {
-        tjs_int space_idx = fontname.Find(TJS_W(' '));
+        tjs_int space_idx = fontname.IndexOf(TJS_W(' '));
         if(space_idx >= 0) {
             ttstr family = fontname.SubString(0, space_idx);
             info = TVPFontNames.Find(family);
