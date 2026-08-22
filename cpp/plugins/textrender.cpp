@@ -63,6 +63,15 @@ static bool ustring_contains(const tjs_ustring &s, tjs_char ch) {
   return s.find(ch) != tjs_ustring::npos;
 }
 
+static bool is_word_break_char(tjs_char ch) {
+  if (ch == ' ' || ch == '\t' || ch == '\n' || ch == '\r') return true;
+  if (ch >= 0x2E80 && ch <= 0x9FFF) return true;
+  if (ch >= 0x3040 && ch <= 0x30FF) return true;
+  if (ch >= 0xAC00 && ch <= 0xD7AF) return true;
+  if (ch >= 0xFF00 && ch <= 0xFFEF) return true;
+  return false;
+}
+
 struct TextRenderState {
   bool bold = false;
   bool italic = false;
@@ -485,6 +494,31 @@ bool TextRenderBase::render(tTJSString text, int autoIndent, int diff, int all, 
         read_integer(text, i, value);
         break;
       }
+      case 'l': {
+        tjs_ustring linkname;
+        while (true) {
+          if (!readchar(text, i, ch)) break;
+          if (ch == ';') break;
+          linkname += ch;
+        }
+        break;
+      }
+      case 'L': {
+        if (i + 1 < len && text[i + 1] == ';') {
+          tjs_char dummy;
+          readchar(text, i, dummy);
+        }
+        break;
+      }
+      case 'D': {
+        tjs_ustring waitstr;
+        while (true) {
+          if (!readchar(text, i, ch)) break;
+          if (ch == ';') break;
+          waitstr += ch;
+        }
+        break;
+      }
       case 'r': m_state = m_default; m_fontDirty = true; break;
       case '0': case '1': case '2': case '3': case '4':
       case '5': case '6': case '7': case '8': case '9': {
@@ -524,6 +558,7 @@ bool TextRenderBase::render(tTJSString text, int autoIndent, int diff, int all, 
     }
     case '#': {
       RgbColor colour = 0x00;
+      bool has_digits = false;
       while (true) {
         if (!readchar(text, i, ch))
           TVPThrowExceptionMessage(TJS_W("TextRenderBase: parse error in color #"));
@@ -533,8 +568,14 @@ bool TextRenderBase::render(tTJSString text, int autoIndent, int diff, int all, 
         else if ('A' <= ch && ch <= 'F') c = 0x0a + static_cast<RgbColor>(ch - 'A');
         else if ('a' <= ch && ch <= 'f') c = 0x0a + static_cast<RgbColor>(ch - 'a');
         colour = (colour << 4) | c;
+        has_digits = true;
       }
-      m_state.chColor = colour;
+      if (has_digits) {
+        if (colour > 0xffffff) colour &= 0x00ffffff;
+        m_state.chColor = colour;
+      } else {
+        m_state.chColor = m_default.chColor;
+      }
       break;
     }
     case '&': {
@@ -586,7 +627,7 @@ void TextRenderBase::pushCharacter(tjs_char ch) {
   else if (isFollowingChar) current = kTextRenderModeFollowing;
   else current = kTextRenderModeNormal;
 
-  if (m_mode == kTextRenderModeFollowing || m_mode != kTextRenderModeLeading) {
+  if (is_word_break_char(ch) || isLeadingChar || isFollowingChar) {
     flush();
   }
 
@@ -628,26 +669,34 @@ void TextRenderBase::pushCharacter(tjs_char ch) {
 
   m_mode = current;
   m_isBeginningOfLine = false;
+
+  if (is_word_break_char(ch)) {
+    flush();
+  }
 }
 
 void TextRenderBase::flush(bool force) {
   if (m_buffer.empty()) return;
+
+  if (!force) {
+    int total_w = 0;
+    for (const auto &ch : m_buffer) {
+      total_w += ch.cw + m_state.pitch;
+    }
+    if (m_x + total_w > m_boxWidth && m_x > m_indent && total_w <= m_boxWidth) {
+      performLinebreak();
+    }
+  }
 
   auto x = m_x;
   for (auto &ch : m_buffer) {
     auto advance_width = ch.cw;
     auto new_x = advance_width + x + m_state.pitch;
 
-    if (m_boxWidth < new_x) {
-      if (force) {
-        performLinebreak();
-        x = m_x;
-        new_x = advance_width + x + m_state.pitch;
-      } else {
-        performLinebreak();
-        flush(true);
-        return;
-      }
+    if (m_boxWidth < new_x && x > m_indent) {
+      performLinebreak();
+      x = m_x;
+      new_x = advance_width + x + m_state.pitch;
     }
     ch.x = x;
     ch.y = m_y;
