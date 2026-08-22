@@ -415,8 +415,29 @@ void TVPInitFontNames() {
     }
 }
 //---------------------------------------------------------------------------
+//---------------------------------------------------------------------------
 TVPFontNamePathInfo *TVPFindFont(const ttstr &fontname) {
-    // check existence of font
+    // Scan game storage fonts if archives were mounted after startup
+    static bool gameFontsScanned = false;
+    if(!gameFontsScanned) {
+        static const tjs_char *game_fonts[] = {
+            TJS_W("SignikaNegative-Medium.ttf"),
+            TJS_W("SignikaNegative-Regular.ttf"),
+            TJS_W("SignikaNegative-SemiBold.ttf"),
+            TJS_W("SignikaNegative-Bold.ttf"),
+            TJS_W("SignikaNegative-Light.ttf"),
+            TJS_W("MTLc3m.ttf"),
+            TJS_W("MTLmr3m.ttf"),
+            nullptr
+        };
+        for(const tjs_char **gf = game_fonts; *gf; ++gf) {
+            if(TVPIsExistentStorageNoSearch(*gf)) {
+                TVPEnumFontsProc(*gf);
+                gameFontsScanned = true;
+            }
+        }
+    }
+
     TVPInitFontNames();
 
     TVPFontNamePathInfo *info = nullptr;
@@ -432,6 +453,19 @@ TVPFontNamePathInfo *TVPFindFont(const ttstr &fontname) {
             ttstr family = fontname.SubString(0, space_idx);
             info = TVPFontNames.Find(family);
         }
+    }
+    if(!info && !fontname.IsEmpty()) {
+        ttstr ttf_name = fontname + TJS_W(".ttf");
+        if(TVPIsExistentStorageNoSearch(ttf_name)) {
+            TVPEnumFontsProc(ttf_name);
+            info = TVPFontNames.Find(fontname);
+        }
+    }
+    if(!info) {
+        info = TVPFontNames.Find(TJS_W("Signika Negative Medium"));
+    }
+    if(!info) {
+        info = TVPFontNames.Find(TJS_W("Signika Negative"));
     }
     if(!info) {
         info = TVPFontNames.Find(TJS_W("user"));
