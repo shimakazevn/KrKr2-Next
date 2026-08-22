@@ -186,94 +186,82 @@ namespace motion {
             if(logger) logger->info("cachePSBImages: {} layer positions for {} (chara={}, total={})",
                 matchCount, storageStr, charaStr, allLayerPositions.size());
 
-            if(matchCount > 0) {
+            if(matchCount > 0 || (allLayerPositions.size() > 0 && charaStr.empty())) {
                 std::set<std::string> seenKeys;
                 for(const auto &lp : allLayerPositions) {
-                    if(lp.sceneName != charaStr) continue;
-                    if(lp.srcPath.empty()) continue;
-                    if(!lp.visible) continue;
-                    if(lp.srcPath.find("_over") != std::string::npos) continue;
-                    if(lp.srcPath.find("_unselect") != std::string::npos) continue;
-                    if(lp.srcPath.find("_press") != std::string::npos) continue;
+                    if(!charaStr.empty() && lp.sceneName != charaStr &&
+                       lp.sceneName != "body" && lp.sceneName != "main" && lp.sceneName != "chara")
+                        continue;
+                    if(lp.srcPath.empty() || !lp.visible) continue;
+                    if(lp.srcPath.find("_over") != std::string::npos ||
+                       lp.srcPath.find("_unselect") != std::string::npos ||
+                       lp.srcPath.find("_press") != std::string::npos) continue;
 
-                    std::string pngKey = storageStr + "/" + lp.srcPath + "/pixel.png";
+                    std::vector<std::string> keyCandidates = {
+                        storageStr + "/" + lp.srcPath,
+                        storageStr + "/" + lp.srcPath + "/pixel.png",
+                        storageStr + "/" + lp.srcPath + ".png",
+                        lp.srcPath
+                    };
 
-                    // Dedup by image path + position so same image at different
-                    // positions (e.g. repeated ON/OFF buttons) is kept
-                    std::string dedupKey = pngKey + "@" +
-                        std::to_string(static_cast<int>(lp.left)) + "," +
-                        std::to_string(static_cast<int>(lp.top));
-                    if(seenKeys.count(dedupKey)) continue;
-                    seenKeys.insert(dedupKey);
+                    for(const auto &pngKey : keyCandidates) {
+                        PSB::PSBMedia::CachedImageInfo info;
+                        bool hasInfo = media->getImageInfo(pngKey, info);
+                        int w = hasInfo ? info.width : lp.width;
+                        int h = hasInfo ? info.height : lp.height;
+                        if(w <= 0 || h <= 0) continue;
 
-                    ttstr path = ttstr(TJS_W("psb://")) + ttstr(pngKey.c_str());
+                        std::string dedupKey = pngKey + "@" +
+                            std::to_string(static_cast<int>(lp.left)) + "," +
+                            std::to_string(static_cast<int>(lp.top));
+                        if(seenKeys.count(dedupKey)) break;
+                        seenKeys.insert(dedupKey);
 
-                    PSB::PSBMedia::CachedImageInfo info;
-                    bool hasInfo = media->getImageInfo(pngKey, info);
-                    int w = hasInfo ? info.width : lp.width;
-                    int h = hasInfo ? info.height : lp.height;
-                    if(w <= 0 || h <= 0) continue;
+                        ttstr path = ttstr(TJS_W("psb://")) + ttstr(pngKey.c_str());
+                        if(!TVPIsExistentStorage(path)) continue;
 
-                    if(!TVPIsExistentStorage(path)) continue;
-
-                    PSBImageEntry img;
-                    img.key = pngKey;
-                    img.path = path;
-                    img.left = _coordX + static_cast<int>(lp.left) - w / 2;
-                    img.top = _coordY + static_cast<int>(lp.top) - h / 2;
-                    img.width = w;
-                    img.height = h;
-                    img.opacity = lp.opacity;
-                    img.isBackground = (lp.layerName.find("/bg") != std::string::npos ||
-                                        lp.srcPath.find("/bg") != std::string::npos);
-                    _psbImages.push_back(std::move(img));
+                        PSBImageEntry img;
+                        img.key = pngKey;
+                        img.path = path;
+                        img.left = _coordX + static_cast<int>(lp.left) - w / 2;
+                        img.top = _coordY + static_cast<int>(lp.top) - h / 2;
+                        img.width = w;
+                        img.height = h;
+                        img.opacity = lp.opacity;
+                        img.isBackground = (lp.layerName.find("/bg") != std::string::npos ||
+                                            lp.srcPath.find("/bg") != std::string::npos);
+                        _psbImages.push_back(std::move(img));
+                        break;
+                    }
                 }
             }
 
-            if(_psbImages.empty() && allLayerPositions.empty()) {
-                // Raw fallback: only when PSB hasn't been parsed yet (no layer
-                // position data at all). Once parsed, scenes that don't match
-                // the current chara simply have no images to render — their
-                // content is managed by the game script's Layer system.
+            if(_psbImages.empty()) {
                 auto entries = media->getImagesByPrefix(storage.AsStdString());
-                if(logger) logger->info("cachePSBImages: fallback rawEntries={} retry={}",
-                    entries.size(), _psbCacheRetries);
-                if(entries.empty()) {
-                    _psbCacheRetries++;
-                    if(_psbCacheRetries >= 5) {
-                        _psbImagesCached = true;
-                        if(logger) logger->warn("cachePSBImages: giving up after {} retries", _psbCacheRetries);
-                    }
-                    return;
-                }
+                if(logger) logger->info("cachePSBImages: fallback rawEntries={} for {}",
+                    entries.size(), storage.AsStdString());
 
                 for(auto &e : entries) {
                     if(e.info.width <= 0 || e.info.height <= 0) continue;
                     const auto &k = e.key;
-                    if(k.find("/pixel") == std::string::npos) continue;
-                    if(k.size() < 4 || k.substr(k.size() - 4) != ".png") continue;
-                    if(k.find("_over/") != std::string::npos) continue;
-                    if(k.find("_unselect/") != std::string::npos) continue;
+                    if(k.find("_over/") != std::string::npos || k.find("_over.") != std::string::npos ||
+                       k.find("_unselect/") != std::string::npos || k.find("_unselect.") != std::string::npos ||
+                       k.find("_press/") != std::string::npos || k.find("_press.") != std::string::npos) continue;
+
+                    ttstr path = ttstr(TJS_W("psb://")) + ttstr(k.c_str());
+                    if(!TVPIsExistentStorage(path)) continue;
 
                     PSBImageEntry img;
                     img.key = k;
-                    img.path = ttstr(TJS_W("psb://")) + ttstr(k.c_str());
-                    img.left = e.info.left;
-                    img.top = e.info.top;
+                    img.path = path;
+                    img.left = _coordX + e.info.left;
+                    img.top = _coordY + e.info.top;
                     img.width = e.info.width;
                     img.height = e.info.height;
-                    img.opacity = e.info.opacity;
-                    img.isBackground = (k.find("/bg/") != std::string::npos);
-                    if(TVPIsExistentStorage(img.path)) {
-                        _psbImages.push_back(std::move(img));
-                    }
+                    img.opacity = e.info.opacity > 0 ? e.info.opacity : 255;
+                    img.isBackground = (k.find("/bg/") != std::string::npos || k.find("/bg.") != std::string::npos);
+                    _psbImages.push_back(std::move(img));
                 }
-            } else if(_psbImages.empty()) {
-                // Layer positions exist but none match current chara — this is
-                // normal (e.g. MSGWIN in main.psb has no static images; its
-                // content is composited by the game script at runtime)
-                _psbImagesCached = true;
-                return;
             }
 
             _psbImagesCached = true;
@@ -283,7 +271,6 @@ namespace motion {
                 [](const PSBImageEntry &a, const PSBImageEntry &b) {
                     auto bgPriority = [](const PSBImageEntry &e) -> int {
                         if(!e.isBackground) return 2;
-                        // "title/icon/bg" (main bg) comes first
                         if(e.key.find("/title/") != std::string::npos) return 0;
                         return 1;
                     };
