@@ -19,6 +19,7 @@
 #include <csignal>
 #include <cstdlib>
 #if defined(__ANDROID__)
+#include <EGL/egl.h>
 #include <android/log.h>
 #include <android/native_window.h>
 // Defined in krkr2_android.cpp (C++ linkage)
@@ -384,31 +385,41 @@ FrameReadbackLayout GetFrameReadbackLayoutLocked(engine_handle_s* impl) {
   layout.width = impl->frame.surface_width;
   layout.height = impl->frame.surface_height;
 
-  GLint viewport[4] = {0, 0, 0, 0};
-  glGetIntegerv(GL_VIEWPORT, viewport);
-  if (glGetError() == GL_NO_ERROR && viewport[2] > 0 && viewport[3] > 0) {
-    layout.read_x = viewport[0];
-    layout.read_y = viewport[1];
-    layout.width = static_cast<uint32_t>(viewport[2]);
-    layout.height = static_cast<uint32_t>(viewport[3]);
-  } else {
-    // Fallback: use the EGL surface dimensions
-    auto& egl = krkr::GetEngineEGLContext();
-    if (egl.IsValid()) {
-      const uint32_t egl_w = egl.GetWidth();
-      const uint32_t egl_h = egl.GetHeight();
-      if (egl_w > 0 && egl_h > 0) {
-        layout.width = egl_w;
-        layout.height = egl_h;
-      }
+  auto& egl = krkr::GetEngineEGLContext();
+#if defined(__ANDROID__)
+  const bool has_gl_context = egl.IsValid() && (eglGetCurrentContext() != EGL_NO_CONTEXT);
+#else
+  const bool has_gl_context = egl.IsValid();
+#endif
+
+  if (has_gl_context) {
+    GLint viewport[4] = {0, 0, 0, 0};
+    glGetIntegerv(GL_VIEWPORT, viewport);
+    if (glGetError() == GL_NO_ERROR && viewport[2] > 0 && viewport[3] > 0) {
+      layout.read_x = viewport[0];
+      layout.read_y = viewport[1];
+      layout.width = static_cast<uint32_t>(viewport[2]);
+      layout.height = static_cast<uint32_t>(viewport[3]);
+      layout.stride_bytes = layout.width * 4u;
+      return layout;
+    }
+  }
+
+  // Fallback: use the EGL surface dimensions
+  if (egl.IsValid()) {
+    const uint32_t egl_w = egl.GetWidth();
+    const uint32_t egl_h = egl.GetHeight();
+    if (egl_w > 0 && egl_h > 0) {
+      layout.width = egl_w;
+      layout.height = egl_h;
     }
   }
 
   if (layout.width == 0) {
-    layout.width = 1;
+    layout.width = 1280;
   }
   if (layout.height == 0) {
-    layout.height = 1;
+    layout.height = 720;
   }
   layout.stride_bytes = layout.width * 4u;
   return layout;
@@ -418,6 +429,17 @@ bool ReadCurrentFrameRgba(const FrameReadbackLayout& layout, void* out_pixels) {
   if (layout.width == 0 || layout.height == 0 || out_pixels == nullptr) {
     return false;
   }
+
+  auto& egl = krkr::GetEngineEGLContext();
+#if defined(__ANDROID__)
+  if (!egl.IsValid() || eglGetCurrentContext() == EGL_NO_CONTEXT) {
+    return false;
+  }
+#else
+  if (!egl.IsValid()) {
+    return false;
+  }
+#endif
 
   glFinish();
   glPixelStorei(GL_PACK_ALIGNMENT, 4);
