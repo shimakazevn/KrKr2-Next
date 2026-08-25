@@ -62,21 +62,50 @@ namespace PSB {
         if(std::strcmp(header.signature, PsbSignature) != 0) {
             throw std::runtime_error("Not a valid PSB file");
         }
-        if(header.offsetNames < stream->GetSize()) {
-            stream->ReadBuffer(&header.offsetStrings, 4);
-            stream->ReadBuffer(&header.offsetStringsData, 4);
-            stream->ReadBuffer(&header.offsetChunkOffsets, 4);
-            stream->ReadBuffer(&header.offsetChunkLengths, 4);
-            stream->ReadBuffer(&header.offsetChunkData, 4);
-            stream->ReadBuffer(&header.offsetEntries, 4);
-
+        // NOTE: always read the full header block for known versions.
+        // When the header is E-mote encrypted (encrypt flag = 1) the offset
+        // fields contain large ciphertext values, so they can NOT be used to
+        // decide how much to read here. The fields are decrypted later by
+        // PSBFile::loadPSBFile using the XorShift128 seed.
+        {
+            const auto total = stream->GetSize();
+            const auto pos = stream->GetPosition();
+            // strings..entries = 24 bytes, checksum = 4 (v3+), extras = 12 (v4+)
+            std::uint64_t need = 24;
             if(header.version > 2) {
-                stream->ReadBuffer(&header.checksum, 4);
+                need += 4;
             }
             if(header.version > 3) {
-                stream->ReadBuffer(&header.offsetExtraChunkOffsets, 4);
-                stream->ReadBuffer(&header.offsetExtraChunkLengths, 4);
-                stream->ReadBuffer(&header.offsetExtraChunkData, 4);
+                need += 12;
+            }
+            if(pos + need <= total) {
+                stream->ReadBuffer(&header.offsetStrings, 4);
+                stream->ReadBuffer(&header.offsetStringsData, 4);
+                stream->ReadBuffer(&header.offsetChunkOffsets, 4);
+                stream->ReadBuffer(&header.offsetChunkLengths, 4);
+                stream->ReadBuffer(&header.offsetChunkData, 4);
+                stream->ReadBuffer(&header.offsetEntries, 4);
+
+                if(header.version > 2) {
+                    stream->ReadBuffer(&header.checksum, 4);
+                }
+                if(header.version > 3) {
+                    stream->ReadBuffer(&header.offsetExtraChunkOffsets, 4);
+                    stream->ReadBuffer(&header.offsetExtraChunkLengths, 4);
+                    stream->ReadBuffer(&header.offsetExtraChunkData, 4);
+                }
+            } else if(pos < total) {
+                // truncated / unknown layout: consume what is safely available
+                const auto avail = total - pos;
+                if(avail >= 4) stream->ReadBuffer(&header.offsetStrings, 4);
+                if(avail >= 8) stream->ReadBuffer(&header.offsetStringsData, 4);
+                if(avail >= 12) stream->ReadBuffer(&header.offsetChunkOffsets, 4);
+                if(avail >= 16) stream->ReadBuffer(&header.offsetChunkLengths, 4);
+                if(avail >= 20) stream->ReadBuffer(&header.offsetChunkData, 4);
+                if(avail >= 24) stream->ReadBuffer(&header.offsetEntries, 4);
+                if(header.version > 2 && avail >= 28) {
+                    stream->ReadBuffer(&header.checksum, 4);
+                }
             }
         }
         return header;

@@ -15,8 +15,14 @@
 #include "../core/base/StorageIntf.h"
 #include "../core/base/ScriptMgnIntf.h"
 #include "../psbfile/PSBMedia.h"
+#include "../psbfile/resources/ImageMetadata.h"
+#include "EmoteStaticModel.h"
 #include "SeparateLayerAdaptor.h"
 #include "ncbind.hpp"
+
+#ifdef __ANDROID__
+#include <android/log.h>
+#endif
 
 namespace motion {
 
@@ -58,7 +64,16 @@ namespace motion {
 
         bool getPlaying() const { return _playing; }
         bool getAllplaying() const { return _allplaying; }
-        ttstr getMotion() const { return _motion; }
+        ttstr getMotion() const {
+#ifdef __ANDROID__
+            static int motionQueryCount = 0;
+            if(++motionQueryCount <= 3 || motionQueryCount % 1000 == 0) {
+                __android_log_print(ANDROID_LOG_INFO, "krkr2-emote",
+                    "getMotion -> '%s'", _motion.AsStdString().c_str());
+            }
+#endif
+            return _motion;
+        }
         void setMotion(const ttstr &v) { _motion = v; }
         ttstr getChara() const { return _chara; }
         void setChara(const ttstr &v) { _chara = v; }
@@ -72,6 +87,10 @@ namespace motion {
         void setCompletionType(tjs_int v) { _completionType = v; }
 
         void play(const ttstr &motion, tjs_int all = 0) {
+#ifdef __ANDROID__
+            __android_log_print(ANDROID_LOG_INFO, "krkr2-emote",
+                "Player::play motion=%s all=%d", motion.AsStdString().c_str(), all);
+#endif
             if(auto l = _logger()) l->info("Player::play motion={} all={}", motion.AsStdString(), all);
             _motion = motion;
             _allplaying = (all != 0);
@@ -131,6 +150,14 @@ namespace motion {
 
         void draw(iTJSDispatch2 *target) {
             if(!target) return;
+#ifdef __ANDROID__
+            static int drawCallCount = 0;
+            if(++drawCallCount <= 5 || drawCallCount % 300 == 0) {
+                __android_log_print(ANDROID_LOG_INFO, "krkr2-emote",
+                    "Player::draw call #%d storage=%s", drawCallCount,
+                    _loadedStorage.AsStdString().c_str());
+            }
+#endif
             const ttstr storage = _loadedStorage.IsEmpty() ? ResourceManager::getLastLoadedPath()
                                                            : _loadedStorage;
             if(storage.IsEmpty()) return;
@@ -163,10 +190,145 @@ namespace motion {
             int height = 0;
             int opacity = 255;
             bool isBackground = false;
+            // E-mote static sprite: source rect within the atlas texture
+            int sx = 0;
+            int sy = 0;
+            bool isEmote = false;
+            float modelX = 0;
+            float modelY = 0;
+            float originX = 0;
+            float originY = 0;
         };
+
+        // Phase-1 static E-mote renderer: parses every loaded E-mote
+        // model PSB (body + head + face parts), collects the neutral
+        // pose sprites and registers the texture atlases into PSBMedia
+        // so drawPSBImages can composite them via operateRect.
+        bool tryCacheEmoteModel(const ttstr &storage,
+                                const std::shared_ptr<spdlog::logger> &logger) {
+            auto loaded = ResourceManager::getLoadedFilesSnapshot();
+#ifdef __ANDROID__
+            __android_log_print(ANDROID_LOG_INFO, "krkr2-emote",
+                "tryCacheEmoteModel: storage=%s loaded_files=%d",
+                storage.AsStdString().c_str(), (int)loaded.size());
+#endif
+            if(loaded.empty()) return false;
+
+            // any E-mote model among the loaded PSBs?
+            auto emoteModel = std::make_shared<EmoteStaticModel>();
+            bool anyEmote = false;
+            for(auto &[path, psb] : loaded) {
+                if(emoteModel->parse(psb.get())) {
+                    anyEmote = true;
+                    break;
+                }
+            }
+            if(!anyEmote) return false;
+
+            auto *media = PSB::GetGlobalPSBMedia();
+            if(!media) {
+                if(logger) logger->warn("tryCacheEmoteModel: PSBMedia null");
+                return true; // handled (nothing to draw) - avoid UI fallback
+            }
+
+            const std::string baseKey = storage.AsLowerCase().AsStdString();
+            int emoteSprites = 0;
+
+            // newest-loaded last renders on top: iterate reversed so the
+            // body model (loaded first) draws before the face model
+            for(auto it = loaded.rbegin(); it != loaded.rend(); ++it) {
+                const auto &path = it->first;
+                auto &psb = it->second;
+                EmoteStaticModel model;
+                if(!model.parse(psb.get())) continue;
+
+                auto root = psb->getObjects();
+                if(!root) continue;
+                auto source = EmoteStaticModel::getDict(*root, "source");
+                if(!source) continue;
+
+                // 1. register texture atlases into PSBMedia
+                std::unordered_map<std::string, ttstr> atlasPsbPath;
+                for(auto &[atlasKey, info] : model.atlasInfo()) {
+                    if(info.texturePixelId.rfind("#resource#", 0) != 0)
+                        continue;
+                    int resIdx = atoi(info.texturePixelId.c_str() + 10);
+                    if(resIdx < 0 || resIdx >= (int)psb->resources.size())
+                        continue;
+                    auto res = psb->resources[resIdx];
+                    if(!res) continue;
+
+                    std::string texKey = baseKey + "/" + atlasKey;
+                    PSB::ImageMetadata md;
+                    md.setWidth(info.width);
+                    md.setHeight(info.height);
+                    md.setType("RGBA8");
+                    md.setVisible(true);
+                    media->add(texKey, res, &md);
+
+                    ttstr psbPath = ttstr(TJS_W("psb://")) + ttstr(texKey.c_str());
+                    atlasPsbPath[atlasKey] = psbPath;
+                    if(logger)
+                        logger->info("tryCacheEmoteModel: atlas {} -> {} ({}x{})",
+                                     atlasKey, texKey, info.width, info.height);
+                }
+
+                // 2. collect neutral-pose sprites
+                std::vector<EmoteStaticModel::Sprite> sprites;
+                model.collectSprites(sprites);
+
+                // 3. resolve icon rects into image entries
+                for(auto &s : sprites) {
+                    float l, t, w, h, ox, oy;
+                    int zorder;
+                    auto srcDict = EmoteStaticModel::getDict(*root, "source");
+                    if(!EmoteStaticModel::getIconRect(srcDict, s.atlasKey,
+                                                      s.iconId,
+                                                      l, t, w, h, ox, oy, zorder)) {
+                        continue;
+                    }
+                    auto pathIt = atlasPsbPath.find(s.atlasKey);
+                    if(pathIt == atlasPsbPath.end()) continue;
+
+                    PSBImageEntry img;
+                    img.key = s.atlasKey + "/" + std::to_string(emoteSprites);
+                    img.path = pathIt->second;
+                    img.sx = (int)l;
+                    img.sy = (int)t;
+                    img.width = (int)w;
+                    img.height = (int)h;
+                    img.modelX = s.destX;
+                    img.modelY = s.destY;
+                    img.originX = ox;
+                    img.originY = oy;
+                    img.opacity = std::max(0, std::min(255,
+                        (int)(s.opacity * 255.0f)));
+                    img.isEmote = true;
+                    _psbImages.push_back(std::move(img));
+                    emoteSprites++;
+                }
+            }
+
+            if(logger)
+                logger->info("tryCacheEmoteModel: {} emote sprites for {}",
+                             emoteSprites, storage.AsStdString());
+#ifdef __ANDROID__
+            __android_log_print(ANDROID_LOG_INFO, "krkr2-emote",
+                "tryCacheEmoteModel: done, %d emote sprites for %s",
+                emoteSprites, storage.AsStdString().c_str());
+#endif
+            return true;
+        }
 
         void cachePSBImages(const ttstr &storage, const std::shared_ptr<spdlog::logger> &logger) {
             _psbImages.clear();
+
+            // --- E-mote character model path (Phase 1 static renderer) ---
+            if(tryCacheEmoteModel(storage, logger)) {
+                _psbImagesCached = true;
+                _psbCacheRetries = 0;
+                return;
+            }
 
             auto *media = PSB::GetGlobalPSBMedia();
             if(!media) {
@@ -303,6 +465,19 @@ namespace motion {
             tTJSVariant faceVal(static_cast<tjs_int>(0)); // dfAlpha
             target->PropSet(0, TJS_W("face"), nullptr, &faceVal, target);
 
+            // E-mote models are anchored around the layer's horizontal
+            // center, ~62% down (headroom for hair, room for the skirt)
+            int layerW = 1280, layerH = 720;
+            {
+                tTJSVariant wVar, hVar;
+                if(target->PropGet(0, TJS_W("width"), nullptr, &wVar, target) ==
+                   TJS_S_OK)
+                    layerW = static_cast<int>(wVar.AsInteger());
+                if(target->PropGet(0, TJS_W("height"), nullptr, &hVar, target) ==
+                   TJS_S_OK)
+                    layerH = static_cast<int>(hVar.AsInteger());
+            }
+
             for(size_t i = 0; i < _psbImages.size(); i++) {
                 const auto &img = _psbImages[i];
 
@@ -321,14 +496,36 @@ namespace motion {
                 int opacity = std::min(img.opacity, 255);
                 if(opacity <= 0) continue;
 
+                int destL = img.left;
+                int destT = img.top;
+                int srcX = 0;
+                int srcY = 0;
+                int srcW = iw;
+                int srcH = ih;
+                if(img.isEmote) {
+                    // atlas source rect
+                    srcX = img.sx;
+                    srcY = img.sy;
+                    srcW = img.width;
+                    srcH = img.height;
+                    if(srcX + srcW > iw) srcW = iw - srcX;
+                    if(srcY + srcH > ih) srcH = ih - srcY;
+                    if(srcW <= 0 || srcH <= 0) continue;
+                    // model-space anchor -> layer pixels
+                    destL = layerW / 2 +
+                        (int)((img.modelX - img.originX) * _emoteRenderScale);
+                    destT = (int)(layerH * 0.62 +
+                                  (img.modelY - img.originY) * _emoteRenderScale);
+                }
+
                 tTJSVariant opArgs[9] = {
-                    tTJSVariant(static_cast<tjs_int>(img.left)),
-                    tTJSVariant(static_cast<tjs_int>(img.top)),
+                    tTJSVariant(static_cast<tjs_int>(destL)),
+                    tTJSVariant(static_cast<tjs_int>(destT)),
                     tTJSVariant(temp, temp),
-                    tTJSVariant(static_cast<tjs_int>(0)),
-                    tTJSVariant(static_cast<tjs_int>(0)),
-                    tTJSVariant(static_cast<tjs_int>(iw)),
-                    tTJSVariant(static_cast<tjs_int>(ih)),
+                    tTJSVariant(static_cast<tjs_int>(srcX)),
+                    tTJSVariant(static_cast<tjs_int>(srcY)),
+                    tTJSVariant(static_cast<tjs_int>(srcW)),
+                    tTJSVariant(static_cast<tjs_int>(srcH)),
                     tTJSVariant(static_cast<tjs_int>(2)),  // omAlpha
                     tTJSVariant(static_cast<tjs_int>(opacity)),
                 };
@@ -699,6 +896,7 @@ namespace motion {
         int _psbCacheRetries = 0;
         std::vector<PSBImageEntry> _psbImages;
         iTJSDispatch2 *_tempLayer = nullptr;
+        float _emoteRenderScale = 1.0f;
 
         struct ButtonBounds {
             int left = 0, top = 0, width = 0, height = 0;

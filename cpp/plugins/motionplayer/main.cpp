@@ -489,6 +489,46 @@ static tjs_error EmotePlayer_getLoopTime(tTJSVariant *r, tjs_int, tTJSVariant **
     return TJS_S_OK;
 }
 
+// ------------------------------------------------------------------
+// Phase-1 stubs: the game's AffineSourceMotion calls these right
+// after constructing the player. Without them the member lookup
+// throws and the character is silently skipped. They return benign
+// defaults so the game flow completes; the static renderer replaces
+// the visual output.
+// ------------------------------------------------------------------
+static tjs_error EmotePlayer_getLabelList(tTJSVariant *r, tjs_int, tTJSVariant **,
+                                          iTJSDispatch2 *) {
+    // return an empty array of timeline labels
+    iTJSDispatch2 *array = TJSCreateArrayObject();
+    if(r) *r = tTJSVariant(array, array);
+    if(array) array->Release();
+    return TJS_S_OK;
+}
+
+static tjs_error EmotePlayer_getPlayingTimelineInfoList(tTJSVariant *r, tjs_int,
+                                                        tTJSVariant **,
+                                                        iTJSDispatch2 *) {
+    iTJSDispatch2 *array = TJSCreateArrayObject();
+    if(r) *r = tTJSVariant(array, array);
+    if(array) array->Release();
+    return TJS_S_OK;
+}
+
+static tjs_error EmotePlayer_noop(tTJSVariant *r, tjs_int, tTJSVariant **,
+                                  iTJSDispatch2 *) {
+    if(r) r->Clear();
+    return TJS_S_OK;
+}
+
+static tjs_error EmotePlayer_serialize(tTJSVariant *r, tjs_int, tTJSVariant **,
+                                       iTJSDispatch2 *) {
+    // return an empty octet so the clone path's unserialize() works
+    static const tjs_uint8 empty_data[] = { 0 };
+    if(r) *r = tTJSVariant(empty_data, 0);
+    return TJS_S_OK;
+}
+
+
 NCB_REGISTER_SUBCLASS_DELAY(EmotePlayer) {
     NCB_CONSTRUCTOR((ResourceManager));
     NCB_PROPERTY(useD3D, getUseD3D, setUseD3D);
@@ -520,6 +560,43 @@ NCB_REGISTER_SUBCLASS_DELAY(EmotePlayer) {
     NCB_METHOD_RAW_CALLBACK(draw, Player_draw, 0);
     NCB_METHOD_RAW_CALLBACK(setVariable, Player_setVariable, 0);
     NCB_METHOD_RAW_CALLBACK(getVariable, Player_getVariable, 0);
+
+    // Phase-1 stubs (see comment above EmotePlayer_getLabelList)
+    NCB_METHOD_RAW_CALLBACK(getMainTimelineLabelList, EmotePlayer_getLabelList, 0);
+    NCB_METHOD_RAW_CALLBACK(getDiffTimelineLabelList, EmotePlayer_getLabelList, 0);
+    NCB_METHOD_RAW_CALLBACK(getPlayingTimelineInfoList, EmotePlayer_getPlayingTimelineInfoList, 0);
+    NCB_METHOD_RAW_CALLBACK(getLoopTimeline, EmotePlayer_getLabelList, 0);
+    NCB_METHOD_RAW_CALLBACK(getLoopTimelineLabelList, EmotePlayer_getLabelList, 0);
+    NCB_METHOD_RAW_CALLBACK(getTimelineList, EmotePlayer_getLabelList, 0);
+    NCB_METHOD_RAW_CALLBACK(getTimelinePlaying, EmotePlayer_getLabelList, 0);
+    NCB_METHOD_RAW_CALLBACK(getPlayingTimelines, EmotePlayer_getLabelList, 0);
+    NCB_METHOD_RAW_CALLBACK(isTimelinePlaying, EmotePlayer_noop, 0);
+    NCB_METHOD_RAW_CALLBACK(timelinePlaying, EmotePlayer_noop, 0);
+    NCB_METHOD_RAW_CALLBACK(getTimeline, EmotePlayer_noop, 0);
+    NCB_METHOD_RAW_CALLBACK(initPhysics, EmotePlayer_noop, 0);
+    NCB_METHOD_RAW_CALLBACK(setColor, EmotePlayer_noop, 0);
+    NCB_METHOD_RAW_CALLBACK(pass, EmotePlayer_noop, 0);
+    NCB_METHOD_RAW_CALLBACK(startWind, EmotePlayer_noop, 0);
+    NCB_METHOD_RAW_CALLBACK(stopWind, EmotePlayer_noop, 0);
+    NCB_METHOD_RAW_CALLBACK(serialize, EmotePlayer_serialize, 0);
+    NCB_METHOD_RAW_CALLBACK(unserialize, EmotePlayer_noop, 0);
+    NCB_METHOD_RAW_CALLBACK(stopTimeline, EmotePlayer_noop, 0);
+    NCB_METHOD_RAW_CALLBACK(setTimeline, EmotePlayer_noop, 0);
+    NCB_METHOD_RAW_CALLBACK(playTheLoopTimeline, EmotePlayer_noop, 0);
+    NCB_METHOD_RAW_CALLBACK(playTimeline, EmotePlayer_noop, 0);
+    NCB_METHOD_RAW_CALLBACK(getSnapshot, EmotePlayer_noop, 0);
+    NCB_METHOD_RAW_CALLBACK(getScenePointData, EmotePlayer_noop, 0);
+    // _drawAffine members (called every frame before draw)
+    NCB_METHOD_RAW_CALLBACK(setRotate, EmotePlayer_noop, 0);
+    NCB_METHOD_RAW_CALLBACK(setScale, EmotePlayer_noop, 0);
+    NCB_METHOD_RAW_CALLBACK(setMeshDivisionRatio, EmotePlayer_noop, 0);
+    NCB_METHOD_RAW_CALLBACK(setBustScale, EmotePlayer_noop, 0);
+    NCB_METHOD_RAW_CALLBACK(setHairScale, EmotePlayer_noop, 0);
+    NCB_METHOD_RAW_CALLBACK(setPartsScale, EmotePlayer_noop, 0);
+    NCB_PROPERTY_RAW_CALLBACK(meshDivisionRatio, EmotePlayer_noop, EmotePlayer_noop, 0);
+    NCB_PROPERTY_RAW_CALLBACK(bustScale, EmotePlayer_noop, EmotePlayer_noop, 0);
+    NCB_PROPERTY_RAW_CALLBACK(hairScale, EmotePlayer_noop, EmotePlayer_noop, 0);
+    NCB_PROPERTY_RAW_CALLBACK(partsScale, EmotePlayer_noop, EmotePlayer_noop, 0);
 }
 
 static tjs_error ResourceManager_unload(tTJSVariant *, tjs_int count, tTJSVariant **p,

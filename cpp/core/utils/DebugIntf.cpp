@@ -19,6 +19,10 @@
 #include "SysInitIntf.h"
 #include "SysInitImpl.h"
 
+#if defined(__ANDROID__)
+#include <android/log.h>
+#endif
+
 #ifdef ENABLE_DEBUGGER
 #include "tjsDebug.h"
 #endif // ENABLE_DEBUGGER
@@ -381,7 +385,8 @@ void TVPAddLog(const ttstr &line, bool appendtoimportant) {
     // FIXME: need fix get timebuf
     // FIXME: remove prefix `2` log message: 2 xxxx
     //    tjs_int timebuflen = (tjs_int)TJS_strlen(timebuf);
-    ttstr buf((tTJSStringBufferLength)(/*timebuflen + 1 +*/ line.GetLen()));
+    ttstr buf((tTJSStringBufferLength)(/*timebuflen + 1 +*/ line.GetLen() +
+                                       1 /* leading space */));
     tjs_char *p = buf.Independ();
     //    TJS_strcpy(p, timebuf);
     //    p += timebuflen;
@@ -390,6 +395,21 @@ void TVPAddLog(const ttstr &line, bool appendtoimportant) {
     TJS_strcpy(p, line.c_str());
     if(TVPOnLog)
         TVPOnLog(buf);
+
+#if defined(__ANDROID__)
+    // Bridge the engine/TJS console to logcat so `adb logcat -s krkr2`
+    // shows Debug.message / engine logs during development.
+    {
+        static tjs_char logcat_buf[2048];
+        tjs_int len = buf.GetLen();
+        if(len > 2000)
+            len = 2000;
+        memcpy(logcat_buf, buf.c_str(), len * sizeof(tjs_char));
+        logcat_buf[len] = 0;
+        __android_log_print(ANDROID_LOG_INFO, "krkr2-tjs", "%s",
+                            (const char *)ttstr(logcat_buf).AsNarrowStdString().c_str());
+    }
+#endif
 
     Application->PrintConsole(buf, appendtoimportant);
 

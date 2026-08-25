@@ -69,10 +69,10 @@ static void updateMemoryInfo() {
 
         if(JniHelper::getStaticMethodInfo(methodInfo, KR2ActJavaPath,
                                           "getUsedMemory", "()J")) {
-            // in kB
+            // in bytes (self PSS from Debug.getPss()); convert to MB
             usedMemory = methodInfo.env->CallStaticLongMethod(
                              methodInfo.classID, methodInfo.methodID) /
-                1024;
+                (1024 * 1024);
             methodInfo.env->DeleteLocalRef(methodInfo.classID);
         }
 

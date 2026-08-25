@@ -31,6 +31,9 @@
 #include <thread>
 #include <fmt/format.h>
 #include <spdlog/spdlog.h>
+#ifdef __ANDROID__
+#include <android/log.h>
+#endif
 
 namespace TJS {
     //---------------------------------------------------------------------------
@@ -1089,10 +1092,51 @@ namespace TJS {
                         code += 2;
                         break;
 
-                    case VM_NUM:
-                        TJS_GET_VM_REG(ra, code[1]).tonumber();
+                    case VM_NUM: {
+                        tTJSVariant &vmnum_v = TJS_GET_VM_REG(ra, code[1]);
+#ifdef __ANDROID__
+                        if(vmnum_v.Type() == tvtObject) {
+                            // diagnostic: dump the object's member names before the
+                            // conversion error, so scripts passing an unexpected
+                            // object can be identified from logcat alone
+                            iTJSDispatch2 *vmnum_obj = vmnum_v.AsObjectNoAddRef();
+                            if(vmnum_obj) {
+                                struct tVMNumEnumCb : public tTJSDispatch {
+                                    ttstr Names;
+                                    tjs_int Count = 0;
+                                    tjs_error FuncCall(
+                                        tjs_uint32 flag, const tjs_char *membername,
+                                        tjs_uint32 *hint, tTJSVariant *result,
+                                        tjs_int numparams, tTJSVariant **param,
+                                        iTJSDispatch2 *objthis) override {
+                                        if(numparams < 3)
+                                            return TJS_E_BADPARAMCOUNT;
+                                        if(Count < 24) {
+                                            if(Count) Names += TJS_W(",");
+                                            Names += *param[0];
+                                        }
+                                        Count++;
+                                        if(result)
+                                            *result = (tjs_int)1;
+                                        return TJS_S_OK;
+                                    }
+                                };
+                                tVMNumEnumCb cb;
+                                tTJSVariantClosure clo(&cb, nullptr);
+                                vmnum_obj->EnumMembers(TJS_IGNOREPROP, &clo, vmnum_obj);
+                                ttstr line = TJS_W("VM_NUM object: members=") +
+                                             ttstr((tjs_int)cb.Count) + TJS_W(" [") +
+                                             cb.Names + TJS_W("]");
+                                __android_log_print(ANDROID_LOG_INFO, "krkr2-tjsdiag",
+                                                    "%s",
+                                                    line.AsNarrowStdString().c_str());
+                            }
+                        }
+#endif
+                        vmnum_v.tonumber();
                         code += 2;
                         break;
+                    }
 
                     case VM_CHS:
                         TJS_GET_VM_REG(ra, code[1]).changesign();

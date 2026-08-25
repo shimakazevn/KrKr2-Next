@@ -59,11 +59,9 @@ open class KR2Activity : FlutterActivity() {
 
         @JvmStatic
         fun getUsedMemory(): Long {
-            val ctx = appContext ?: return 0L
-            val am = ctx.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
-            val info = ActivityManager.MemoryInfo()
-            am?.getMemoryInfo(info)
-            return info.totalMem - info.availMem
+            // Self (this process) PSS in bytes, not device-wide: the native
+            // memory governor compares this against the engine's own budget.
+            return android.os.Debug.getPss() * 1024L
         }
 
         @JvmStatic

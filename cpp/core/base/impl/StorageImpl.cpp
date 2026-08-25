@@ -1632,7 +1632,12 @@ void TVPBoostAutoMountPaths() {
     }
     TVPAutoMountedPaths.clear();
 
-    AutoPathTableInit = false;
+    // Fast AutoPath Indexing: the auto path table (if already built)
+    // already carries the correct priorities - patch paths were added
+    // last and therefore override same-name entries. Re-ordering the
+    // list above only affects future full rebuilds, so there is no
+    // need to invalidate the table here (avoids one more full scan).
+    (void)AutoPathTableInit;
     spdlog::info("TVPBoostAutoMountPaths: re-ordered {} patch paths to end of auto path list",
                  TVPAutoPathList.size());
 }

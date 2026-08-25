@@ -117,6 +117,23 @@ motion::ResourceManager::getLoadedFile(const ttstr &path) {
     return it->second;
 }
 
+std::vector<std::pair<std::string, std::shared_ptr<PSB::PSBFile>>>
+motion::ResourceManager::getLoadedFilesSnapshot() {
+    std::lock_guard<std::mutex> lock(_mutex);
+    std::vector<std::pair<std::string, std::shared_ptr<PSB::PSBFile>>> out;
+    out.reserve(_cacheOrder.size());
+    for(const auto &path : _cacheOrder) {
+        auto it = _loadedFiles.find(path);
+        if(it != _loadedFiles.end() && it->second) {
+            out.emplace_back(path, it->second);
+        }
+    }
+    // newest load last: reverse so the body model (loaded first)
+    // renders before the face model
+    std::reverse(out.begin(), out.end());
+    return out;
+}
+
 void motion::ResourceManager::trimCacheLocked() {
     while(_cacheLimit > 0 && _loadedFiles.size() > _cacheLimit &&
           !_cacheOrder.empty()) {

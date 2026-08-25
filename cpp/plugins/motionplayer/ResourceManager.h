@@ -31,6 +31,11 @@ namespace motion {
         static int getDecryptSeed();
         static std::shared_ptr<PSB::PSBFile> getLoadedFile(const ttstr &path);
 
+        // snapshot of every currently loaded PSB in load order
+        // (body model first, face model last)
+        static std::vector<std::pair<std::string, std::shared_ptr<PSB::PSBFile>>>
+        getLoadedFilesSnapshot();
+
         static tjs_error setEmotePSBDecryptSeed(tTJSVariant *r, tjs_int count,
                                                 tTJSVariant **p,
                                                 iTJSDispatch2 *obj);

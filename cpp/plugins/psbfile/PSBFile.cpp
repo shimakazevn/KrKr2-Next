@@ -4,6 +4,10 @@
 #include <memory>
 #include <zlib.h>
 
+#ifdef __ANDROID__
+#include <android/log.h>
+#endif
+
 #include "EMoteCTX.h"
 #include "ncbind.hpp"
 
@@ -347,13 +351,17 @@ namespace PSB {
     }
 
     bool PSBFile::loadPSBFile(const ttstr &filePath) {
+#ifdef __ANDROID__
+        __android_log_print(ANDROID_LOG_INFO, "krkr2-psb",
+            "loadPSBFile: %s", filePath.AsStdString().c_str());
+#endif
         LOGGER->debug("load psb file: {}", filePath.AsStdString());
         resetState();
         auto *s = TVPCreateStream(filePath);
         if(!s)
             return false;
 
-        const size_t readSize = s->GetSize();
+        size_t readSize = s->GetSize();
         if(readSize < 9) {
             delete s;
             return false;
@@ -386,6 +394,31 @@ namespace PSB {
         char sign[4];
         memcpy(sign, fileData, 4);
 
+        // E-mote wrapped PSB: files exported by the E-mote SDK have a
+        // proprietary header (signature `\x04"M\x18` + variable-length
+        // metadata) prepended before the actual PSB data. Scan for the real
+        // PSB signature and skip the wrapper. The PSB header itself may still
+        // be encrypted (encrypt flag = 1) - that is handled below with the
+        // XorShift128 seed.
+        if(std::memcmp(sign, "\x04\x22\x4D\x18", 4) == 0) {
+            bool found = false;
+            for(size_t skip = 4; skip + 4 <= readSize && skip < 64; skip++) {
+                if(std::memcmp(fileData + skip, PsbSignature, 4) == 0) {
+                    memmove(fileData, fileData + skip, readSize - skip);
+                    readSize -= skip;
+                    memcpy(sign, fileData, 4);
+                    found = true;
+                    break;
+                }
+            }
+            if(!found) {
+                LOGGER->warn("E-mote header found but no PSB signature: {}",
+                             filePath.AsStdString());
+                freeFileData();
+                return false;
+            }
+        }
+
         bool isMdf = ((sign[0] & ~0x20) == 'M') &&
                      ((sign[1] & ~0x20) == 'D') &&
                      ((sign[2] & ~0x20) == 'F') &&
@@ -394,6 +427,12 @@ namespace PSB {
         if(!isMdf &&
            std::strcmp(sign, PsbSignature) != 0 &&
            std::strcmp(sign, MflSignature) != 0) {
+#ifdef __ANDROID__
+            __android_log_print(ANDROID_LOG_WARN, "krkr2-psb",
+                "REJECTED sign=%02x%02x%02x%02x file=%s",
+                sign[0], sign[1], sign[2], sign[3],
+                filePath.AsStdString().c_str());
+#endif
             LOGGER->warn("Not a PSB/MDF/MFL file: {}", filePath.AsStdString());
             freeFileData();
             return false;
@@ -432,7 +471,97 @@ namespace PSB {
         stream.SetPosition(0);
         _header = PSB::parsePSBHeader(&stream);
 
-        if(_seed > 0) {
+        // ----------------------------------------------------------
+        // E-mote (EMT) header decryption.
+        // Games built on the E-mote SDK ship PSB files whose header
+        // offsets are encrypted with a XorShift128 stream cipher keyed
+        // by a per-title 32-bit seed. When the TJS side did not provide
+        // a seed via setEmotePSBDecryptSeed, try the built-in known
+        // seeds and validate them against the Adler32 checksum stored
+        // inside the header itself.
+        // ----------------------------------------------------------
+        const auto fileSize = static_cast<std::uint32_t>(stream.GetSize());
+        const bool headerLooksEncrypted =
+            _header.version > 1 &&
+            (_header.offsetEncrypt >= fileSize ||
+             _header.offsetNames >= fileSize ||
+             (_header.offsetEncrypt == 0 && _header.offsetNames == 0));
+
+        std::uint32_t effSeed = static_cast<std::uint32_t>(_seed);
+
+        if(headerLooksEncrypted && effSeed == 0) {
+            static constexpr std::uint32_t kKnownEmoteSeeds[] = {
+                0x174E897Du, // Maitetsu Last Run!! (emotedx.xp3)
+            };
+            const size_t blockLen = _header.version > 3 ? 48
+                : (_header.version > 2 ? 36 : 32);
+            std::uint8_t cipher[48] = {};
+            std::uint8_t plain[48] = {};
+            stream.SetPosition(8);
+            bool haveBlock = true;
+            if(stream.GetSize() >= 8 + blockLen) {
+                stream.ReadBuffer(cipher, static_cast<tjs_uint>(blockLen));
+            } else {
+                haveBlock = false;
+            }
+            if(haveBlock) {
+                for(const auto seed : kKnownEmoteSeeds) {
+                    std::uint32_t key[4] = { 0x075BCD15u, 0x159A55E5u,
+                                             0x1F123BB5u, seed };
+                    EMoteCTX probe{};
+                    init_emote_ctx(&probe, key);
+                    std::memcpy(plain, cipher, blockLen);
+                    emote_decrypt(&probe, plain,
+                                  static_cast<std::uint32_t>(blockLen));
+
+                    // structural check: all offset words must point inside
+                    // the file and entries must be before chunk data
+                    std::uint32_t w[12];
+                    std::memcpy(w, plain, sizeof(w));
+                    bool sane = true;
+                    for(size_t i = 0; i < 8; i++) {
+                        if(w[i] < 0x28 ||
+                           w[i] >= static_cast<std::uint32_t>(stream.GetSize())) {
+                            sane = false;
+                            break;
+                        }
+                    }
+                    if(sane && !(w[7] < w[6])) {
+                        sane = false;
+                    }
+                    // checksum validation (v3+: last word of the block)
+                    if(sane && _header.version > 2) {
+                        uLong ad = adler32(
+                            0L, plain, 32);
+                        if(_header.version > 3) {
+                            // v4 continues over the 3 extra-offset words
+                            ad = adler32(ad, plain + 36, 12);
+                        }
+                        sane = (static_cast<std::uint32_t>(ad) == w[8]);
+                    }
+                    if(sane) {
+                        effSeed = seed;
+#ifdef __ANDROID__
+                        __android_log_print(ANDROID_LOG_INFO, "krkr2-psb",
+                            "auto-detected EMT seed: 0x%08X", seed);
+#endif
+                        LOGGER->info("auto-detected EMT seed: {:#x} ({})",
+                                     seed, filePath.AsStdString());
+                        break;
+                    }
+                }
+                if(effSeed == 0) {
+#ifdef __ANDROID__
+                    __android_log_print(ANDROID_LOG_WARN, "krkr2-psb",
+                        "no known EMT seed decrypts this file");
+#endif
+                    LOGGER->warn("no known EMT seed decrypts header of {}",
+                                 filePath.AsStdString());
+                }
+            }
+        }
+
+        if(effSeed > 0) {
             // decrypt
 
             uint32_t key[4];
@@ -440,12 +569,11 @@ namespace PSB {
             key[0] = 0x075BCD15;
             key[1] = 0x159A55E5;
             key[2] = 0x1F123BB5;
-            key[3] = _seed;
+            key[3] = effSeed;
             EMoteCTX emoteCtx{};
             init_emote_ctx(&emoteCtx, key);
 
-            if(_header.isEncrypted() &&
-               _header.GetHeaderLength() > stream.GetSize()) {
+            if(headerLooksEncrypted) {
 
                 emote_decrypt(
                     &emoteCtx,
@@ -501,7 +629,12 @@ namespace PSB {
                 }
             }
 
-            if(_header.version == 2) {
+            if(_header.version == 2 && !headerLooksEncrypted &&
+               _header.offsetEncrypt < _header.offsetChunkOffsets &&
+               _header.offsetChunkOffsets <= fileSize) {
+                // v2 keeps a clean header and encrypts the body region
+                // (names + strings data) between offsetEncrypt and
+                // offsetChunkOffsets
                 emote_decrypt(
                     &emoteCtx,
                     &static_cast<std::uint8_t *>(
@@ -511,19 +644,57 @@ namespace PSB {
         }
 
         if(std::strcmp(_header.signature, PSB::PsbSignature) != 0) {
+#ifdef __ANDROID__
+            __android_log_print(ANDROID_LOG_WARN, "krkr2-psb",
+                "POST-DECRYPT sign mismatch: %s", _header.signature);
+#endif
             LOGGER->warn("Not a valid PSB file ({}): signature='{}'",
                 filePath.AsStdString(), _header.signature);
             return false;
         }
+#ifdef __ANDROID__
+        __android_log_print(ANDROID_LOG_INFO, "krkr2-psb",
+            "PSB loaded OK: %s version=%d", filePath.AsStdString().c_str(),
+            _header.version);
+#endif
 
-        if(_header.isEncrypted() &&
-           _header.GetHeaderLength() > stream.GetSize() && _seed == 0) {
-            LOGGER->critical("psb file is encrypted");
+        if(_header.isEncrypted() && headerLooksEncrypted) {
+            // header was encrypted and either no seed was available or the
+            // seed did not produce sane offsets - refuse to parse garbage
+#ifdef __ANDROID__
+            __android_log_print(ANDROID_LOG_WARN, "krkr2-psb",
+                "psb header still encrypted (seed=%u)", effSeed);
+#endif
+            LOGGER->critical("psb file is encrypted and no valid EMT seed "
+                             "was found: {}",
+                             filePath.AsStdString());
             return false;
         }
 
-        if(_header.version > 3) {
+        if(_header.version > 3 && _header.offsetExtraChunkData == 0) {
+            // v4 without extra chunk table is not supported
             LOGGER->critical("not support psb file format version > 3");
+            return false;
+        }
+
+        // Partial / merged E-mote files (e.g. standalone *_タイムライン.psb)
+        // carry header offsets that point past their own EOF - their string /
+        // chunk tables live in a companion model stream we can not resolve
+        // here. Reject them gracefully instead of reading out of bounds.
+        if(_header.offsetStrings >= fileSize ||
+           _header.offsetStringsData >= fileSize ||
+           _header.offsetChunkOffsets >= fileSize ||
+           _header.offsetChunkLengths >= fileSize ||
+           _header.offsetChunkData > fileSize ||
+           _header.offsetEntries >= fileSize) {
+#ifdef __ANDROID__
+            __android_log_print(ANDROID_LOG_WARN, "krkr2-psb",
+                "psb offsets exceed file size (partial emote file), skip");
+#endif
+            LOGGER->warn(
+                "psb offsets exceed file size, likely a partial/merged "
+                "E-mote stream, skipping: {}",
+                filePath.AsStdString());
             return false;
         }
 

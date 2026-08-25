@@ -1624,13 +1624,20 @@ struct Scripts {
             return TJS_E_BADPARAMCOUNT;
         ttstr content = *p[0], name;
         tjs_int lineofs = 0;
-        if(n >= 2)
+        if(n >= 2 && p[1]->Type() != tvtVoid)
             name = *p[1];
-        if(n >= 3)
+        if(n >= 3 && p[2]->Type() != tvtVoid)
             lineofs = *p[2];
 
+        // 4th parameter is the evaluation context ("this" of the
+        // expression) - required by ${...} inline string variable
+        // expansion (e.g. LoadEmbeddedFontList / embfontlist.tjs).
+        iTJSDispatch2 *context =
+            n >= 4 && p[3]->Type() != tvtVoid ? p[3]->AsObjectNoAddRef()
+                                              : nullptr;
+
         try {
-            TVPExecuteExpression(content, name, lineofs, r);
+            TVPExecuteExpression(content, name, lineofs, context, r);
         } catch(...) {
             if(outputErrorLogOnEval) throw;
         }

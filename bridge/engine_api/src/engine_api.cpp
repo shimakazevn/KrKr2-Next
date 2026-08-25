@@ -58,14 +58,39 @@ extern "C" void TVPRegisterKrkrLive2DPluginAnchor();
 
 struct engine_handle_s {
   std::recursive_mutex mutex;
+  std::mutex error_mutex;  // guards last_error (tick worker writes it
+                           // without holding `mutex`)
   std::string last_error;
   int state = 0;
   std::thread::id owner_thread;
   bool runtime_owner = false;
   uint64_t tick_count = 0;
 
+  // Dedicated tick worker (Android): runs engine frames off the
+  // caller's (UI) thread so that long blocking operations inside a
+  // single frame (scene loads, video/voice opens on slow storage)
+  // cannot freeze the platform main thread and trigger ANRs.
+  struct TickWorkerState {
+    std::thread thread;
+    std::thread::id id;
+    std::mutex mutex;
+    std::condition_variable cv;
+    bool pending = false;    // a tick kick is queued
+    bool running = false;    // worker thread alive
+    uint32_t delta_ms = 16;
+  } tick_worker;
+  std::atomic<bool> tick_stop{false};       // signal worker exit
+  std::atomic<bool> tick_enabled{true};     // cleared while paused
+  std::atomic<bool> pause_pending{false};   // marshal OnDeactivate -> worker
+  std::atomic<bool> resume_pending{false};  // marshal OnActivate -> worker
+  std::atomic<uint32_t> pending_surface_w{0};
+  std::atomic<uint32_t> pending_surface_h{0};
+  std::atomic<uint32_t> worker_last_result{
+      0};  // latched result of the last worker frame (0 = OK)
+
   // Frame state — readback buffer and tracking
   struct FrameState {
+    std::mutex mutex;  // guards everything below (published by tick thread)
     uint32_t surface_width = 1280;
     uint32_t surface_height = 720;
     uint64_t serial = 0;
@@ -87,6 +112,7 @@ struct engine_handle_s {
 
   // Input event queue
   struct InputState {
+    std::mutex mutex;  // guards pending_events / active_pointer_ids
     std::deque<engine_input_event_t> pending_events;
     std::unordered_set<intptr_t> active_pointer_ids;
     bool native_mouse_callbacks_disabled = false;
@@ -264,6 +290,7 @@ engine_result_t ValidateHandleLocked(engine_handle_t handle,
 }
 
 void SetHandleErrorLocked(engine_handle_s* impl, const char* message) {
+  std::lock_guard<std::mutex> guard(impl->error_mutex);
   impl->last_error = (message != nullptr) ? message : "";
 }
 
@@ -275,7 +302,9 @@ engine_result_t SetHandleErrorAndReturnLocked(engine_handle_s* impl,
 }
 
 engine_result_t ValidateHandleThreadLocked(engine_handle_s* impl) {
-  if (impl->owner_thread != std::this_thread::get_id()) {
+  const auto current = std::this_thread::get_id();
+  if (impl->owner_thread != current &&
+      !(impl->tick_worker.running && impl->tick_worker.id == current)) {
     return SetHandleErrorAndReturnLocked(
         impl,
         ENGINE_RESULT_INVALID_STATE,
@@ -285,6 +314,7 @@ engine_result_t ValidateHandleThreadLocked(engine_handle_s* impl) {
 }
 
 void ClearHandleErrorLocked(engine_handle_s* impl) {
+  std::lock_guard<std::mutex> guard(impl->error_mutex);
   impl->last_error.clear();
 }
 
@@ -666,7 +696,7 @@ void RunOpenGameAsync(engine_handle_t handle,
   } else {
     std::string error_text;
     {
-      std::lock_guard<std::recursive_mutex> guard(impl->mutex);
+      std::lock_guard<std::mutex> guard(impl->error_mutex);
       error_text = impl->last_error;
     }
     if (error_text.empty()) {
@@ -686,6 +716,10 @@ void RunOpenGameAsync(engine_handle_t handle,
 }  // namespace
 
 extern "C" {
+
+// Forward declarations (tick worker lifecycle, defined near engine_tick)
+static void StartTickWorker(engine_handle_s* impl);
+static void StopTickWorker(engine_handle_s* impl);
 
 engine_result_t engine_get_runtime_api_version(uint32_t* out_api_version) {
   if (out_api_version == nullptr) {
@@ -758,6 +792,13 @@ engine_result_t engine_destroy(engine_handle_t handle) {
     if (result != ENGINE_RESULT_OK) {
       return result;
     }
+
+    // Stop the tick worker BEFORE taking impl->mutex: the worker takes
+    // impl->mutex at frame boundaries, so joining while holding it
+    // would deadlock. StopTickWorker only uses tick_worker.mutex and
+    // atomics; join() waits for the in-flight frame to finish.
+    StopTickWorker(impl);
+    impl->tick_enabled.store(false);
 
     std::lock_guard<std::recursive_mutex> guard(impl->mutex);
     result = ValidateHandleThreadLocked(impl);
@@ -891,7 +932,10 @@ engine_result_t engine_open_game(engine_handle_t handle,
   g_runtime_startup_active = false;
   g_runtime_startup_owner = nullptr;
   SetStartupState(impl, ENGINE_STARTUP_STATE_FAILED);
-  PushStartupLog(impl, std::string("ERROR: ") + impl->last_error);
+  {
+    std::lock_guard<std::mutex> error_guard(impl->error_mutex);
+    PushStartupLog(impl, std::string("ERROR: ") + impl->last_error);
+  }
   return open_result;
 }
 
@@ -1055,55 +1099,99 @@ engine_result_t engine_drain_startup_logs(engine_handle_t handle,
   return ENGINE_RESULT_OK;
 }
 
-engine_result_t engine_tick(engine_handle_t handle, uint32_t delta_ms) {
+// Apply deferred lifecycle/size requests marshaled from the API thread.
+// Called at the start of every tick on the tick thread.
+static void ApplyDeferredRequests(engine_handle_s* impl) {
+  if (impl->pause_pending.exchange(false)) {
+    try {
+      Application->OnDeactivate();
+    } catch (...) {
+    }
+    {
+      std::lock_guard<std::recursive_mutex> guard(impl->mutex);
+      impl->input.active_pointer_ids.clear();
+      {
+        std::lock_guard<std::mutex> in_guard(impl->input.mutex);
+        impl->input.pending_events.clear();
+      }
+      impl->state = ToStateValue(EngineState::kPaused);
+    }
+  }
+  if (impl->resume_pending.exchange(false)) {
+    try {
+      Application->OnActivate();
+    } catch (...) {
+    }
+  }
+  uint32_t w = impl->pending_surface_w.exchange(0);
+  uint32_t h = impl->pending_surface_h.exchange(0);
+  if (w > 0 && h > 0) {
+    {
+      std::lock_guard<std::mutex> frame_guard(impl->frame.mutex);
+      impl->frame.surface_width = w;
+      impl->frame.surface_height = h;
+      impl->frame.width = 0;
+      impl->frame.height = 0;
+      impl->frame.stride_bytes = 0;
+      impl->frame.rgba.clear();
+      impl->frame.ready = false;
+    }
+    auto& egl = krkr::GetEngineEGLContext();
+    if (egl.IsValid()) {
+      if (egl.HasNativeWindow()) {
+        egl.UpdateNativeWindowSize(w, h);
+      } else {
+        const uint32_t cur_w = egl.GetWidth();
+        const uint32_t cur_h = egl.GetHeight();
+        if (cur_w != w || cur_h != h) {
+          egl.Resize(w, h);
+          glViewport(0, 0, static_cast<GLsizei>(w), static_cast<GLsizei>(h));
+        }
+      }
+    }
+    if (TVPMainWindow) {
+      auto* dd = TVPMainWindow->GetDrawDevice();
+      if (dd) {
+        dd->SetWindowSize(static_cast<tjs_int>(w), static_cast<tjs_int>(h));
+      }
+    }
+  }
+}
+
+// Runs one full engine frame. Executed on the dedicated tick worker
+// thread when available (Android), otherwise inline by engine_tick
+// with impl->mutex held. Does not require impl->mutex; uses
+// fine-grained locks so API-thread calls never block on frame work.
+static engine_result_t EngineTickImpl(engine_handle_s* impl,
+                                      uint32_t delta_ms) {
   (void)delta_ms;
 
-  std::lock_guard<std::recursive_mutex> registry_guard(g_registry_mutex);
-  engine_handle_s* impl = nullptr;
-  auto result = ValidateHandleLocked(handle, &impl);
-  if (result != ENGINE_RESULT_OK) {
-    return result;
+  ApplyDeferredRequests(impl);
+
+  if (!impl->tick_enabled.load() ||
+      impl->state != ToStateValue(EngineState::kOpened)) {
+    // Paused (or being paused) — nothing to do this kick.
+    return ENGINE_RESULT_OK;
   }
 
-  std::lock_guard<std::recursive_mutex> guard(impl->mutex);
-  result = ValidateHandleThreadLocked(impl);
-  if (result != ENGINE_RESULT_OK) {
-    return result;
-  }
-  if (g_runtime_startup_active && g_runtime_startup_owner == handle) {
-    return SetHandleErrorAndReturnLocked(
-        impl, ENGINE_RESULT_INVALID_STATE, "engine startup is still running");
-  }
-
-  if (!g_runtime_active || g_runtime_owner != handle) {
-    return SetHandleErrorAndReturnLocked(
-        impl,
-        ENGINE_RESULT_INVALID_STATE,
-        "engine_open_game must succeed before engine_tick");
-  }
-
-  if (impl->state == ToStateValue(EngineState::kPaused)) {
-    return SetHandleErrorAndReturnLocked(impl, ENGINE_RESULT_INVALID_STATE,
-                                         "engine is paused");
-  }
-
-  if (impl->state != ToStateValue(EngineState::kOpened)) {
-    return SetHandleErrorAndReturnLocked(impl, ENGINE_RESULT_INVALID_STATE,
-                                         "engine is not in opened state");
-  }
   impl->tick_count += 1;
 
-  while (!impl->input.pending_events.empty()) {
-    const engine_input_event_t queued_event = impl->input.pending_events.front();
-    impl->input.pending_events.pop_front();
+  {
+    std::lock_guard<std::mutex> in_guard(impl->input.mutex);
+    while (!impl->input.pending_events.empty()) {
+      const engine_input_event_t queued_event = impl->input.pending_events.front();
+      impl->input.pending_events.pop_front();
 
-    const char* dispatch_error = nullptr;
-    const engine_result_t dispatch_result =
-        DispatchInputEventNow(impl, queued_event, &dispatch_error);
-    if (dispatch_result != ENGINE_RESULT_OK) {
-      return SetHandleErrorAndReturnLocked(
-          impl, dispatch_result,
-          dispatch_error != nullptr ? dispatch_error : "input dispatch failed");
+      const char* dispatch_error = nullptr;
+      const engine_result_t dispatch_result =
+          DispatchInputEventNow(impl, queued_event, &dispatch_error);
+      if (dispatch_result != ENGINE_RESULT_OK) {
+        SetHandleErrorLocked(
+            impl,
+            dispatch_error != nullptr ? dispatch_error
+                                      : "input dispatch failed");
+        return dispatch_result;
+      }
     }
   }
 
@@ -1270,43 +1358,46 @@ engine_result_t engine_tick(engine_handle_t handle, uint32_t delta_ms) {
 
   // In IOSurface mode, the engine renders directly to the shared IOSurface
   // via the FBO — no need for glReadPixels. Skip the expensive readback.
-  if (impl->render.native_window_attached) {
-    // Android WindowSurface mode — TVPForceSwapBuffer() (called by
-    // TVPDrawSceneOnce above) already performed eglSwapBuffers to deliver
-    // the frame to Flutter's SurfaceTexture. Just update frame tracking.
-    impl->frame.serial += 1;
-    impl->frame.ready = true;
-  } else if (!impl->render.iosurface_attached) {
-    // Legacy Pbuffer readback path (slow, for backward compatibility)
-    const FrameReadbackLayout layout = GetFrameReadbackLayoutLocked(impl);
-    const size_t required_size =
-        static_cast<size_t>(layout.stride_bytes) *
-        static_cast<size_t>(layout.height);
-    if (impl->frame.rgba.size() != required_size) {
-      impl->frame.rgba.assign(required_size, 0);
-    }
+  {
+    std::lock_guard<std::mutex> frame_guard(impl->frame.mutex);
+    if (impl->render.native_window_attached) {
+      // Android WindowSurface mode — TVPForceSwapBuffer() (called by
+      // TVPDrawSceneOnce above) already performed eglSwapBuffers to deliver
+      // the frame to Flutter's SurfaceTexture. Just update frame tracking.
+      impl->frame.serial += 1;
+      impl->frame.ready = true;
+    } else if (!impl->render.iosurface_attached) {
+      // Legacy Pbuffer readback path (slow, for backward compatibility)
+      const FrameReadbackLayout layout = GetFrameReadbackLayoutLocked(impl);
+      const size_t required_size =
+          static_cast<size_t>(layout.stride_bytes) *
+          static_cast<size_t>(layout.height);
+      if (impl->frame.rgba.size() != required_size) {
+        impl->frame.rgba.assign(required_size, 0);
+      }
 
-    if (required_size > 0 &&
-        ReadCurrentFrameRgba(layout, impl->frame.rgba.data())) {
-      impl->frame.width = layout.width;
-      impl->frame.height = layout.height;
-      impl->frame.stride_bytes = layout.stride_bytes;
-      impl->frame.ready = true;
+      if (required_size > 0 &&
+          ReadCurrentFrameRgba(layout, impl->frame.rgba.data())) {
+        impl->frame.width = layout.width;
+        impl->frame.height = layout.height;
+        impl->frame.stride_bytes = layout.stride_bytes;
+        impl->frame.ready = true;
+        impl->frame.serial += 1;
+      } else if (!impl->frame.ready && required_size > 0) {
+        std::fill(impl->frame.rgba.begin(), impl->frame.rgba.end(), 0);
+        impl->frame.width = layout.width;
+        impl->frame.height = layout.height;
+        impl->frame.stride_bytes = layout.stride_bytes;
+        impl->frame.ready = true;
+        impl->frame.serial += 1;
+      }
+    } else {
+      // IOSurface mode — just increment frame serial, no readback needed.
+      // The render output is already in the shared IOSurface.
+      glFlush(); // Ensure GPU commands are submitted
       impl->frame.serial += 1;
-    } else if (!impl->frame.ready && required_size > 0) {
-      std::fill(impl->frame.rgba.begin(), impl->frame.rgba.end(), 0);
-      impl->frame.width = layout.width;
-      impl->frame.height = layout.height;
-      impl->frame.stride_bytes = layout.stride_bytes;
       impl->frame.ready = true;
-      impl->frame.serial += 1;
     }
-  } else {
-    // IOSurface mode — just increment frame serial, no readback needed.
-    // The render output is already in the shared IOSurface.
-    glFlush(); // Ensure GPU commands are submitted
-    impl->frame.serial += 1;
-    impl->frame.ready = true;
   }
 
   ClearHandleErrorLocked(impl);
@@ -1323,6 +1414,162 @@ engine_result_t engine_tick(engine_handle_t handle, uint32_t delta_ms) {
   }
 #endif
   return ENGINE_RESULT_OK;
+}
+
+// Tick worker thread body (Android). Waits for kicks from engine_tick
+// and executes frames so the caller's thread never blocks on engine
+// work. GL context ownership is moved to this thread for its lifetime.
+static void TickWorkerLoop(engine_handle_t handle) {
+  engine_handle_s* impl = reinterpret_cast<engine_handle_s*>(handle);
+  impl->tick_worker.id = std::this_thread::get_id();
+  AndroidInfoLog("engine_tick_worker: started");
+
+  for (;;) {
+    uint32_t delta_ms = 16;
+    {
+      std::unique_lock<std::mutex> lk(impl->tick_worker.mutex);
+      impl->tick_worker.cv.wait(lk, [impl] {
+        return impl->tick_worker.pending || impl->tick_stop.load();
+      });
+      if (impl->tick_stop.load()) {
+        break;
+      }
+      impl->tick_worker.pending = false;
+      delta_ms = impl->tick_worker.delta_ms;
+    }
+
+    try {
+      const engine_result_t r = EngineTickImpl(impl, delta_ms);
+      impl->worker_last_result.store(static_cast<uint32_t>(r));
+    } catch (...) {
+      // Never let exceptions escape the worker thread; record and keep
+      // the worker alive so the API layer can observe/report the error.
+      impl->worker_last_result.store(ENGINE_RESULT_INTERNAL_ERROR);
+      AndroidInfoLog("engine_tick_worker: exception in tick");
+    }
+  }
+
+  AndroidInfoLog("engine_tick_worker: stopped");
+}
+
+static void StartTickWorker(engine_handle_s* impl) {
+  if (impl->tick_worker.running || impl->tick_stop.load()) {
+    return;
+  }
+  impl->tick_worker.running = true;
+  impl->tick_worker.pending = false;
+  impl->tick_stop.store(false);
+  auto handle = reinterpret_cast<engine_handle_t>(impl);
+  impl->tick_worker.thread = std::thread(TickWorkerLoop, handle);
+  spdlog::info("engine_tick: dedicated tick worker started");
+}
+
+static void StopTickWorker(engine_handle_s* impl) {
+  if (!impl->tick_worker.running) {
+    return;
+  }
+  impl->tick_stop.store(true);
+  {
+    std::lock_guard<std::mutex> lk(impl->tick_worker.mutex);
+    impl->tick_worker.cv.notify_all();
+  }
+  if (impl->tick_worker.thread.joinable()) {
+    impl->tick_worker.thread.join();
+  }
+  impl->tick_worker.running = false;
+}
+
+engine_result_t engine_tick(engine_handle_t handle, uint32_t delta_ms) {
+  (void)delta_ms;
+
+  std::lock_guard<std::recursive_mutex> registry_guard(g_registry_mutex);
+  engine_handle_s* impl = nullptr;
+  auto result = ValidateHandleLocked(handle, &impl);
+  if (result != ENGINE_RESULT_OK) {
+    return result;
+  }
+
+#if defined(__ANDROID__)
+  // Fast path: hand the frame off to the dedicated tick worker and
+  // return immediately. The Dart side observes progress through the
+  // frame-rendered flag / frame serial instead of the tick return.
+  if (impl->tick_worker.running) {
+    // Surface the result of the last worker frame (e.g. termination
+    // requests) so the caller's error handling keeps working.
+    const uint32_t last = impl->worker_last_result.load();
+    if (last != 0 &&
+        last != static_cast<uint32_t>(ENGINE_RESULT_OK)) {
+      return static_cast<engine_result_t>(last);
+    }
+    if (impl->tick_stop.load() ||
+        impl->state == ToStateValue(EngineState::kDestroyed)) {
+      ClearHandleErrorLocked(impl);
+      SetThreadError(nullptr);
+      return ENGINE_RESULT_OK;
+    }
+    {
+      std::lock_guard<std::mutex> lk(impl->tick_worker.mutex);
+      impl->tick_worker.delta_ms = delta_ms;
+      if (!impl->tick_worker.pending) {
+        impl->tick_worker.pending = true;
+        impl->tick_worker.cv.notify_one();
+      }
+    }
+    ClearHandleErrorLocked(impl);
+    SetThreadError(nullptr);
+    return ENGINE_RESULT_OK;
+  }
+
+  // Lazy start: the first tick after a successful open spawns the
+  // worker; from then on ticks are asynchronous (non-blocking).
+  if (!impl->tick_stop.load() &&
+      impl->state == ToStateValue(EngineState::kOpened) && g_runtime_active &&
+      g_runtime_owner == handle &&
+      !(g_runtime_startup_active && g_runtime_startup_owner == handle)) {
+    StartTickWorker(impl);
+    if (impl->tick_worker.running) {
+      std::lock_guard<std::mutex> lk(impl->tick_worker.mutex);
+      impl->tick_worker.delta_ms = delta_ms;
+      impl->tick_worker.pending = true;
+      impl->tick_worker.cv.notify_one();
+      ClearHandleErrorLocked(impl);
+      SetThreadError(nullptr);
+      return ENGINE_RESULT_OK;
+    }
+  }
+#endif
+
+  std::lock_guard<std::recursive_mutex> guard(impl->mutex);
+  result = ValidateHandleThreadLocked(impl);
+  if (result != ENGINE_RESULT_OK) {
+    return result;
+  }
+  if (g_runtime_startup_active && g_runtime_startup_owner == handle) {
+    return SetHandleErrorAndReturnLocked(
+        impl, ENGINE_RESULT_INVALID_STATE, "engine startup is still running");
+  }
+
+  if (!g_runtime_active || g_runtime_owner != handle) {
+    return SetHandleErrorAndReturnLocked(
+        impl,
+        ENGINE_RESULT_INVALID_STATE,
+        "engine_open_game must succeed before engine_tick");
+  }
+
+  if (impl->state == ToStateValue(EngineState::kPaused)) {
+    return SetHandleErrorAndReturnLocked(impl, ENGINE_RESULT_INVALID_STATE,
+                                         "engine is paused");
+  }
+
+  if (impl->state != ToStateValue(EngineState::kOpened)) {
+    return SetHandleErrorAndReturnLocked(impl, ENGINE_RESULT_INVALID_STATE,
+                                         "engine is not in opened state");
+  }
+
+  // Inline fallback (non-Android, or worker failed to start): run the
+  // frame on the calling thread while holding impl->mutex, exactly as
+  // before the tick worker was introduced.
+  return EngineTickImpl(impl, delta_ms);
 }
 
 engine_result_t engine_pause(engine_handle_t handle) {
@@ -1356,6 +1603,19 @@ engine_result_t engine_pause(engine_handle_t handle) {
     return SetHandleErrorAndReturnLocked(impl, ENGINE_RESULT_INVALID_STATE,
                                          "engine_pause requires opened state");
   }
+
+#if defined(__ANDROID__)
+  // Marshal OnDeactivate to the tick worker: engine internals now live
+  // on the worker thread, so lifecycle calls must run there too.
+  if (impl->tick_worker.running) {
+    impl->tick_enabled.store(false);
+    impl->pause_pending.store(true);
+    impl->state = ToStateValue(EngineState::kPaused);
+    ClearHandleErrorLocked(impl);
+    SetThreadError(nullptr);
+    return ENGINE_RESULT_OK;
+  }
+#endif
 
   Application->OnDeactivate();
   impl->input.active_pointer_ids.clear();
@@ -1397,6 +1657,18 @@ engine_result_t engine_resume(engine_handle_t handle) {
     return SetHandleErrorAndReturnLocked(impl, ENGINE_RESULT_INVALID_STATE,
                                          "engine_resume requires paused state");
   }
+
+#if defined(__ANDROID__)
+  // Marshal OnActivate to the tick worker (engine internals live there).
+  if (impl->tick_worker.running) {
+    impl->state = ToStateValue(EngineState::kOpened);
+    impl->tick_enabled.store(true);
+    impl->resume_pending.store(true);
+    ClearHandleErrorLocked(impl);
+    SetThreadError(nullptr);
+    return ENGINE_RESULT_OK;
+  }
+#endif
 
   Application->OnActivate();
   impl->state = ToStateValue(EngineState::kOpened);
@@ -1531,6 +1803,19 @@ engine_result_t engine_set_surface_size(engine_handle_t handle,
                                          "engine is already destroyed");
   }
 
+#if defined(__ANDROID__)
+  // When the tick worker owns the GL context, marshal the resize to the
+  // worker (applied at the next frame boundary) instead of touching EGL
+  // / engine internals from the API thread.
+  if (impl->tick_worker.running) {
+    impl->pending_surface_w.store(width);
+    impl->pending_surface_h.store(height);
+    ClearHandleErrorLocked(impl);
+    SetThreadError(nullptr);
+    return ENGINE_RESULT_OK;
+  }
+#endif
+
   impl->frame.surface_width = width;
   impl->frame.surface_height = height;
   impl->frame.width = 0;
@@ -1608,13 +1893,22 @@ engine_result_t engine_get_frame_desc(engine_handle_t handle,
   }
 
   FrameReadbackLayout layout;
-  if (impl->frame.ready && impl->frame.width > 0 && impl->frame.height > 0 &&
-      impl->frame.stride_bytes > 0) {
-    layout.width = impl->frame.width;
-    layout.height = impl->frame.height;
-    layout.stride_bytes = impl->frame.stride_bytes;
-  } else {
-    layout = GetFrameReadbackLayoutLocked(impl);
+  {
+    std::lock_guard<std::mutex> frame_guard(impl->frame.mutex);
+    if (impl->frame.ready && impl->frame.width > 0 && impl->frame.height > 0 &&
+        impl->frame.stride_bytes > 0) {
+      layout.width = impl->frame.width;
+      layout.height = impl->frame.height;
+      layout.stride_bytes = impl->frame.stride_bytes;
+    } else if (impl->tick_worker.running) {
+      // The tick worker owns the GL context — never issue GL queries
+      // from the API thread. Fall back to the configured surface size.
+      layout.width = impl->frame.surface_width;
+      layout.height = impl->frame.surface_height;
+      layout.stride_bytes = layout.width * 4;
+    } else {
+      layout = GetFrameReadbackLayoutLocked(impl);
+    }
   }
 
   std::memset(out_frame_desc, 0, sizeof(*out_frame_desc));
@@ -1660,37 +1954,55 @@ engine_result_t engine_read_frame_rgba(engine_handle_t handle,
   }
 
   FrameReadbackLayout layout;
-  if (impl->frame.ready && impl->frame.width > 0 && impl->frame.height > 0 &&
-      impl->frame.stride_bytes > 0) {
-    layout.width = impl->frame.width;
-    layout.height = impl->frame.height;
-    layout.stride_bytes = impl->frame.stride_bytes;
-  } else {
-    layout = GetFrameReadbackLayoutLocked(impl);
+  bool worker_owns_gl = impl->tick_worker.running;
+  {
+    std::lock_guard<std::mutex> frame_guard(impl->frame.mutex);
+    if (impl->frame.ready && impl->frame.width > 0 && impl->frame.height > 0 &&
+        impl->frame.stride_bytes > 0) {
+      layout.width = impl->frame.width;
+      layout.height = impl->frame.height;
+      layout.stride_bytes = impl->frame.stride_bytes;
+    } else if (worker_owns_gl) {
+      // The tick worker owns the GL context — never issue GL queries
+      // from the API thread. Publish an empty surface-sized buffer.
+      layout.width = impl->frame.surface_width;
+      layout.height = impl->frame.surface_height;
+      layout.stride_bytes = layout.width * 4;
+      const size_t needed =
+          static_cast<size_t>(layout.stride_bytes) *
+          static_cast<size_t>(layout.height);
+      impl->frame.rgba.assign(needed, 0);
+      impl->frame.width = layout.width;
+      impl->frame.height = layout.height;
+      impl->frame.stride_bytes = layout.stride_bytes;
+      impl->frame.ready = true;
+    } else {
+      layout = GetFrameReadbackLayoutLocked(impl);
+      const size_t needed =
+          static_cast<size_t>(layout.stride_bytes) *
+          static_cast<size_t>(layout.height);
+      impl->frame.rgba.assign(needed, 0);
+      impl->frame.width = layout.width;
+      impl->frame.height = layout.height;
+      impl->frame.stride_bytes = layout.stride_bytes;
+      impl->frame.ready = true;
+    }
+
     const size_t required_size =
         static_cast<size_t>(layout.stride_bytes) *
         static_cast<size_t>(layout.height);
-    impl->frame.rgba.assign(required_size, 0);
-    impl->frame.width = layout.width;
-    impl->frame.height = layout.height;
-    impl->frame.stride_bytes = layout.stride_bytes;
-    impl->frame.ready = true;
-  }
+    if (out_pixels_size < required_size) {
+      return SetHandleErrorAndReturnLocked(
+          impl,
+          ENGINE_RESULT_INVALID_ARGUMENT,
+          "out_pixels_size is smaller than required frame buffer size");
+    }
 
-  const size_t required_size =
-      static_cast<size_t>(layout.stride_bytes) *
-      static_cast<size_t>(layout.height);
-  if (out_pixels_size < required_size) {
-    return SetHandleErrorAndReturnLocked(
-        impl,
-        ENGINE_RESULT_INVALID_ARGUMENT,
-        "out_pixels_size is smaller than required frame buffer size");
+    if (impl->frame.rgba.size() < required_size) {
+      impl->frame.rgba.resize(required_size, 0);
+    }
+    std::memcpy(out_pixels, impl->frame.rgba.data(), required_size);
   }
-
-  if (impl->frame.rgba.size() < required_size) {
-    impl->frame.rgba.resize(required_size, 0);
-  }
-  std::memcpy(out_pixels, impl->frame.rgba.data(), required_size);
 
   ClearHandleErrorLocked(impl);
   SetThreadError(nullptr);
@@ -1838,10 +2150,13 @@ engine_result_t engine_send_input(engine_handle_t handle,
     }
   }
 
-  impl->input.pending_events.push_back(*event);
-  constexpr size_t kMaxQueuedInputs = 512;
-  if (impl->input.pending_events.size() > kMaxQueuedInputs) {
-    impl->input.pending_events.pop_front();
+  {
+    std::lock_guard<std::mutex> in_guard(impl->input.mutex);
+    impl->input.pending_events.push_back(*event);
+    constexpr size_t kMaxQueuedInputs = 512;
+    if (impl->input.pending_events.size() > kMaxQueuedInputs) {
+      impl->input.pending_events.pop_front();
+    }
   }
 
   ClearHandleErrorLocked(impl);
@@ -2035,7 +2350,7 @@ engine_result_t engine_get_frame_rendered_flag(engine_handle_t handle,
     return result;
   }
 
-  std::lock_guard<std::recursive_mutex> guard(impl->mutex);
+  std::lock_guard<std::mutex> frame_guard(impl->frame.mutex);
   *out_flag = impl->frame.rendered_this_tick ? 1 : 0;
   impl->frame.rendered_this_tick = false;
 
@@ -2080,6 +2395,19 @@ engine_result_t engine_get_renderer_info(engine_handle_t handle,
         ENGINE_RESULT_INVALID_STATE,
         "EGL context not initialized");
   }
+#if defined(__ANDROID__)
+  // The tick worker owns the GL context for its whole lifetime.
+  // Making it current here would steal it from the worker and break
+  // rendering — report a placeholder instead (info is cosmetic).
+  if (impl->tick_worker.running) {
+    std::strncpy(out_buffer, "(rendered on tick worker thread)",
+                 buffer_size - 1);
+    out_buffer[buffer_size - 1] = '\0';
+    ClearHandleErrorLocked(impl);
+    SetThreadError(nullptr);
+    return ENGINE_RESULT_OK;
+  }
+#endif
   if (!egl.MakeCurrent()) {
     return SetHandleErrorAndReturnLocked(
         impl,
@@ -2175,7 +2503,11 @@ const char* engine_get_last_error(engine_handle_t handle) {
   }
   auto* impl = reinterpret_cast<engine_handle_s*>(handle);
   std::lock_guard<std::recursive_mutex> guard(impl->mutex);
-  return impl->last_error.c_str();
+  std::lock_guard<std::mutex> error_guard(impl->error_mutex);
+  // Copy into the thread-local buffer: the tick worker may modify
+  // impl->last_error concurrently after we return.
+  g_thread_error = impl->last_error;
+  return g_thread_error.c_str();
 }
 
 }  // extern "C"
