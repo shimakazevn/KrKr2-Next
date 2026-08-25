@@ -148,6 +148,10 @@ void AndroidInfoLog(const char* fmt, ...) {
   __android_log_vprint(ANDROID_LOG_INFO, "krkr2", fmt, args);
   va_end(args);
 }
+#else
+inline void AndroidInfoLog(const char*, ...) {
+  // no-op on non-Android platforms
+}
 #endif
 
 enum class EngineState {
