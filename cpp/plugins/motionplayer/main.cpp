@@ -166,13 +166,7 @@ static tjs_error Player_setUseD3D(tTJSVariant *, tjs_int count, tTJSVariant **p,
     return TJS_S_OK;
 }
 static tjs_error Player_getEnableD3D(tTJSVariant *r, tjs_int, tTJSVariant **, iTJSDispatch2 *) {
-    iTJSDispatch2 *obj = TJSCreateDictionaryObject();
-    if (obj) {
-        *r = tTJSVariant(obj);
-        obj->Release();
-    } else {
-        *r = tTJSVariant();
-    }
+    if(r) *r = tTJSVariant(static_cast<tjs_int>(0));
     return TJS_S_OK;
 }
 static tjs_error Player_setEnableD3D(tTJSVariant *, tjs_int count, tTJSVariant **p, iTJSDispatch2 *) {
@@ -683,18 +677,14 @@ public:
 
     static tjs_error getEnableD3D(tTJSVariant *r, tjs_int, tTJSVariant **,
                                   iTJSDispatch2 *) {
-        iTJSDispatch2 *obj = TJSCreateDictionaryObject();
-        if (obj) {
-            *r = tTJSVariant(obj);
-            obj->Release();
-        } else {
-            *r = tTJSVariant();
-        }
+        if(r) *r = tTJSVariant(static_cast<tjs_int>(0));
         return TJS_S_OK;
     }
 
 private:
-    inline static bool _enableD3D;
+    // must default to false so the game routes E-mote through the
+    // AffineSourceMotion (software) path instead of Motion.D3DAdaptor
+    inline static bool _enableD3D = false;
 };
 
 NCB_REGISTER_CLASS(Motion) {
