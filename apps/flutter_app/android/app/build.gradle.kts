@@ -29,16 +29,22 @@ android {
         versionCode = flutter.versionCode
         versionName = flutter.versionName
 
+        // ABIs to build: default arm64-v8a (devices) + x86_64 (emulators).
+        // Override for a single-ABI build with:
+        //   ./gradlew assembleDebug -PkrkrAbis=x86_64
+        val targetAbis = (project.findProperty("krkrAbis") as String?)
+            ?.split(",")?.map { it.trim() }?.filter { it.isNotEmpty() }
+            ?: listOf("arm64-v8a", "x86_64")
+
         ndk {
             // Supported ABIs for ANGLE + vcpkg
-            abiFilters += listOf("arm64-v8a")
+            abiFilters += targetAbis
         }
 
         externalNativeBuild {
             cmake {
                 cppFlags += "-std=c++17"
-                // Only build for arm64-v8a to avoid unnecessary compilation
-                abiFilters += listOf("arm64-v8a")
+                abiFilters += targetAbis
                 // Project root is ../../../../ relative to this build.gradle.kts
                 val projectRoot = file("../../../../").absolutePath
                 val vcpkgRoot = "${projectRoot}/.devtools/vcpkg"

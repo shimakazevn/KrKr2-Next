@@ -1113,7 +1113,7 @@ namespace TJS {
                                             return TJS_E_BADPARAMCOUNT;
                                         if(Count < 24) {
                                             if(Count) Names += TJS_W(",");
-                                            Names += *param[0];
+                                            Names += ttstr(*param[0]);
                                         }
                                         Count++;
                                         if(result)
