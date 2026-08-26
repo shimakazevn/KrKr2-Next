@@ -1,8 +1,10 @@
 #include "PSBFile.h"
 
+#include <algorithm>
 #include <iostream>
 #include <memory>
 #include <zlib.h>
+#include <lz4frame.h>
 
 #ifdef __ANDROID__
 #include <android/log.h>
@@ -17,6 +19,48 @@ static constexpr size_t kPSBMmapThreshold = 256 * 1024;
 #endif
 
 #define LOGGER spdlog::get("plugin")
+
+namespace {
+
+    // E-mote (.emtbytes / emotedx) PSB files are stored as a standard LZ4
+    // frame (magic 0x184D2204 = "\x04\x22\x4D\x18") wrapping a PSB whose
+    // header block is EMT-encrypted. Decompress the frame before parsing.
+    constexpr std::uint32_t kLZ4FrameMagic = 0x184D2204u;
+
+    bool lz4DecompressFrame(const std::uint8_t *src, size_t srcSize,
+                            std::vector<std::uint8_t> &dst) {
+        LZ4F_dctx *dctx = nullptr;
+        if(LZ4F_isError(LZ4F_createDecompressionContext(&dctx, LZ4F_VERSION))) {
+            return false;
+        }
+        bool ok = true;
+        size_t inPos = 0, outPos = 0;
+        dst.reserve(srcSize * 4);
+        while(inPos < srcSize) {
+            if(outPos == dst.size()) {
+                dst.resize(dst.size() ? dst.size() * 2 : size_t{ 1 } << 20);
+            }
+            size_t inChunk = srcSize - inPos;
+            size_t outChunk = dst.size() - outPos;
+            size_t ret = LZ4F_decompress(dctx, dst.data() + outPos, &outChunk,
+                                         src + inPos, &inChunk, nullptr);
+            if(LZ4F_isError(ret)) {
+                ok = false;
+                break;
+            }
+            inPos += inChunk;
+            outPos += outChunk;
+            if(ret == 0) {
+                break; // frame fully decoded
+            }
+        }
+        LZ4F_freeDecompressionContext(dctx);
+        if(ok) {
+            dst.resize(outPos);
+        }
+        return ok;
+    }
+}
 
 namespace PSB {
 
@@ -394,12 +438,42 @@ namespace PSB {
         char sign[4];
         memcpy(sign, fileData, 4);
 
-        // E-mote wrapped PSB: files exported by the E-mote SDK have a
-        // proprietary header (signature `\x04"M\x18` + variable-length
-        // metadata) prepended before the actual PSB data. Scan for the real
-        // PSB signature and skip the wrapper. The PSB header itself may still
-        // be encrypted (encrypt flag = 1) - that is handled below with the
-        // XorShift128 seed.
+        // E-mote emotedata files are stored as a standard LZ4 frame
+        // (magic "\x04\x22\x4D\x18" = 0x184D2204) wrapping the PSB. The
+        // decompressed PSB may still carry an EMT-encrypted header block
+        // (handled below via the XorShift128 seed).
+        if(readSize >= 4 &&
+           std::memcmp(sign, &kLZ4FrameMagic, 4) == 0) {
+            std::vector<std::uint8_t> inflated;
+            if(!lz4DecompressFrame(fileData, readSize, inflated) ||
+               inflated.size() < 16) {
+#ifdef __ANDROID__
+                __android_log_print(ANDROID_LOG_WARN, "krkr2-psb",
+                    "LZ4 frame decompress failed file=%s",
+                    filePath.AsStdString().c_str());
+#endif
+                LOGGER->warn("LZ4 frame decompress failed: {}",
+                             filePath.AsStdString());
+                freeFileData();
+                return false;
+            }
+#ifdef __ANDROID__
+            __android_log_print(ANDROID_LOG_INFO, "krkr2-psb",
+                "LZ4 inflated: %zu -> %zu bytes", readSize, inflated.size());
+#endif
+            LOGGER->debug("LZ4 inflated: {} -> {} bytes ({})", readSize,
+                          inflated.size(), filePath.AsStdString());
+            // swap the compressed buffer for the decompressed one
+            freeFileData();
+            readSize = inflated.size();
+            fileDataMmap = false;
+            fileData = new uint8_t[readSize];
+            std::memcpy(fileData, inflated.data(), readSize);
+            memcpy(sign, fileData, 4);
+        }
+
+        // Legacy safety net: some E-mote exporters prepend a small
+        // proprietary metadata block before the PSB signature.
         if(std::memcmp(sign, "\x04\x22\x4D\x18", 4) == 0) {
             bool found = false;
             for(size_t skip = 4; skip + 4 <= readSize && skip < 64; skip++) {
@@ -489,10 +563,45 @@ namespace PSB {
 
         std::uint32_t effSeed = static_cast<std::uint32_t>(_seed);
 
+        static constexpr std::uint32_t kKnownEmoteSeeds[] = {
+            0x174E897Du, // Maitetsu Last Run!! (emotedx.xp3)
+        };
+
+        // PSBv2 keeps a clean header but encrypts the body region
+        // [offsetEncrypt, offsetChunkOffsets) - the seed is still required.
+        const bool v2BodyEncrypted = _header.version == 2 &&
+            _header.offsetEncrypt < _header.offsetChunkOffsets &&
+            _header.offsetChunkOffsets <= fileSize;
+
+        if(!headerLooksEncrypted && v2BodyEncrypted && effSeed == 0) {
+            // probe known seeds: the first decrypted body byte at
+            // offsetEncrypt must be a valid PSB array type (names trie)
+            const size_t probeLen = std::min<size_t>(
+                64, _header.offsetChunkOffsets - _header.offsetEncrypt);
+            std::uint8_t probe[64] = {};
+            stream.SetPosition(_header.offsetEncrypt);
+            stream.ReadBuffer(probe, static_cast<tjs_uint>(probeLen));
+            for(const auto seed : kKnownEmoteSeeds) {
+                std::uint32_t key[4] = { 0x075BCD15u, 0x159A55E5u,
+                                         0x1F123BB5u, seed };
+                EMoteCTX probeCtx{};
+                init_emote_ctx(&probeCtx, key);
+                emote_decrypt(&probeCtx, probe,
+                              static_cast<std::uint32_t>(probeLen));
+                if(probe[0] >= 0x0D && probe[0] <= 0x14) {
+                    effSeed = seed;
+#ifdef __ANDROID__
+                    __android_log_print(ANDROID_LOG_INFO, "krkr2-psb",
+                        "auto-detected EMT seed (v2 body): 0x%08X", seed);
+#endif
+                    LOGGER->info("auto-detected EMT seed (v2 body): {:#x} ({})",
+                                 seed, filePath.AsStdString());
+                    break;
+                }
+            }
+        }
+
         if(headerLooksEncrypted && effSeed == 0) {
-            static constexpr std::uint32_t kKnownEmoteSeeds[] = {
-                0x174E897Du, // Maitetsu Last Run!! (emotedx.xp3)
-            };
             const size_t blockLen = _header.version > 3 ? 48
                 : (_header.version > 2 ? 36 : 32);
             std::uint8_t cipher[48] = {};

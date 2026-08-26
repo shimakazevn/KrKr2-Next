@@ -72,7 +72,7 @@ namespace motion {
                     "getMotion -> '%s'", _motion.AsStdString().c_str());
             }
 #endif
-            return _motion;
+            return _motion.IsEmpty() ? ttstr(TJS_W("normal")) : _motion;
         }
         void setMotion(const ttstr &v) { _motion = v; }
         ttstr getChara() const { return _chara; }

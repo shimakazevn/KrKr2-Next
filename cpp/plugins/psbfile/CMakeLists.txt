@@ -19,4 +19,5 @@ target_sources(${PROJECT_NAME} PRIVATE
 )
 
 find_package(ZLIB REQUIRED)
-target_link_libraries(${PROJECT_NAME} PRIVATE krkr2plugin ZLIB::ZLIB)
+find_package(lz4 CONFIG REQUIRED)
+target_link_libraries(${PROJECT_NAME} PRIVATE krkr2plugin ZLIB::ZLIB lz4::lz4)

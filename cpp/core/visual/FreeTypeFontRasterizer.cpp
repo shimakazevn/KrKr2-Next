@@ -188,13 +188,20 @@ FreeTypeFontRasterizer::GetBitmap(const tTVPFontAndCharacterData &font,
         }
     }
     if(data == nullptr) {
-        data = Face->GetGlyphFromCharcode(Face->GetDefaultChar());
+        data = Face->GetGlyphFromCharcode(0x20); // space
     }
     if(data == nullptr) {
-        data = Face->GetGlyphFromCharcode(Face->GetFirstChar());
+        data = Face->GetGlyphFromCharcode(0x3000); // fullwidth space
+    }
+    if(data == nullptr && FaceFallback) {
+        data = FaceFallback->GetGlyphFromCharcode(0x20);
     }
     if(data == nullptr) {
-        TVPThrowExceptionMessage(TVPFontRasterizeError);
+        data = new tTVPCharacterData();
+        data->Metrics.CellIncX = Face ? Face->GetHeight() / 2 : 16;
+        data->Metrics.CellIncY = 0;
+        data->BlackBoxX = 0;
+        data->BlackBoxY = 0;
     }
 
     int cx = data->Metrics.CellIncX;
@@ -249,6 +256,11 @@ void FreeTypeFontRasterizer::GetGlyphDrawRect(const ttstr &text,
         if(result == false)
             result = Face->GetGlyphRectFromCharcode(rt, Face->GetFirstChar(),
                                                     ax, ay);
+        if(result == false) {
+            ax = Face ? Face->GetHeight() / 2 : 16;
+            ay = 0;
+            result = true;
+        }
         if(result) {
             rt.add_offsets(offsetx, offsety);
             if(i != 0) {
