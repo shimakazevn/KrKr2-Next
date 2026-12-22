@@ -84,7 +84,8 @@ jobs:
         run: |
           export VCPKG_ROOT="$PWD/.devtools/vcpkg"
           cmake --preset "Linux Release Config" -DENABLE_TESTS=OFF -DBUILD_TOOLS=OFF
-          cmake --build --preset "Linux Release Build" -- -k 0 -j "$JOBS"
+          # the standalone program still wants the removed cocos2d shell
+          cmake --build --preset "Linux Release Build" --target engine_api -- -k 0 -j "$JOBS"
 
       # also after a failure, so that the next run does not build the libraries again
       - uses: actions/cache/save@v4
