@@ -330,7 +330,10 @@ int TVPShowSimpleInputBox(ttstr &text, const ttstr &caption,
                           const ttstr &prompt,
                           const std::vector<ttstr> &vecButtons) {
     __block int selectedIndex = -1;
-    __block NSString *inputText = nil;
+    // A copy of the text: an NSString from the field would be gone by the time
+    // the run loop returns to us.
+    __block std::string inputText;
+    __block bool hasText = false;
     dispatch_semaphore_t sem = dispatch_semaphore_create(0);
 
     std::string utf8Caption = caption.AsStdString();
@@ -354,7 +357,10 @@ int TVPShowSimpleInputBox(ttstr &text, const ttstr &caption,
                 style:UIAlertActionStyleDefault
                 handler:^(UIAlertAction *action) {
                     selectedIndex = i;
-                    inputText = alert.textFields.firstObject.text;
+                    if (const char *utf8 = alert.textFields.firstObject.text.UTF8String) {
+                        inputText = utf8;
+                        hasText = true;
+                    }
                     dispatch_semaphore_signal(sem);
                 }]];
         }
@@ -396,8 +402,8 @@ int TVPShowSimpleInputBox(ttstr &text, const ttstr &caption,
         dispatch_semaphore_wait(sem, DISPATCH_TIME_FOREVER);
     }
 
-    if (inputText) {
-        text = ttstr([inputText UTF8String]);
+    if (hasText) {
+        text = ttstr(inputText.c_str());
     }
     return selectedIndex;
 }
