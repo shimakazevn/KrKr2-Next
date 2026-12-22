@@ -33,6 +33,8 @@ extern "C" {
 #include <memory>
 #include <sstream>
 #include <string.h>
+#include <thread>
+#include <chrono>
 #include <unordered_set>
 
 class iTVPAudioRenderer;
@@ -473,50 +475,79 @@ public:
 
 class tTVPAudioRendererOboe : public iTVPAudioRenderer,
                               public oboe::AudioStreamCallback {
-    oboe::AudioStream *_oboeAudioStream = nullptr;
+    std::shared_ptr<oboe::AudioStream> _oboeAudioStream;
+    std::mutex _oboe_mtx;
+
+    std::shared_ptr<oboe::AudioStream> GetStream() {
+        std::lock_guard<std::mutex> lk(_oboe_mtx);
+        return _oboeAudioStream;
+    }
+
+    oboe::Result Open(bool same_format) {
+        oboe::AudioStreamBuilder builder;
+        builder.setChannelCount(2);
+        builder.setCallback(this);
+        if(same_format) {
+            // the sounds are already converted for the first device
+            builder.setSampleRate(_spec.freq);
+            builder.setFormat(_spec.format == AUDIO_F32LSB
+                                  ? oboe::AudioFormat::Float
+                                  : oboe::AudioFormat::I16);
+            builder.setFormatConversionAllowed(true);
+            builder.setSampleRateConversionQuality(
+                oboe::SampleRateConversionQuality::High);
+        }
+        std::shared_ptr<oboe::AudioStream> stream;
+        oboe::Result result = builder.openStream(stream);
+        if(result == oboe::Result::OK) {
+            std::lock_guard<std::mutex> lk(_oboe_mtx);
+            _oboeAudioStream = stream;
+        }
+        return result;
+    }
 
 public:
     virtual ~tTVPAudioRendererOboe() {
-        if(_oboeAudioStream)
-            delete _oboeAudioStream;
+        if(auto stream = GetStream())
+            stream->close();
     }
 
     bool Init() override {
         InitMixer();
-        // Create a builder
-        oboe::AudioStreamBuilder builder;
-        // builder.setFormat(oboe::AudioFormat::I16);
-        builder.setChannelCount(2);
-        // builder.setSampleRate(oboe::kUnspecified);
-        builder.setCallback(this);
-        // 	builder.setPerformanceMode(PerformanceMode::None);
-        // 	builder.setSharingMode(SharingMode::Shared);
-        oboe::Result result = builder.openStream(&_oboeAudioStream);
-        // 		if (result != oboe::Result::OK) {
-        // 			// try down sample rate
-        // 			_spec.freq = 44100;
-        // 			builder.setSampleRate(_spec.freq);
-        // 			result = builder.openStream(&_oboeAudioStream);
-        // 		}
-        if(result == oboe::Result::OK) {
-            _spec.freq = _oboeAudioStream->getSampleRate();
-            switch(_oboeAudioStream->getFormat()) {
-                case oboe::AudioFormat::I16:
-                    _spec.format = AUDIO_S16LSB;
-                    break;
+        if(Open(false) == oboe::Result::OK) {
+            auto stream = GetStream();
+            _spec.freq = stream->getSampleRate();
+            switch(stream->getFormat()) {
                 case oboe::AudioFormat::Float:
                     _spec.format = AUDIO_F32LSB;
                     break;
+                default:
+                    _spec.format = AUDIO_S16LSB;
+                    break;
             }
             _frame_size = SDL_AUDIO_BITSIZE(_spec.format) / 8 * _spec.channels;
-            _oboeAudioStream->requestStart();
-            SDL_Log("Audio Device: Oboe @%dHz", _spec.freq);
             SetupMixer();
+            stream->requestStart();
+            SDL_Log("Audio Device: Oboe @%dHz", _spec.freq);
             return true;
         }
         SDL_Log("Fail to open Oboe audio");
-        // SetupSDL();
         return false;
+    }
+
+    // Android closes the stream when the output changes (headphones, Bluetooth);
+    // without a new one the game stays silent. Called on a thread of its own.
+    void onErrorAfterClose(oboe::AudioStream *, oboe::Result error) override {
+        for(int i = 0; i < 20; ++i) {
+            if(Open(true) == oboe::Result::OK) {
+                GetStream()->requestStart();
+                SDL_Log("Audio Device: reopened after %s",
+                        oboe::convertToText(error));
+                return;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(250));
+        }
+        SDL_Log("Audio Device: could not be reopened");
     }
 
     virtual oboe::DataCallbackResult onAudioReady(oboe::AudioStream *oboeStream,
@@ -535,12 +566,15 @@ public:
     virtual int32_t GetUnprocessedSamples() {
         int64_t hardwareFrameIndex;
         int64_t timeNanoseconds;
-        oboe::Result result = _oboeAudioStream->getTimestamp(
+        auto stream = GetStream();
+        if(!stream)
+            return 0;
+        oboe::Result result = stream->getTimestamp(
             CLOCK_MONOTONIC, &hardwareFrameIndex, &timeNanoseconds);
         if(result != oboe::Result::OK) { // OpenSL TODO accumulate calc
             return 0;
         }
-        int64_t appFrameIndex = _oboeAudioStream->getFramesWritten();
+        int64_t appFrameIndex = stream->getFramesWritten();
         return appFrameIndex - hardwareFrameIndex;
     }
 };
