@@ -611,6 +611,11 @@ bool TVP_utime(const char *name, time_t modtime) {
 #include "DebugIntf.h"
 
 static void krkr_ios_crash_handler(int sig, siginfo_t* info, void* ctx) {
+    // Logging may wait for a lock that will never be released: end the process
+    // then too instead of leaving it hanging.
+    signal(SIGALRM, SIG_DFL);
+    alarm(3);
+
     char buf[256];
     snprintf(buf, sizeof(buf), "NATIVE CRASH sig=%d addr=%p", sig, info ? info->si_addr : nullptr);
     TVPAddImportantLog(ttstr(buf));

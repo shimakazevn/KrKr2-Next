@@ -195,7 +195,7 @@ final class GameViewController: UIViewController, UIDocumentPickerDelegate {
         let error = engine.lastError
         Log.write("failed: \(error)")
         let alert = UIAlertController(title: "Không mở được game", message: error, preferredStyle: .alert)
-        alert.addAction(UIAlertAction(title: "Đóng", style: .default) { _ in exit(1) })
+        alert.addAction(UIAlertAction(title: "Đóng", style: .default) { _ in leave(1) })
         present(alert, animated: true)
     }
 
@@ -237,7 +237,7 @@ final class GameViewController: UIViewController, UIDocumentPickerDelegate {
         lastFrame = now
         if !engine.tick(milliseconds: UInt32(min(max(delta, 1), 100))) {
             // The game was closed from its own menu.
-            if engine.lastError.contains("terminat") { exit(0) }
+            if engine.lastError.contains("terminat") { leave(0) }
             fail()
         }
     }

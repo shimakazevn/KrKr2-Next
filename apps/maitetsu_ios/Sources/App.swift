@@ -64,3 +64,10 @@ enum Log {
         return withUnsafeBytes(of: &info.machine) { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) }
     }
 }
+
+/// Ends the app. exit() would destroy the engine's global objects while its sound
+/// threads still use them; that hung the app with the music playing on.
+func leave(_ code: Int32) -> Never {
+    fflush(nil)
+    _exit(code)
+}
