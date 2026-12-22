@@ -921,8 +921,24 @@ extern ttstr TVPChopStorageExt(const ttstr &name) {
 #define TVP_AUTO_PATH_HASH_SIZE 1024
 std::vector<ttstr> TVPAutoPathList;
 tTJSHashCache<ttstr, ttstr> TVPAutoPathCache(TVP_DEFAULT_AUTOPATH_CACHE_NUM);
-tTJSHashTable<ttstr, ttstr, tTJSHashFunc<ttstr>, TVP_AUTO_PATH_HASH_SIZE>
-    TVPAutoPathTable;
+// Every file of every archive is in here, so the table has to grow with them:
+// with a fixed number of buckets each lookup compared hundreds of names.
+static struct {
+    struct tNameHash {
+        size_t operator()(const ttstr &name) const {
+            return tTJSHashFunc<ttstr>::Make(name);
+        }
+    };
+    std::unordered_map<ttstr, ttstr, tNameHash> Map;
+
+    ttstr *Find(const ttstr &name) {
+        const auto it = Map.find(name);
+        return it == Map.end() ? nullptr : &it->second;
+    }
+    void Add(const ttstr &name, const ttstr &path) { Map[name] = path; }
+    void Clear() { Map.clear(); }
+    size_t GetCount() const { return Map.size(); }
+} TVPAutoPathTable;
 bool AutoPathTableInit = false;
 
 //---------------------------------------------------------------------------
