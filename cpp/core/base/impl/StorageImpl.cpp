@@ -1645,7 +1645,9 @@ void TVPAutoMountSiblingXP3Archives() {
 
         tTVPArchive *arc = nullptr;
         try {
-            arc = TVPOpenArchive(archivePath, true);
+            // through the cache: reading the index of a large archive is slow,
+            // and the paths added below need it again
+            arc = TVPGetCachedArchive(archivePath);
         } catch(...) {
             TVPAddImportantLog(
                 ttstr(TJS_W("(warn) Failed to open sibling archive: ")) +

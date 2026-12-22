@@ -26,6 +26,7 @@
 #include "EmoteGpuCompositor.h"
 #include "EmoteMesh.h"
 #include "EmoteProfile.h"
+#include "EmoteSharedData.h"
 #include "EmoteStaticModel.h"
 #include "SeparateLayerAdaptor.h"
 #include "ncbind.hpp"
@@ -89,7 +90,7 @@ namespace motion {
                 _poseDirty = true;
                 _animAccumMs = 0.0f;
                 _emoteModelFiles.clear();
-                _modelMetadata = {};
+                _modelMetadata = noMetadata();
                 _activeTimelines.clear();
                 _varTransitions.clear();
                 _effectiveVariables.clear();
@@ -187,7 +188,7 @@ namespace motion {
                 _playing = false;
                 _allplaying = false;
             }
-            if(!_isEmoteModel && _modelMetadata.timelines.empty()) return;
+            if(!_isEmoteModel && _modelMetadata->timelines.empty()) return;
 
             float dtFrames = (delta > 0.0)
                 ? static_cast<float>(delta) * (60.0f / 1000.0f) * static_cast<float>(_speed)
@@ -255,8 +256,8 @@ namespace motion {
             }
 
             if(_isEmoteModel) {
-                if(_modelMetadata.eyeControl.enabled) {
-                    const auto &ec = _modelMetadata.eyeControl;
+                if(_modelMetadata->eyeControl.enabled) {
+                    const auto &ec = _modelMetadata->eyeControl;
                     const float span = ec.endFrame - ec.beginFrame;
                     if(span > 0.001f && ec.blinkFrameCount > 0.001f) {
                         // Exact emotedriver.dll sub-stepping (max 1.1 frames per substep, 0x1000b54a)
@@ -306,7 +307,7 @@ namespace motion {
             recomputeEffectiveVariables();
             if(hasActiveMotion || _hasPendingVarUpdate) {
                 _animAccumMs += static_cast<float>(delta);
-                const bool isBlinkingNow = (_isEmoteModel && _modelMetadata.eyeControl.enabled && _blinkState != 0);
+                const bool isBlinkingNow = (_isEmoteModel && _modelMetadata->eyeControl.enabled && _blinkState != 0);
                 const float rebuildIntervalMs = (isBlinkingNow || !_activeTimelines.empty() || varTransitionStepped) ? 15.0f : 33.0f;
                 if(_animAccumMs >= rebuildIntervalMs) {
                     bool changed = _hasPendingVarUpdate ||
@@ -518,7 +519,7 @@ namespace motion {
             }
 
             _isEmoteModel = anyAtlas && primaryPsb && _emoteModel.parse(primaryPsb.get(), primaryKey);
-            _modelMetadata = EmoteStaticModel::extractMetadata(_emoteModelFiles);
+            _modelMetadata = EmoteSharedData::metadata(_emoteModelFiles);
             _metadataLoaded = true;
             resetBlinkState();
         }
@@ -916,12 +917,15 @@ namespace motion {
                     int th = (int)EmoteStaticModel::getNumber(*texDict, "height", 0);
                     if(tw <= 0 || th <= 0) continue;
 
+                    if(auto shared = EmoteSharedData::findAtlas(res)) {
+                        itNative = _nativeAtlases.emplace(*s.uniqueKey, std::move(shared)).first;
+                    } else {
                     PSB::PSBCompressType compType = PSB::PSBCompressType::None;
                     if(auto cStr = EmoteStaticModel::getString(*texDict, "compress")) {
                         if(*cStr == "rl") compType = PSB::PSBCompressType::RL;
                     }
 
-                    auto *bmp = new tTVPBaseBitmap(tw, th, 32);
+                    auto bmp = std::make_shared<tTVPBaseBitmap>(tw, th, 32);
                     bool loaded = false;
                     const bool premultiply = EmoteGpuCompositor::available();
                     auto copyAndSwapRB = [&](const uint8_t *srcPixels) {
@@ -966,14 +970,15 @@ namespace motion {
 
                     if(loaded) {
                         itNative = _nativeAtlases.emplace(*s.uniqueKey, bmp).first;
+                        EmoteSharedData::keepAtlas(res, bmp);
                     } else {
-                        delete bmp;
                         continue;
+                    }
                     }
                 }
 
                 PSBImageEntry img;
-                img.atlas = itNative->second;
+                img.atlas = itNative->second.get();
                 img.sx = (int)s.left;
                 img.sy = (int)s.top;
                 const tTVPBaseBitmap *atlasBmp = img.atlas;
@@ -1020,13 +1025,13 @@ namespace motion {
             if(logger) {
                 logger->info("tryCacheEmoteModel: {} emote sprites for {} (fullBody={}, timelines={})",
                              _psbImages.size(), storage.AsStdString(), _isFullBodyModel,
-                             _modelMetadata.timelines.size());
+                             _modelMetadata->timelines.size());
             }
 #ifdef __ANDROID__
             __android_log_print(ANDROID_LOG_INFO, "krkr2-emote",
                 "tryCacheEmoteModel: done, %zu sprites for %s (comp=%.0fx%.0f, timelines=%zu)",
                 _psbImages.size(), storage.AsStdString().c_str(), _modelWidth, _modelHeight,
-                _modelMetadata.timelines.size());
+                _modelMetadata->timelines.size());
 #endif
             return true;
         }
@@ -1685,11 +1690,6 @@ namespace motion {
         }
 
         void cleanupNativeAtlases() {
-            for(auto &[k, bmp] : _nativeAtlases) {
-                if(bmp) {
-                    try { delete bmp; } catch(...) {}
-                }
-            }
             _nativeAtlases.clear();
             _compositedImages.clear();
             for(auto &img : _psbImages) img.atlas = nullptr;
@@ -1923,7 +1923,7 @@ namespace motion {
             ensureMetadataLoaded();
             iTJSDispatch2 *arr = TJSCreateArrayObject();
             tjs_int idx = 0;
-            for(const auto &k : _modelMetadata.variableKeys) {
+            for(const auto &k : _modelMetadata->variableKeys) {
                 tTJSVariant v(ttstr(k.c_str()));
                 arr->PropSetByNum(TJS_MEMBERENSURE, idx++, &v, arr);
             }
@@ -1935,8 +1935,8 @@ namespace motion {
         tTJSVariant getVariableFrameList(const ttstr &varName) {
             ensureMetadataLoaded();
             iTJSDispatch2 *arr = TJSCreateArrayObject();
-            auto it = _modelMetadata.variableFrames.find(varName.AsStdString());
-            if(it != _modelMetadata.variableFrames.end()) {
+            auto it = _modelMetadata->variableFrames.find(varName.AsStdString());
+            if(it != _modelMetadata->variableFrames.end()) {
                 tjs_int idx = 0;
                 for(const auto &item : it->second) {
                     iTJSDispatch2 *dict = TJSCreateDictionaryObject();
@@ -1960,7 +1960,7 @@ namespace motion {
             ensureMetadataLoaded();
             iTJSDispatch2 *arr = TJSCreateArrayObject();
             tjs_int idx = 0;
-            for(const auto &tl : _modelMetadata.timelines) {
+            for(const auto &tl : _modelMetadata->timelines) {
                 if(!tl.isDiff) {
                     tTJSVariant v(ttstr(tl.label.c_str()));
                     arr->PropSetByNum(TJS_MEMBERENSURE, idx++, &v, arr);
@@ -1975,7 +1975,7 @@ namespace motion {
             ensureMetadataLoaded();
             iTJSDispatch2 *arr = TJSCreateArrayObject();
             tjs_int idx = 0;
-            for(const auto &tl : _modelMetadata.timelines) {
+            for(const auto &tl : _modelMetadata->timelines) {
                 if(tl.isDiff) {
                     tTJSVariant v(ttstr(tl.label.c_str()));
                     arr->PropSetByNum(TJS_MEMBERENSURE, idx++, &v, arr);
@@ -1990,7 +1990,7 @@ namespace motion {
             ensureMetadataLoaded();
             iTJSDispatch2 *arr = TJSCreateArrayObject();
             tjs_int idx = 0;
-            for(const auto &tl : _modelMetadata.timelines) {
+            for(const auto &tl : _modelMetadata->timelines) {
                 if(tl.loopEnd > 0.0f) {
                     tTJSVariant v(ttstr(tl.label.c_str()));
                     arr->PropSetByNum(TJS_MEMBERENSURE, idx++, &v, arr);
@@ -2005,7 +2005,7 @@ namespace motion {
             ensureMetadataLoaded();
             iTJSDispatch2 *arr = TJSCreateArrayObject();
             tjs_int idx = 0;
-            for(const auto &tl : _modelMetadata.timelines) {
+            for(const auto &tl : _modelMetadata->timelines) {
                 tTJSVariant v(ttstr(tl.label.c_str()));
                 arr->PropSetByNum(TJS_MEMBERENSURE, idx++, &v, arr);
             }
@@ -2345,7 +2345,7 @@ namespace motion {
         };
 
         const EmoteTimelineDef *findTimelineDef(const std::string &label) const {
-            for(const auto &tl : _modelMetadata.timelines) {
+            for(const auto &tl : _modelMetadata->timelines) {
                 if(tl.label == label) return &tl;
             }
             return nullptr;
@@ -2423,8 +2423,8 @@ namespace motion {
             applyTimelinePass(true);
 
             if(_isEmoteModel) {
-                if(_modelMetadata.eyeControl.enabled && _blinkState != 0) {
-                    const auto &ec = _modelMetadata.eyeControl;
+                if(_modelMetadata->eyeControl.enabled && _blinkState != 0) {
+                    const auto &ec = _modelMetadata->eyeControl;
                     const float span = ec.endFrame - ec.beginFrame;
                     if(span > 0.001f) {
                         float curEye = 0.0f;
@@ -2514,7 +2514,7 @@ namespace motion {
             if(_blinkXorshift[3] == 0u) _blinkXorshift[3] = 0x12345678u;
             _blinkState = 0;
             _blinkHoldTimer = 0.0f;
-            const auto &ec = _modelMetadata.eyeControl;
+            const auto &ec = _modelMetadata->eyeControl;
             _blinkCursor = ec.enabled ? ec.beginFrame : 0.0f;
             if(ec.enabled) {
                 float r = nextBlinkRand01();
@@ -2539,7 +2539,11 @@ namespace motion {
         }
         std::vector<std::pair<std::string, std::shared_ptr<PSB::PSBFile>>> _emoteModelFiles;
         EmoteStaticModel _emoteModel;
-        EmoteModelMetadata _modelMetadata;
+        static std::shared_ptr<const EmoteModelMetadata> noMetadata() {
+            static const auto none = std::make_shared<const EmoteModelMetadata>();
+            return none;
+        }
+        std::shared_ptr<const EmoteModelMetadata> _modelMetadata = noMetadata(); // never null
         std::vector<ActiveTimeline> _activeTimelines;
         std::unordered_map<std::string, VariableTransition> _varTransitions;
         std::unordered_map<std::string, float> _effectiveVariables;
@@ -2562,7 +2566,7 @@ namespace motion {
         iTJSDispatch2 *_tempLayer = nullptr;
         ttstr _tempLayerPath;
         std::unordered_map<std::string, iTJSDispatch2 *> _atlasLayers;
-        std::unordered_map<std::string, tTVPBaseBitmap *> _nativeAtlases;
+        std::unordered_map<std::string, std::shared_ptr<tTVPBaseBitmap>> _nativeAtlases;
         float _emoteRenderScale = 1.0f;
         float _emoteRotateRad = 0.0f;
         tTVPBaseBitmap *_compositedEmoteBitmap = nullptr;
