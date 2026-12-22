@@ -40,6 +40,7 @@ uint32_t krkr_GetSurfaceGeneration();
 #include "environ/EngineBootstrap.h"
 #include "environ/EngineLoop.h"
 #include "environ/MainScene.h"
+#include "base/ScriptMgnIntf.h"
 #include "base/StorageIntf.h"
 #include "base/SysInitIntf.h"
 #include "base/impl/SysInitImpl.h"
@@ -1109,12 +1110,28 @@ engine_result_t engine_drain_startup_logs(engine_handle_t handle,
 
 // Apply deferred lifecycle/size requests marshaled from the API thread.
 // Called at the start of every tick on the tick thread.
+// A phone may end the app at any time once it is out of sight, without the
+// shutdown in which KAG games store settings, read marks and other flags.
+static void SaveGameSystemVariables() {
+  if (!TVPGetScriptEngine()) return;
+  try {
+    TVPExecuteExpression(
+        TJS_W("typeof global.kag == \"Object\" && kag && isvalid kag && "
+              "typeof kag.saveSystemVariables == \"Object\" && "
+              "kag.saveSystemVariables()"),
+        static_cast<tTJSVariant*>(nullptr));
+  } catch (...) {
+    spdlog::warn("cannot store the system variables on pause");
+  }
+}
+
 static void ApplyDeferredRequests(engine_handle_s* impl) {
   if (impl->pause_pending.exchange(false)) {
     try {
       Application->OnDeactivate();
     } catch (...) {
     }
+    SaveGameSystemVariables();
     {
       std::lock_guard<std::recursive_mutex> guard(impl->mutex);
       impl->input.active_pointer_ids.clear();
@@ -1669,6 +1686,12 @@ engine_result_t engine_pause(engine_handle_t handle) {
   if (impl->tick_worker.running) {
     impl->tick_enabled.store(false);
     impl->pause_pending.store(true);
+    {
+      // The host sends no more ticks now, so wake the worker for this one.
+      std::lock_guard<std::mutex> lk(impl->tick_worker.mutex);
+      impl->tick_worker.pending = true;
+      impl->tick_worker.cv.notify_one();
+    }
     impl->state = ToStateValue(EngineState::kPaused);
     ClearHandleErrorLocked(impl);
     SetThreadError(nullptr);
