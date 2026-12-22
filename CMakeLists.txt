@@ -53,6 +53,11 @@ endif()
 
 set(APP_NAME krkr2)
 
+# On CI, show every library that fails in one run instead of only the first.
+if(DEFINED ENV{CI})
+    list(APPEND VCPKG_INSTALL_OPTIONS "--keep-going")
+endif()
+
 project(${APP_NAME})
 
 if(ANDROID)
