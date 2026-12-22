@@ -610,10 +610,11 @@ void tTVPArchive::AddToHash() {
     // enter all names to the hash table
     tjs_uint Count = GetCount();
     tjs_uint i;
+    Hash.reserve(Count);
     for(i = 0; i < Count; i++) {
         ttstr name = GetName(i);
         NormalizeInArchiveStorageName(name);
-        Hash.Add(name, i);
+        Hash[name] = i;
     }
 }
 
@@ -627,12 +628,12 @@ tTJSBinaryStream *tTVPArchive::CreateStream(const ttstr &name) {
         AddToHash();
     }
 
-    tjs_uint *p = Hash.Find(name);
-    if(!p)
+    const auto p = Hash.find(name);
+    if(p == Hash.end())
         TVPThrowExceptionMessage(TVPStorageInArchiveNotFound, name,
                                  ArchiveName);
 
-    return CreateStreamByIndex(*p);
+    return CreateStreamByIndex(p->second);
 }
 
 //---------------------------------------------------------------------------
@@ -645,7 +646,7 @@ bool tTVPArchive::IsExistent(const ttstr &name) {
         AddToHash();
     }
 
-    return Hash.Find(name) != nullptr;
+    return Hash.find(name) != Hash.end();
 }
 
 //---------------------------------------------------------------------------
@@ -746,6 +747,9 @@ private:
 } TVPArchiveCache;
 
 void TVPClearArchiveCache() { TVPArchiveCache.Clear(); }
+tTVPArchive *TVPGetCachedArchive(const ttstr &name) {
+    return TVPArchiveCache.Get(name);
+}
 tjs_uint TVPGetArchiveCacheCount() { return TVPArchiveCache.GetCount(); }
 tjs_uint TVPGetArchiveCacheLimit() { return TVPArchiveCache.GetMaxCount(); }
 void TVPSetArchiveCacheCount(tjs_uint max_count) {

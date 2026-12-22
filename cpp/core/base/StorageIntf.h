@@ -11,6 +11,7 @@
 #ifndef StorageIntfH
 #define StorageIntfH
 
+#include <unordered_map>
 #include "tjsNative.h"
 #include "tjsHashSearch.h"
 #include <vector>
@@ -66,7 +67,13 @@ public:
 
     //-- others, implemented in this class
 private:
-    tTJSHashTable<ttstr, tjs_uint, tTJSHashFunc<ttstr>, 1024> Hash;
+    // Grows with the archive: voice archives hold tens of thousands of files.
+    struct tNameHash {
+        size_t operator()(const ttstr &name) const {
+            return tTJSHashFunc<ttstr>::Make(name);
+        }
+    };
+    std::unordered_map<ttstr, tjs_uint, tNameHash> Hash;
     bool Init;
 
 public:
@@ -282,6 +289,9 @@ TJS_EXP_FUNC_DEF(void, TVPClearStorageCaches, ());
 // clear all internal storage related caches.
 void TVPRemoveFromStorageCache(const ttstr &name);
 void TVPClearArchiveCache();
+// The archive from the cache, opened if it is not there. Throws if it cannot be
+// opened; the caller must Release() it.
+class tTVPArchive *TVPGetCachedArchive(const ttstr &name);
 void TVPSetArchiveCacheCount(tjs_uint max_count);
 tjs_uint TVPGetArchiveCacheCount();
 tjs_uint TVPGetArchiveCacheLimit();
