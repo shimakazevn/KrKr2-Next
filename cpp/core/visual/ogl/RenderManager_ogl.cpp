@@ -517,6 +517,8 @@ static std::unordered_map<GLuint, tClearColor> _pendingClears;
 static GLint _prevRenderBuffer;
 static GLint _screenFrameBuffer = 0;
 unsigned int TVPRenderTargetChanges = 0; // for performance statistics
+// Time spent handing frames to the screen; long when the GPU is behind.
+double TVPPresentMs = 0;
 static unsigned int _stencilBufferW = 0, _stencilBufferH = 0;
 void TVPSetRenderTarget(GLuint t) {
     if(t) {

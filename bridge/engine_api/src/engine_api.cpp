@@ -70,6 +70,7 @@ static krkr::PerformanceHint& FramePerformanceHint() {
 }
 #endif
 extern unsigned int TVPRenderTargetChanges;
+extern double TVPPresentMs;
 
 extern "C" void TVPRegisterKrkrGLESPluginAnchor();
 extern "C" void TVPRegisterKrkrLive2DPluginAnchor();
@@ -1516,7 +1517,7 @@ static engine_result_t EngineTickImpl(engine_handle_s* impl,
 #if defined(KRKR_FRAME_STATISTICS)
   if (impl->tick_count % 120 == 0) {
     AndroidInfoLog("engine_tick: tick=%llu rendered=%d serial=%llu native_window=%d iosurface=%d frame_ready=%d "
-                   "fps=%.1f busy_avg=%.1fms busy_max=%.1fms slow_frames=%d passes=%.1f",
+                   "fps=%.1f busy_avg=%.1fms busy_max=%.1fms slow_frames=%d passes=%.1f present_avg=%.1fms",
                    static_cast<unsigned long long>(impl->tick_count),
                    impl->frame.rendered_this_tick ? 1 : 0,
                    static_cast<unsigned long long>(impl->frame.serial),
@@ -1528,7 +1529,9 @@ static engine_result_t EngineTickImpl(engine_handle_s* impl,
                    tick_stats.busy_max_ms,
                    tick_stats.slow,
                    TVPRenderTargetChanges /
-                       static_cast<double>(std::max(tick_stats.count, 1)));
+                       static_cast<double>(std::max(tick_stats.count, 1)),
+                   TVPPresentMs / std::max(tick_stats.count, 1));
+    TVPPresentMs = 0;
     tick_stats = {};
     TVPRenderTargetChanges = 0;
   }

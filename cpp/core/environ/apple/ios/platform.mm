@@ -29,6 +29,7 @@
 #include "SysInitImpl.h"
 #include "krkr_egl_context.h"
 #include "tjsString.h"
+#include <chrono>
 
 // ---- File operations (POSIX compatible, reused from macOS) ----
 
@@ -460,11 +461,22 @@ void TVPExitApplication(int code) {
     // Let Flutter handle the shutdown gracefully.
 }
 
+extern double TVPPresentMs; // for performance statistics
+
+static bool Present(EGLDisplay display, EGLSurface surface) {
+    const auto begin = std::chrono::steady_clock::now();
+    const bool ok = eglSwapBuffers(display, surface);
+    TVPPresentMs += std::chrono::duration<double, std::milli>(
+                        std::chrono::steady_clock::now() - begin)
+                        .count();
+    return ok;
+}
+
 void TVPForceSwapBuffer() {
     // Only with a window of the host app, and only when something was drawn.
     auto &egl = krkr::GetEngineEGLContext();
     if(egl.HasNativeWindow() && egl.ConsumeFrameDirty() &&
-       !eglSwapBuffers(egl.GetDisplay(), egl.GetWindowSurface())) {
+       !Present(egl.GetDisplay(), egl.GetWindowSurface())) {
         spdlog::warn("eglSwapBuffers failed: 0x{:x}", eglGetError());
     }
 }

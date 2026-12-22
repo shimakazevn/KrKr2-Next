@@ -1,3 +1,4 @@
+#include <chrono>
 #include "AndroidUtils.h"
 #include <unzip.h>
 #include "zlib.h"
@@ -89,6 +90,8 @@ tjs_int TVPGetSelfUsedMemory() {
     return usedMemory;
 }
 
+extern double TVPPresentMs; // for performance statistics
+
 void TVPForceSwapBuffer() {
     // Use the engine's EGL context manager instead of eglGetCurrentDisplay(),
     // which may return EGL_NO_DISPLAY in headless Pbuffer mode.
@@ -105,7 +108,11 @@ void TVPForceSwapBuffer() {
             // No new content — skip swap to avoid double-buffer flicker.
             return;
         }
+        const auto begin = std::chrono::steady_clock::now();
         const EGLBoolean ok = eglSwapBuffers(egl.GetDisplay(), egl.GetWindowSurface());
+        TVPPresentMs += std::chrono::duration<double, std::milli>(
+                            std::chrono::steady_clock::now() - begin)
+                            .count();
         if (ok != EGL_TRUE) {
             __android_log_print(ANDROID_LOG_WARN, "krkr2",
                                 "TVPForceSwapBuffer: eglSwapBuffers failed err=0x%x",
