@@ -71,6 +71,8 @@ static krkr::PerformanceHint& FramePerformanceHint() {
 #endif
 extern unsigned int TVPRenderTargetChanges;
 extern double TVPPresentMs;
+extern int TVPGpuTest;
+extern double TVPGpuPix[6];
 
 extern "C" void TVPRegisterKrkrGLESPluginAnchor();
 extern "C" void TVPRegisterKrkrLive2DPluginAnchor();
@@ -1531,8 +1533,19 @@ static engine_result_t EngineTickImpl(engine_handle_s* impl,
                    TVPRenderTargetChanges /
                        static_cast<double>(std::max(tick_stats.count, 1)),
                    TVPPresentMs / std::max(tick_stats.count, 1));
+    {
+      const double n = std::max(tick_stats.count, 1);
+      AndroidInfoLog("gpu_test: mode=%d MP/frame fetch=%.2f screen=%.2f other=%.2f fullclears=%.1f draws fetch=%.1f plain=%.1f",
+                     TVPGpuTest, TVPGpuPix[0] / n / 1e6, TVPGpuPix[1] / n / 1e6, TVPGpuPix[2] / n / 1e6,
+                     TVPGpuPix[3] / n, TVPGpuPix[4] / n, TVPGpuPix[5] / n);
+      for (double &v : TVPGpuPix) v = 0;
+    }
     TVPPresentMs = 0;
     tick_stats = {};
+#if defined(__APPLE__)
+    static int gpu_test_block = 0;
+    if (++gpu_test_block % 3 == 0) TVPGpuTest = (TVPGpuTest + 1) % 7;
+#endif
     TVPRenderTargetChanges = 0;
   }
 #endif

@@ -42,6 +42,7 @@ void TVPSetPostDrawHook(void (*hook)()) { g_postDrawHook = hook; }
 // Provides a logical window backed by the ANGLE EGL Pbuffer surface.
 // Rendering output goes through glReadPixels in the engine_api layer.
 // ---------------------------------------------------------------------------
+extern int TVPGpuTest;
 class FlutterWindowLayer : public iWindowLayer {
 public:
     explicit FlutterWindowLayer(tTJSNI_Window *owner)
@@ -354,7 +355,7 @@ public:
         glDisable(GL_BLEND);
         glDisable(GL_DEPTH_TEST);
         glDisable(GL_SCISSOR_TEST);
-        glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+        if(TVPGpuTest != 1 && TVPGpuTest != 6) glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
 
         glDisableVertexAttribArray(0);
         glDisableVertexAttribArray(1);

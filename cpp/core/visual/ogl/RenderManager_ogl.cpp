@@ -519,6 +519,20 @@ static GLint _screenFrameBuffer = 0;
 unsigned int TVPRenderTargetChanges = 0; // for performance statistics
 // Time spent handing frames to the screen; long when the GPU is behind.
 double TVPPresentMs = 0;
+int TVPGpuTest = 0;
+double TVPGpuPix[6]; // fetch, plain on 720p, plain elsewhere, clears, draws fetch, draws plain
+static bool GpuTestSkip(bool fetch, int tw, int th, double area) {
+    const bool screen = tw == 1280 && th == 720;
+    TVPGpuPix[fetch ? 0 : screen ? 1 : 2] += area;
+    TVPGpuPix[fetch ? 4 : 5] += 1;
+    switch(TVPGpuTest) {
+        case 2: return !screen;
+        case 3: return fetch;
+        case 4: return !fetch && screen;
+        case 5: case 6: return true;
+    }
+    return false;
+}
 static unsigned int _stencilBufferW = 0, _stencilBufferH = 0;
 void TVPSetRenderTarget(GLuint t) {
     if(t) {
@@ -542,7 +556,9 @@ void TVPSetRenderTarget(GLuint t) {
         if(clear != _pendingClears.end()) {
             const tClearColor &c = clear->second;
             glClearColor(c.r, c.g, c.b, c.a);
-            glClear(GL_COLOR_BUFFER_BIT);
+            GLint vp[4]; TVPGpuPix[3] += 1;
+            (void)vp;
+            if(TVPGpuTest != 6) glClear(GL_COLOR_BUFFER_BIT);
             _pendingClears.erase(clear);
         }
     } else {
@@ -4812,7 +4828,7 @@ public:
         for(unsigned int i = 0; i < texlist.size(); ++i) {
             method->ApplyTexture(i, texlist[i]);
         }
-        glDrawArrays(GL_TRIANGLES, 0, 6);
+        if(!GpuTestSkip(method->fetch_tar, tar->GetWidth(), tar->GetHeight(), (double)rctar.get_width() * rctar.get_height())) glDrawArrays(GL_TRIANGLES, 0, 6);
         //}
         method->onFinish();
         CHECK_GL_ERROR_DEBUG();
@@ -4978,7 +4994,7 @@ public:
             // tex->SyncPixel();
             method->ApplyTexture(i, texlist[i]);
         }
-        glDrawArrays(GL_TRIANGLES, 0, ptcount);
+        if(!GpuTestSkip(method->fetch_tar, tar->GetWidth(), tar->GetHeight(), (double)rcclip.get_width() * rcclip.get_height())) glDrawArrays(GL_TRIANGLES, 0, ptcount);
         method->onFinish();
         CHECK_GL_ERROR_DEBUG();
         // #ifdef _DEBUG
