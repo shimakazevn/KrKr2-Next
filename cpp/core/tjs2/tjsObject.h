@@ -311,7 +311,11 @@ namespace TJS {
             }
 
             [[nodiscard]] const tjs_char *GetName() const {
-                return (const tjs_char *)(*Name);
+                // same as the conversion operator, but inline: every lookup
+                // comes through here
+                if(!Name)
+                    return nullptr;
+                return Name->LongString ? Name->LongString : Name->ShortString;
             }
 
             void PostClear() {
@@ -344,6 +348,7 @@ namespace TJS {
         tjs_int HashSize;
         tTJSSymbolData *Symbols;
         tjs_uint RebuildHashMagic;
+        tjs_int EnumDepth = 0; // > 0 while the members are being enumerated
         bool IsInvalidated;
         bool IsInvalidating;
         iTJSNativeInstance *ClassInstances[TJS_MAX_NATIVE_CLASS];
@@ -411,6 +416,13 @@ namespace TJS {
 
         void RebuildHash(); // rebuild hash table
 
+        // Called before a member is added. New objects start with a few buckets
+        // and would otherwise search long chains until the next periodic rehash.
+        void GrowHash() {
+            if(Count >= HashSize * 4)
+                RebuildHash();
+        }
+
         bool DeleteByName(const tjs_char *name, tjs_uint32 *hint);
         // Deletes Name
 
@@ -420,8 +432,29 @@ namespace TJS {
         void _DeleteAllMembers();
         // Deletes all members ( not to use std::vector )
 
-        tTJSSymbolData *Find(const tjs_char *name, tjs_uint32 *hint);
+        tTJSSymbolData *Find(const tjs_char *name, tjs_uint32 *hint) {
+            tTJSSymbolData *data = FindOwn(name, hint);
+            if(data || !DeferredClass)
+                return data;
+            return AdoptMember(name, hint);
+        }
         // Finds Name, returns its data; if not found, returns nullptr
+
+        tTJSSymbolData *FindOwn(const tjs_char *name, tjs_uint32 *hint);
+        // same, without looking at the members that were not copied yet
+
+        // Members of the class of this instance that were not copied yet, see
+        // DeferMembersTo.
+        tTJSCustomObject *DeferredClass = nullptr;
+        tTJSSymbolData *AdoptMember(const tjs_char *name, tjs_uint32 *hint);
+        void AdoptAllMembers();
+        void DropDeferredClass() {
+            if(tTJSCustomObject *from = DeferredClass) {
+                DeferredClass = nullptr;
+                from->Release();
+            }
+        }
+        void CopyMember(const tTJSSymbolData *from, bool rebindall);
 
         static bool CallEnumCallbackForData(tjs_uint32 flags,
                                             tTJSVariant **params,
@@ -431,9 +464,32 @@ namespace TJS {
 
         void InternalEnumMembers(tjs_uint32 flags, tTJSVariantClosure *callback,
                                  iTJSDispatch2 *objthis);
+
+    public:
+        // Whether members are simply stored here by PropSetByVS. Classes that
+        // give it another meaning return false.
+        [[nodiscard]] virtual bool HasPlainMembers() const { return true; }
+
+        // Registers the non-static members of this class object to a new
+        // instance; same result and order as EnumMembers with a callback that
+        // calls PropSetByVS, without the calls. rebindall: also replace an
+        // "objthis" that is already set. Returns false if it does not apply.
+        bool CopyMembersTo(iTJSDispatch2 *dest, bool rebindall);
+
+        // Whether an instance may receive the members of its class one by one
+        // when they are first used. Only for classes whose members cannot be
+        // enumerated, because the order would differ.
+        [[nodiscard]] virtual bool CanDeferMembers() const { return false; }
+
+        // Like CopyMembersTo(dest, false) for such an instance. Scripts create
+        // arrays all the time and use one or two of their many methods.
+        bool DeferMembersTo(iTJSDispatch2 *dest);
         //---------------------------------------------------------------------
     public:
-        void Clear() { DeleteAllMembers(); }
+        void Clear() {
+            DropDeferredClass();
+            DeleteAllMembers();
+        }
 
         /**
          * rebuild hash table

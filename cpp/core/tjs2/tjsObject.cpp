@@ -393,6 +393,7 @@ namespace TJS {
             }
         }
         delete[] Symbols;
+        DropDeferredClass();
         if(TJSObjectHashMapEnabled())
             TJSRemoveObjectHashRecord(this);
     }
@@ -428,6 +429,7 @@ namespace TJS {
                     ClassInstances[i]->Invalidate();
             }
         }
+        DropDeferredClass();
         DeleteAllMembers();
     }
 
@@ -542,6 +544,8 @@ namespace TJS {
         else
             hash = tTJSHashFunc<tjs_char *>::Make(name);
 
+        GrowHash();
+
         tTJSSymbolData *lv1 = Symbols + (hash & HashMask);
 
         if((lv1->SymFlags & TJS_SYMBOL_USING)) {
@@ -595,6 +599,8 @@ namespace TJS {
                                        // previous calling of "Find"
         else
             hash = tTJSHashFunc<tjs_char *>::Make((const tjs_char *)(*name));
+
+        GrowHash();
 
         tTJSSymbolData *lv1 = Symbols + (hash & HashMask);
 
@@ -682,6 +688,8 @@ namespace TJS {
     //---------------------------------------------------------------------------
     void tTJSCustomObject::RebuildHash(tjs_int requestcount) {
         // rebuild hash table
+        if(EnumDepth > 0)
+            return; // InternalEnumMembers is walking the current one
         RebuildHashMagic = TJSGlobalRebuildHashMagic;
 
         // decide new hash table size
@@ -787,6 +795,7 @@ namespace TJS {
     //---------------------------------------------------------------------------
     bool tTJSCustomObject::DeleteByName(const tjs_char *name,
                                         tjs_uint32 *hint) {
+        AdoptAllMembers();
         // TODO: utilize hint
         // find an element named "name" and deletes it
         tjs_uint32 hash = tTJSHashFunc<tjs_char *>::Make(name);
@@ -1010,7 +1019,7 @@ namespace TJS {
 
     //---------------------------------------------------------------------------
     tTJSCustomObject::tTJSSymbolData *
-    tTJSCustomObject::Find(const tjs_char *name, tjs_uint32 *hint) {
+    tTJSCustomObject::FindOwn(const tjs_char *name, tjs_uint32 *hint) {
         // searche an element named "name" and return its
         // "SymbolData". return nullptr if the element is not found.
 
@@ -1128,11 +1137,18 @@ namespace TJS {
         // function is not guaranteed.
         if(!callback)
             return;
+        AdoptAllMembers();
 
         tTJSVariant name;
         tTJSVariant newflags;
         tTJSVariant value;
         tTJSVariant *params[3] = { &name, &newflags, &value };
+
+        struct tDepth {
+            tjs_int &Depth;
+            explicit tDepth(tjs_int &depth) : Depth(depth) { Depth++; }
+            ~tDepth() { Depth--; }
+        } depth(EnumDepth);
 
         const tTJSSymbolData *lv1 = Symbols;
         const tTJSSymbolData *lv1lim = lv1 + HashSize;
@@ -1155,6 +1171,110 @@ namespace TJS {
                     return;
             }
         }
+    }
+
+    //---------------------------------------------------------------------------
+    void tTJSCustomObject::CopyMember(const tTJSSymbolData *from,
+                                      bool rebindall) {
+        if(!(from->SymFlags & TJS_SYMBOL_USING) ||
+           (from->SymFlags & TJS_SYMBOL_STATIC))
+            return;
+        tTJSVariant val;
+        val.CopyRef(GetValue(from));
+        if(val.Type() == tvtObject &&
+           (rebindall || val.AsObjectThisNoAddRef() == nullptr))
+            val.ChangeClosureObjThis(this);
+
+        const tjs_uint32 hidden = from->SymFlags & TJS_SYMBOL_HIDDEN;
+        tTJSSymbolData *data = Add(from->Name);
+        if(!data)
+            return;
+        data->SymFlags &= ~(TJS_SYMBOL_HIDDEN | TJS_SYMBOL_STATIC);
+        data->SymFlags |= hidden;
+        CheckObjectClosureRemove(GetValue(data));
+        try {
+            GetValue(data).CopyRef(val);
+        } catch(...) {
+            CheckObjectClosureAdd(GetValue(data));
+            throw;
+        }
+        CheckObjectClosureAdd(GetValue(data));
+    }
+
+    //---------------------------------------------------------------------------
+    bool tTJSCustomObject::DeferMembersTo(iTJSDispatch2 *dest) {
+        auto *to = dynamic_cast<tTJSCustomObject *>(dest);
+        if(!to || to == this || !to->CanDeferMembers() || to->Count != 0 ||
+           to->DeferredClass || to->CallMissing || !GetValidity() ||
+           !to->GetValidity())
+            return false;
+        AddRef();
+        to->DeferredClass = this;
+        return true;
+    }
+
+    //---------------------------------------------------------------------------
+    tTJSCustomObject::tTJSSymbolData *
+    tTJSCustomObject::AdoptMember(const tjs_char *name, tjs_uint32 *hint) {
+        if(!name)
+            return nullptr;
+        tTJSCustomObject *from = DeferredClass;
+        const tTJSSymbolData *data = from->FindOwn(name, hint);
+        if(!data || (data->SymFlags & TJS_SYMBOL_STATIC))
+            return nullptr;
+        DeferredClass = nullptr; // Add must not come back here
+        try {
+            CopyMember(data, false);
+        } catch(...) {
+            DeferredClass = from;
+            throw;
+        }
+        DeferredClass = from;
+        return FindOwn(name, hint);
+    }
+
+    //---------------------------------------------------------------------------
+    void tTJSCustomObject::AdoptAllMembers() {
+        tTJSCustomObject *from = DeferredClass;
+        if(!from)
+            return;
+        DeferredClass = nullptr;
+        for(tjs_int i = 0; i < from->HashSize; i++) {
+            for(const tTJSSymbolData *d = from->Symbols + i; d; d = d->Next) {
+                if((d->SymFlags & TJS_SYMBOL_USING) &&
+                   !FindOwn(d->GetName(), d->Name->GetHint()))
+                    CopyMember(d, false);
+            }
+        }
+        from->Release();
+    }
+
+    //---------------------------------------------------------------------------
+    bool tTJSCustomObject::CopyMembersTo(iTJSDispatch2 *dest, bool rebindall) {
+        auto *to = dynamic_cast<tTJSCustomObject *>(dest);
+        if(!to || to == this || !to->HasPlainMembers() || to->CallMissing ||
+           !GetValidity() || !to->GetValidity())
+            return false;
+        AdoptAllMembers();
+
+        struct tDepth {
+            tjs_int &Depth;
+            explicit tDepth(tjs_int &depth) : Depth(depth) { Depth++; }
+            ~tDepth() { Depth--; }
+        } depth(EnumDepth);
+
+        // the order of InternalEnumMembers
+        tTJSSymbolData *lv1 = Symbols;
+        tTJSSymbolData *lv1lim = lv1 + HashSize;
+        for(; lv1 < lv1lim; lv1++) {
+            for(tTJSSymbolData *d = lv1->Next; d;) {
+                tTJSSymbolData *nextd = d->Next;
+                to->CopyMember(d, rebindall);
+                d = nextd;
+            }
+            to->CopyMember(lv1, rebindall);
+        }
+        return true;
     }
 
     //---------------------------------------------------------------------------
@@ -1467,6 +1587,7 @@ namespace TJS {
         if(!result)
             return TJS_E_INVALIDPARAM;
 
+        AdoptAllMembers();
         *result = Count;
 
         return TJS_S_OK;

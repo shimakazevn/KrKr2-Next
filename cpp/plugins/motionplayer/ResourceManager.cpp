@@ -78,6 +78,7 @@ public:
         convertOne(name);
         return tTJSCustomObject::PropSet(flag, name, hint, param, objthis);
     }
+    bool HasPlainMembers() const override { return false; }
     tjs_error PropSetByVS(tjs_uint32 flag, tTJSVariantString *name,
                           const tTJSVariant *param,
                           iTJSDispatch2 *objthis) override {

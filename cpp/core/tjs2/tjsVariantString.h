@@ -67,7 +67,10 @@ namespace TJS {
     class tTJSVariantString : public tTJSVariantString_S {
     public:
         tTJSVariantString() = default;
-        void AddRef() { this->RefCount++; }
+        void AddRef() {
+            // whoever adds a reference already holds one: no ordering needed
+            this->RefCount.fetch_add(1, std::memory_order_relaxed);
+        }
 
         void Release();
 

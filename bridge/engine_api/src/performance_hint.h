@@ -43,6 +43,15 @@ class PerformanceHint {
     report_(session_, actual_ns);
   }
 
+  // Announces that the next frames need much more work than the last ones (the
+  // player touched the screen). The clocks then rise before that work instead of
+  // after it; in quiet scenes they stay low.
+  void Boost() {
+    if (!session_) return;
+    if (increase_ && increase_(session_, true, true, "touch") == 0) return;
+    report_(session_, target_ns_ * 2);
+  }
+
   void Close() {
     if (session_) close_(session_);
     session_ = nullptr;
@@ -90,6 +99,7 @@ class PerformanceHint {
         !Load(library, "APerformanceHint_closeSession", close_)) {
       return false;  // older Android
     }
+    Load(library, "APerformanceHint_notifyWorkloadIncrease", increase_);
     void* manager = get_manager();
     if (!manager) return false;
     const std::vector<int32_t> threads = Threads();
@@ -109,6 +119,7 @@ class PerformanceHint {
   int (*update_target_)(void*, int64_t) = nullptr;
   int (*report_)(void*, int64_t) = nullptr;
   void (*close_)(void*) = nullptr;
+  int (*increase_)(void*, bool, bool, const char*) = nullptr;  // Android 16
 };
 
 }  // namespace krkr

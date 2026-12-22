@@ -713,10 +713,23 @@ void TVPExecuteStorage(const ttstr &name, tTJSVariant *result,
 }
 #include <fstream>
 #include <tjsByteCodeLoader.h>
+#include "AffineMatrixNative.h"
 //---------------------------------------------------------------------------
+static void TVPExecuteStorageBody(const ttstr &name, iTJSDispatch2 *context,
+                                  tTJSVariant *result, bool isexpression,
+                                  const tjs_char *modestr);
+
 void TVPExecuteStorage(const ttstr &name, iTJSDispatch2 *context,
                        tTJSVariant *result, bool isexpression,
                        const tjs_char *modestr) {
+    TVPExecuteStorageBody(name, context, result, isexpression, modestr);
+    if(!isexpression)
+        TVPReplaceAffineMatrixClass(name, context);
+}
+
+static void TVPExecuteStorageBody(const ttstr &name, iTJSDispatch2 *context,
+                                  tTJSVariant *result, bool isexpression,
+                                  const tjs_char *modestr) {
     // execute storage which contains script
     if(!TVPScriptEngine)
         TVPThrowInternalError;

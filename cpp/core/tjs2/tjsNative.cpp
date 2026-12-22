@@ -332,6 +332,8 @@ namespace TJS {
         objthis->NativeInstanceSupport(TJS_NIS_REGISTER, _ClassID, &nativeptr);
 
         // register members to "objthis"
+        if(DeferMembersTo(objthis) || CopyMembersTo(objthis, false))
+            return TJS_S_OK;
 
         // a class to receive member callback from class
         class tCallback : public tTJSDispatch {

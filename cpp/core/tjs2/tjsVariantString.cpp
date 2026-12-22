@@ -450,11 +450,11 @@ namespace TJS {
     void tTJSVariantString::Release() {
         if(!this) return;
 
-        if(RefCount == 0) {
+        if(RefCount.load(std::memory_order_acquire) == 0) {
             TJSDeallocStringHeap(this);
             return;
         }
-        RefCount--;
+        RefCount.fetch_sub(1, std::memory_order_release);
     }
 
     //---------------------------------------------------------------------------

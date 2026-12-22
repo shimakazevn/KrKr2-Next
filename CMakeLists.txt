@@ -72,6 +72,23 @@ set(CMAKE_C_STANDARD 17)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 
+# The engine is many static libraries that call each other through tiny functions.
+# Setting the property on the wrapper targets only (see the end of this file) does not
+# reach them, so make it the default before any of them is created.
+# Off: with it, also for cpp/core/tjs2 alone, the engine stops at startup with a
+# length_error ("vector"). The cause is not known yet.
+option(KRKR_FULL_LTO "optimise the whole engine at link time" OFF)
+if(KRKR_FULL_LTO AND (ANDROID OR IOS) AND NOT CMAKE_BUILD_TYPE STREQUAL "Debug")
+    set(CMAKE_INTERPROCEDURAL_OPTIMIZATION ON)
+    # Parts of the engine call methods on null objects and test |this|. With whole-program
+    # optimisation the callers have to be compiled with the same rule as tjs2.
+    add_compile_options(-fno-delete-null-pointer-checks)
+endif()
+if(ANDROID)
+    # Direct calls inside the library instead of going through the PLT.
+    add_link_options(-Wl,-Bsymbolic-functions)
+endif()
+
 set(KRKR2CORE_PATH ${CMAKE_CURRENT_SOURCE_DIR}/cpp/core)
 set(KRKR2PLUGIN_PATH ${CMAKE_CURRENT_SOURCE_DIR}/cpp/plugins)
 

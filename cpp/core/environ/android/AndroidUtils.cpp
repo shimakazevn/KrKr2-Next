@@ -48,35 +48,34 @@ void TVPPrintLog(const char *str) {
 
 static tjs_uint32 _lastMemoryInfoQuery = 0;
 static tjs_int _availMemory, usedMemory;
+
+// Asking Java (Debug.getPss) walks the whole memory map of the process. That takes
+// about 30 ms and dropped two frames every three seconds, so read the counters the
+// kernel keeps anyway. They count shared pages in full, which is on the safe side.
 static void updateMemoryInfo() {
-    if(TVPGetRoughTickCount32() - _lastMemoryInfoQuery > 3000) { // freq in 3s
+    if(_lastMemoryInfoQuery &&
+       TVPGetRoughTickCount32() - _lastMemoryInfoQuery <= 3000) // freq in 3s
+        return;
+    _lastMemoryInfoQuery = TVPGetRoughTickCount32();
 
-        JniMethodInfo methodInfo;
-        if(JniHelper::getStaticMethodInfo(methodInfo, KR2ActJavaPath,
-                                          "updateMemoryInfo", "()V")) {
-            methodInfo.env->CallStaticVoidMethod(methodInfo.classID,
-                                                 methodInfo.methodID);
-            methodInfo.env->DeleteLocalRef(methodInfo.classID);
+    if(FILE *f = fopen("/proc/self/statm", "re")) {
+        unsigned long total = 0, resident = 0;
+        if(fscanf(f, "%lu %lu", &total, &resident) == 2)
+            usedMemory = static_cast<tjs_int>(
+                static_cast<unsigned long long>(resident) * getpagesize() /
+                (1024 * 1024));
+        fclose(f);
+    }
+    if(FILE *f = fopen("/proc/meminfo", "re")) {
+        char line[128];
+        unsigned long kb = 0;
+        while(fgets(line, sizeof(line), f)) {
+            if(sscanf(line, "MemAvailable: %lu", &kb) == 1) {
+                _availMemory = static_cast<tjs_int>(kb / 1024);
+                break;
+            }
         }
-
-        if(JniHelper::getStaticMethodInfo(methodInfo, KR2ActJavaPath,
-                                          "getAvailMemory", "()J")) {
-            _availMemory = methodInfo.env->CallStaticLongMethod(
-                               methodInfo.classID, methodInfo.methodID) /
-                (1024 * 1024);
-            methodInfo.env->DeleteLocalRef(methodInfo.classID);
-        }
-
-        if(JniHelper::getStaticMethodInfo(methodInfo, KR2ActJavaPath,
-                                          "getUsedMemory", "()J")) {
-            // in bytes (self PSS from Debug.getPss()); convert to MB
-            usedMemory = methodInfo.env->CallStaticLongMethod(
-                             methodInfo.classID, methodInfo.methodID) /
-                (1024 * 1024);
-            methodInfo.env->DeleteLocalRef(methodInfo.classID);
-        }
-
-        _lastMemoryInfoQuery = TVPGetRoughTickCount32();
+        fclose(f);
     }
 }
 

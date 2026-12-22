@@ -1147,6 +1147,11 @@ public:
         return true;
     }
 
+    bool IsClearedTransparent() const override {
+        const auto clear = _pendingClears.find(texture);
+        return clear != _pendingClears.end() && clear->second.a == 0;
+    }
+
     uint32_t GetNativeGLTextureId() const override {
         _ResolveClear(texture);
         return static_cast<uint32_t>(texture);

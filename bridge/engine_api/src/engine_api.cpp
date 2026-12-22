@@ -55,10 +55,20 @@ uint32_t krkr_GetSurfaceGeneration();
 #include "visual/impl/WindowImpl.h"
 #include "visual/RenderManager.h"
 #include "performance_hint.h"
+#include <atomic>
 #include "psbfile/PSBMedia.h"
 #include "engine_options.h"
 
 int TVPDrawSceneOnce(int interval);
+
+#if defined(__ANDROID__)
+// Set by a touch, taken by the thread that runs the frames.
+static std::atomic<bool> g_touch_boost{false};
+static krkr::PerformanceHint& FramePerformanceHint() {
+  static thread_local krkr::PerformanceHint hint;
+  return hint;
+}
+#endif
 extern unsigned int TVPRenderTargetChanges;
 
 extern "C" void TVPRegisterKrkrGLESPluginAnchor();
@@ -1412,6 +1422,9 @@ static engine_result_t EngineTickImpl(engine_handle_s* impl,
   // form->UpdateDrawBuffer() — the actual rendering path.
   // TVPDrawSceneOnce() only restores GL state and calls SwapBuffer,
   // which is insufficient.
+#if defined(__ANDROID__)
+  if (g_touch_boost.exchange(false)) FramePerformanceHint().Boost();
+#endif
   if (::Application) {
     ::Application->Run();
   }
@@ -1428,10 +1441,9 @@ static engine_result_t EngineTickImpl(engine_handle_s* impl,
 #if defined(__ANDROID__)
     // Finishing well before the next frame is due leaves time for Flutter and
     // the system to put the frame on the screen.
-    static thread_local krkr::PerformanceHint performance_hint;
     const int64_t frame_ns = 1000 * static_cast<int64_t>(
         impl->fps.limit > 0 ? impl->fps.interval_us : 16667);
-    performance_hint.Report(frame_ns * 7 / 10, static_cast<int64_t>(ms * 1e6));
+    FramePerformanceHint().Report(frame_ns * 7 / 10, static_cast<int64_t>(ms * 1e6));
 #endif
   }
 #endif
@@ -2267,6 +2279,12 @@ engine_result_t engine_send_input(engine_handle_t handle,
   {
     std::lock_guard<std::mutex> in_guard(impl->input.mutex);
     impl->input.pending_events.push_back(*event);
+#if defined(__ANDROID__)
+    if (event->type == ENGINE_INPUT_EVENT_POINTER_DOWN ||
+        event->type == ENGINE_INPUT_EVENT_POINTER_UP) {
+      g_touch_boost = true;
+    }
+#endif
     constexpr size_t kMaxQueuedInputs = 512;
     if (impl->input.pending_events.size() > kMaxQueuedInputs) {
       impl->input.pending_events.pop_front();

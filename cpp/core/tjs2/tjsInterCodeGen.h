@@ -809,6 +809,8 @@ namespace TJS {
         tjs_error GetCount(tjs_int *result, const tjs_char *membername,
                            tjs_uint32 *hint, iTJSDispatch2 *objthis) override;
 
+        bool HasPlainMembers() const override { return false; }
+
         tjs_error PropSetByVS(tjs_uint32 flag, tTJSVariantString *mambername,
                               const tTJSVariant *param,
                               iTJSDispatch2 *objthis) override {

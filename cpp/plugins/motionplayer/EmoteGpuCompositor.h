@@ -90,7 +90,17 @@ namespace motion {
                         "    gl_FragColor = vec4((s.rgb + d.rgb * da) / max(a, 0.001), a);\n"
                         "}",
                         2, RENDER_METHOD_FLAG_TARGET_AS_INPUT);
-            submit(method, layer, clip, src, tris, opacity);
+            // The same for d.a == 0. Scripts clear the layer before they draw a
+            // character, and then the GPU needs no copy of the layer to read from.
+            static iTVPRenderMethod *onCleared =
+                compile("EmotePremulToClearedLayer",
+                        "uniform float opacity;\n"
+                        "void main() {\n"
+                        "    vec4 s = texture2D(tex0, v_texCoord0) * opacity;\n"
+                        "    gl_FragColor = vec4(s.rgb / max(s.a, 0.001), s.a);\n"
+                        "}",
+                        1, 0);
+            submit(method, layer, clip, src, tris, opacity, onCleared);
         }
 
     private:
@@ -126,16 +136,17 @@ namespace motion {
         }
 
         static void submit(iTVPRenderMethod *method, iTVPBaseBitmap *dst, tTVPRect clip,
-                           const tTVPBaseBitmap *src, const EmoteTriangles &tris, int opacity) {
+                           const tTVPBaseBitmap *src, const EmoteTriangles &tris, int opacity,
+                           iTVPRenderMethod *onCleared = nullptr) {
             const tTVPRect bounds(0, 0, static_cast<tjs_int>(dst->GetWidth()),
                                   static_cast<tjs_int>(dst->GetHeight()));
             if(tris.triangleCount() == 0 || !TVPIntersectRect(&clip, clip, bounds)) return;
 
-            method->SetParameterOpa(method->EnumParameterID("opacity"), opacity);
-
             // The destination keeps its pixels outside the triangles, so it must
             // never be recreated without copying: always ask for a blend target.
             iTVPTexture2D *target = dst->GetTextureForRender(true, &clip);
+            if(onCleared && target->IsClearedTransparent()) method = onCleared;
+            method->SetParameterOpa(method->EnumParameterID("opacity"), opacity);
             const tRenderTexQuadArray::Element srcTex[] = {
                 tRenderTexQuadArray::Element(src->GetTexture(), tris.src.data())
             };

@@ -2841,6 +2841,9 @@ namespace TJS {
     void tTJSInterCodeContext::RegisterObjectMember(iTJSDispatch2 *dest) {
         // register this object member to 'dest' (destination object).
         // called when new object is to be created.
+        if(CopyMembersTo(dest, true))
+            return;
+
         // a class to receive member callback from class
 
         class tCallback : public tTJSDispatch {

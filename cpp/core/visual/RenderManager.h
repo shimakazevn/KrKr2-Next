@@ -151,6 +151,12 @@ public:
      */
     virtual uint32_t GetNativeGLTextureId() const { return 0; }
 
+    /**
+     * True when all pixels are known to have alpha 0, because the texture was
+     * cleared and nothing was drawn on it since. False means "not known".
+     */
+    virtual bool IsClearedTransparent() const { return false; }
+
     virtual void CompactGPUCache() {}
 
     /**

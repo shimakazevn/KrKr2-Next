@@ -10,9 +10,13 @@
         android:icon="@mipmap/ic_launcher"
         android:theme="@style/GameTheme"
         android:appCategory="game"
+        android:isGame="true"
         android:largeHeap="true"
         android:usesCleartextTraffic="${testServer}"
         android:requestLegacyExternalStorage="true">
+        <meta-data
+            android:name="android.game_mode_config"
+            android:resource="@xml/game_mode_config" />
         <activity
             android:name=".MaitetsuActivity"
             android:exported="true"

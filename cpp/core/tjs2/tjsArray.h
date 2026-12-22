@@ -161,6 +161,8 @@ namespace TJS {
         }
 
     public:
+        [[nodiscard]] bool CanDeferMembers() const override { return true; }
+
         tTJSArrayObject();
 
         ~tTJSArrayObject() override;

@@ -15,6 +15,9 @@ targets:
         CFBundleVersion: "1"
         LSRequiresIPhoneOS: true
         LSApplicationCategoryType: public.app-category.games
+        # Game Mode: the first key is for iOS 18, the second for iOS 26 and later.
+        GCSupportsGameMode: true
+        LSSupportsGameMode: true
         # The data file and the saves are in "On My iPhone" in the Files app.
         UIFileSharingEnabled: true
         LSSupportsOpeningDocumentsInPlace: true
