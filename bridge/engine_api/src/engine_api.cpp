@@ -1178,7 +1178,8 @@ static void ApplyDeferredRequests(engine_handle_s* impl) {
         std::lock_guard<std::mutex> in_guard(impl->input.mutex);
         impl->input.pending_events.clear();
       }
-      impl->state = ToStateValue(EngineState::kPaused);
+      // engine_pause has set the state already. The host may have resumed since
+      // then, setting it here again would leave the game paused for good.
     }
   }
   if (impl->resume_pending.exchange(false)) {
