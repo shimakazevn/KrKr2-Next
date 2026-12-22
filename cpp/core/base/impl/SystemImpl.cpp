@@ -890,7 +890,12 @@ tTJSNativeClass *TVPCreateNativeClass_System() {
 
     //----------------------------------------------------------------------
     TJS_BEGIN_NATIVE_PROP_DECL(exePath){
-        TJS_BEGIN_NATIVE_PROP_GETTER{ *result = TVPGetAppPath();
+        TJS_BEGIN_NATIVE_PROP_GETTER{ ttstr path = TVPGetAppPath();
+    // When the game starts from an archive this is "folder/data.xp3>". Scripts want
+    // the folder: they look there for the add-ons (patch_append*.xp3) of the game.
+    if(path.GetLastChar() == TVPArchiveDelimiter)
+        path = TVPExtractStoragePath(ttstr(path.c_str(), path.GetLen() - 1));
+    *result = path;
     return TJS_S_OK;
 }
 TJS_END_NATIVE_PROP_GETTER
