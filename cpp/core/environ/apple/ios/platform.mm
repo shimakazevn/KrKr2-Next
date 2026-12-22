@@ -27,6 +27,7 @@
 #include "EventIntf.h"
 #include "Platform.h"
 #include "SysInitImpl.h"
+#include "krkr_egl_context.h"
 #include "tjsString.h"
 
 // ---- File operations (POSIX compatible, reused from macOS) ----
@@ -447,7 +448,14 @@ void TVPExitApplication(int code) {
     // Let Flutter handle the shutdown gracefully.
 }
 
-void TVPForceSwapBuffer() { /* pass */ }
+void TVPForceSwapBuffer() {
+    // Only with a window of the host app, and only when something was drawn.
+    auto &egl = krkr::GetEngineEGLContext();
+    if(egl.HasNativeWindow() && egl.ConsumeFrameDirty() &&
+       !eglSwapBuffers(egl.GetDisplay(), egl.GetWindowSurface())) {
+        spdlog::warn("eglSwapBuffers failed: 0x{:x}", eglGetError());
+    }
+}
 
 bool TVPWriteDataToFile(const ttstr &filepath, const void *data,
                         unsigned int len) {

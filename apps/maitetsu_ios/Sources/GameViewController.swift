@@ -1,0 +1,294 @@
+import UIKit
+import UniformTypeIdentifiers
+
+/// The engine draws into the layer of this view.
+final class GameView: UIView {
+    override class var layerClass: AnyClass { CAMetalLayer.self }
+
+    var onTouch: ((engine_input_event_type_t, Int32, CGPoint, CGPoint, TimeInterval) -> Void)?
+    private var pointers: [UITouch: Int32] = [:]
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        backgroundColor = .black
+        isMultipleTouchEnabled = true
+        contentScaleFactor = UIScreen.main.nativeScale
+    }
+
+    required init?(coder: NSCoder) { fatalError("not used") }
+
+    private func send(_ type: engine_input_event_type_t, _ touches: Set<UITouch>) {
+        for touch in touches {
+            guard let pointer = pointers[touch] else { continue }
+            onTouch?(type, pointer, touch.location(in: self), touch.previousLocation(in: self), touch.timestamp)
+        }
+    }
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+        for touch in touches {
+            pointers[touch] = (0...).first { id in !pointers.values.contains(id) }
+        }
+        send(ENGINE_INPUT_EVENT_POINTER_DOWN, touches)
+    }
+
+    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
+        send(ENGINE_INPUT_EVENT_POINTER_MOVE, touches)
+    }
+
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
+        send(ENGINE_INPUT_EVENT_POINTER_UP, touches)
+        touches.forEach { pointers[$0] = nil }
+    }
+
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
+        touchesEnded(touches, with: event)
+    }
+}
+
+/// Opens the game right away and lets the engine draw straight into the window.
+final class GameViewController: UIViewController, UIDocumentPickerDelegate {
+    private enum Phase { case idle, preparing, starting, running, over }
+
+    private let engine = Engine()
+    private let gameView = GameView()
+    private let spinner = UIActivityIndicatorView(style: .large)
+    private let note = UILabel()
+    private var link: CADisplayLink?
+    private var phase = Phase.idle
+    private var active = false
+    private var inTick = false
+    private var lastFrame: CFTimeInterval = 0
+
+    override var prefersStatusBarHidden: Bool { true }
+    override var prefersHomeIndicatorAutoHidden: Bool { true }
+    // The game has buttons at the lower edge.
+    override var preferredScreenEdgesDeferringSystemGestures: UIRectEdge { .all }
+    override var supportedInterfaceOrientations: UIInterfaceOrientationMask { .landscape }
+
+    override func loadView() { view = gameView }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        gameView.onTouch = { [weak self] type, pointer, at, before, time in
+            guard let self, self.phase == .running, self.active else { return }
+            let scale = self.gameView.contentScaleFactor
+            self.engine.touch(type, pointer: pointer, x: at.x * scale, y: at.y * scale,
+                              dx: (at.x - before.x) * scale, dy: (at.y - before.y) * scale, time: time)
+        }
+        note.textColor = .white
+        note.textAlignment = .center
+        spinner.color = .white
+        let stack = UIStackView(arrangedSubviews: [spinner, note])
+        stack.axis = .vertical
+        stack.spacing = 12
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(stack)
+        NSLayoutConstraint.activate([stack.centerXAnchor.constraint(equalTo: view.centerXAnchor),
+                                     stack.centerYAnchor.constraint(equalTo: view.centerYAnchor)])
+        spinner.startAnimating()
+    }
+
+    private var pixels: (width: UInt32, height: UInt32) {
+        let scale = gameView.contentScaleFactor
+        return (UInt32((gameView.bounds.width * scale).rounded()), UInt32((gameView.bounds.height * scale).rounded()))
+    }
+
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        if phase == .running { engine.resize(width: pixels.width, height: pixels.height) }
+    }
+
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        begin()
+    }
+
+    func setActive(_ value: Bool) {
+        guard active != value else { return }
+        active = value
+        if phase == .running { value ? engine.resume() : engine.pause() }
+        link?.isPaused = !value
+        lastFrame = 0
+        if value { begin() }
+    }
+
+    // MARK: Start
+
+    /// Looks for the data, also again after the player has copied it.
+    private func begin() {
+        guard phase == .idle, active, view.window != nil, presentedViewController == nil else { return }
+        guard let game = Game.find() else { return askForData() }
+        phase = .preparing
+        Task { @MainActor in
+            await settlePatch(PatchUpdater(game: game))
+            open(game)
+        }
+    }
+
+    private func settlePatch(_ updater: PatchUpdater) async {
+        updater.settle()
+        guard let release = await updater.findUpdate() else { return }
+        let megabytes = (release.size + (1 << 20) - 1) >> 20
+        var text = "Tải về khoảng \(megabytes) MB. Tiến trình đã lưu không bị ảnh hưởng."
+        while await ask("Có bản dịch mới", text, yes: "Cập nhật", no: "Để sau") {
+            let shown = UIAlertController(title: "Đang tải bản dịch…", message: "0%", preferredStyle: .alert)
+            shown.addAction(UIAlertAction(title: "Để sau", style: .cancel) { _ in updater.stop() })
+            present(shown, animated: true)
+            do {
+                try await updater.download(release) { part in
+                    DispatchQueue.main.async { shown.message = "\(Int(part * 100))%" }
+                }
+                await dismissShown()
+                return
+            } catch PatchUpdater.UpdateError.stopped {
+                return
+            } catch {
+                Log.write("update failed: \(error)")
+                await dismissShown()
+                text = "Chưa tải xong. Thử lại sẽ tải tiếp từ chỗ dừng (cả file khoảng \(megabytes) MB)."
+            }
+        }
+    }
+
+    private func dismissShown() async {
+        guard presentedViewController != nil else { return }
+        await withCheckedContinuation { done in dismiss(animated: true) { done.resume() } }
+    }
+
+    private func ask(_ title: String, _ text: String, yes: String, no: String) async -> Bool {
+        await withCheckedContinuation { answer in
+            let alert = UIAlertController(title: title, message: text, preferredStyle: .alert)
+            alert.addAction(UIAlertAction(title: no, style: .cancel) { _ in answer.resume(returning: false) })
+            alert.addAction(UIAlertAction(title: yes, style: .default) { _ in answer.resume(returning: true) })
+            present(alert, animated: true)
+        }
+    }
+
+    private func open(_ game: Game) {
+        guard engine.open(game, width: pixels.width, height: pixels.height) else { return fail() }
+        phase = .starting
+        let link = CADisplayLink(target: self, selector: #selector(frame))
+        // The animations of the game are made for 60 frames; 120 would only cost power.
+        link.preferredFrameRateRange = CAFrameRateRange(minimum: 30, maximum: 60, preferred: 60)
+        link.isPaused = !active
+        link.add(to: .main, forMode: .common)
+        self.link = link
+    }
+
+    private func fail() {
+        phase = .over
+        link?.invalidate()
+        spinner.stopAnimating()
+        let error = engine.lastError
+        Log.write("failed: \(error)")
+        let alert = UIAlertController(title: "Không mở được game", message: error, preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: "Đóng", style: .default) { _ in exit(1) })
+        present(alert, animated: true)
+    }
+
+    // MARK: Frames
+
+    @objc private func frame(_ link: CADisplayLink) {
+        // A message box of the engine waits in a nested run loop, which calls this again.
+        guard active, !inTick else { return }
+        inTick = true
+        defer { inTick = false }
+        if phase == .starting {
+            switch engine.state {
+            case .starting: return
+            case .failed: return fail()
+            case .running:
+                guard engine.attach(gameView.layer, width: pixels.width, height: pixels.height) else { return fail() }
+                phase = .running
+                spinner.stopAnimating()
+                engine.resume()
+            }
+        }
+        guard phase == .running else { return }
+        let delta = lastFrame == 0 ? 16 : (link.timestamp - lastFrame) * 1000
+        lastFrame = link.timestamp
+        if !engine.tick(milliseconds: UInt32(min(max(delta, 1), 100))) {
+            // The game was closed from its own menu.
+            if engine.lastError.contains("terminat") { exit(0) }
+            fail()
+        }
+    }
+
+    // MARK: Game data
+
+    private func askForData() {
+        spinner.stopAnimating()
+        let alert = UIAlertController(
+            title: "Chưa có dữ liệu game",
+            message: "Hãy chọn file MaitetsuLastRun.dat để chép vào game.\n\nHoặc dùng máy tính (Finder, iTunes) hay app Tệp để chép file đó vào thư mục Maitetsu Last Run, rồi mở lại game.",
+            preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: "Đã chép xong", style: .default) { [weak self] _ in
+            DispatchQueue.main.async { self?.begin() }
+        })
+        alert.addAction(UIAlertAction(title: "Chọn file", style: .default) { [weak self] _ in
+            guard let self else { return }
+            let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.data])
+            picker.delegate = self
+            self.present(picker, animated: true)
+        })
+        present(alert, animated: true)
+    }
+
+    func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
+        DispatchQueue.main.async { self.begin() }
+    }
+
+    func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
+        guard let source = urls.first else { return }
+        phase = .preparing
+        spinner.startAnimating()
+        note.text = "Đang chép dữ liệu, có thể mất vài phút…"
+        Task.detached {
+            let result = Result { try Self.copyData(source) }
+            await MainActor.run {
+                self.note.text = nil
+                self.phase = .idle
+                switch result {
+                case .success: self.begin()
+                case .failure(let error):
+                    Log.write("copy failed: \(error)")
+                    self.spinner.stopAnimating()
+                    let alert = UIAlertController(
+                        title: "Không dùng được file này",
+                        message: "File không phải MaitetsuLastRun.dat, chưa tải xong, hoặc máy không đủ chỗ trống.\n\n\(error.localizedDescription)",
+                        preferredStyle: .alert)
+                    alert.addAction(UIAlertAction(title: "Đóng", style: .default) { _ in
+                        DispatchQueue.main.async { self.begin() }
+                    })
+                    self.present(alert, animated: true)
+                }
+            }
+        }
+    }
+
+    private nonisolated static func copyData(_ source: URL) throws {
+        let scoped = source.startAccessingSecurityScopedResource()
+        defer { if scoped { source.stopAccessingSecurityScopedResource() } }
+        var failure: Error?
+        var coordination: NSError?
+        NSFileCoordinator().coordinate(readingItemAt: source, options: [], error: &coordination) { file in
+            do {
+                _ = try Game.readIndex(file)
+                let target = Game.documents.appendingPathComponent("MaitetsuLastRun.dat")
+                let part = Game.documents.appendingPathComponent("MaitetsuLastRun.part")
+                try? FileManager.default.removeItem(at: part)
+                do {
+                    try FileManager.default.copyItem(at: file, to: part)
+                } catch {
+                    try? FileManager.default.removeItem(at: part)
+                    throw error
+                }
+                try? FileManager.default.removeItem(at: target)
+                try FileManager.default.moveItem(at: part, to: target)
+            } catch {
+                failure = error
+            }
+        }
+        if let error = failure ?? coordination { throw error }
+    }
+}

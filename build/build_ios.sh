@@ -36,7 +36,9 @@ CMAKE_CONFIG_PRESET="iOS ${BUILD_TYPE_CAP} Config"
 CMAKE_BUILD_PRESET="iOS ${BUILD_TYPE_CAP} Build"
 CMAKE_BUILD_DIR="$PROJECT_ROOT/out/ios/$BUILD_TYPE_LOWER"
 
-if [[ -d "$PROJECT_ROOT/.devtools/flutter" ]]; then
+if [[ "${IOS_APP:-flutter}" == maitetsu ]]; then
+    FLUTTER_SDK="" FLUTTER_BIN="" # this app does not need Flutter
+elif [[ -d "$PROJECT_ROOT/.devtools/flutter" ]]; then
     FLUTTER_SDK="$PROJECT_ROOT/.devtools/flutter"
     FLUTTER_BIN="$FLUTTER_SDK/bin/flutter"
 elif command -v flutter >/dev/null 2>&1; then
@@ -115,7 +117,7 @@ log_step "Pre-flight checks"
 check_command cmake
 check_command ninja
 
-if [[ ! -x "$FLUTTER_BIN" ]]; then
+if [[ "${IOS_APP:-flutter}" == flutter && ! -x "$FLUTTER_BIN" ]]; then
     log_error "Flutter SDK not found at: $FLUTTER_SDK"
     log_info "Expected path: $FLUTTER_BIN"
     exit 1
@@ -260,6 +262,21 @@ log_info "  Vcpkg libs (after exclusion): ${#VCPKG_LIBS[@]}"
 libtool -static -o "$PLUGIN_LIBS_DIR/libengine_vendors.a" "${VCPKG_LIBS[@]}"
 
 log_info "Vendors library -> $PLUGIN_LIBS_DIR/libengine_vendors.a"
+
+# ============================================================
+# Step 3 with IOS_APP=maitetsu: the game as an app of its own
+# ============================================================
+if [[ "${IOS_APP:-flutter}" == maitetsu ]]; then
+    log_step "Step 3/3: Building the Maitetsu app"
+    check_command xcodegen
+    cd "$PROJECT_ROOT/apps/maitetsu_ios"
+    xcodegen generate
+    xcodebuild -project Maitetsu.xcodeproj -scheme Maitetsu -configuration "$BUILD_TYPE_CAP" \
+        -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build -quiet \
+        CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO
+    log_info "App: $PWD/build/Build/Products/$BUILD_TYPE_CAP-iphoneos/Maitetsu.app"
+    exit 0
+fi
 
 # ============================================================
 # Step 3: Build Flutter iOS app

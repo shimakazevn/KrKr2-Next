@@ -1,0 +1,63 @@
+import AVFoundation
+import UIKit
+
+@main
+final class AppDelegate: UIResponder, UIApplicationDelegate {
+    func application(_ application: UIApplication,
+                     didFinishLaunchingWithOptions options: [UIApplication.LaunchOptionsKey: Any]?) -> Bool {
+        Log.start()
+        let session = AVAudioSession.sharedInstance()
+        do {
+            try session.setCategory(.playback)
+            try session.setActive(true)
+        } catch {
+            Log.write("audio session: \(error)")
+        }
+        application.isIdleTimerDisabled = true
+        return true
+    }
+}
+
+final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
+    var window: UIWindow?
+    private let game = GameViewController()
+
+    func scene(_ scene: UIScene, willConnectTo session: UISceneSession, options: UIScene.ConnectionOptions) {
+        guard let scene = scene as? UIWindowScene else { return }
+        let window = UIWindow(windowScene: scene)
+        window.rootViewController = game
+        window.makeKeyAndVisible()
+        self.window = window
+    }
+
+    func sceneDidBecomeActive(_ scene: UIScene) { game.setActive(true) }
+    // iOS ends an app that uses the GPU in the background.
+    func sceneWillResignActive(_ scene: UIScene) { game.setActive(false) }
+}
+
+/// Everything the engine prints goes to log.txt beside the game, because testers
+/// have no other way to see it. The log of the previous run is kept as well.
+enum Log {
+    static func start() {
+        let log = Game.documents.appendingPathComponent("log.txt")
+        let old = Game.documents.appendingPathComponent("log_truoc.txt")
+        try? FileManager.default.removeItem(at: old)
+        try? FileManager.default.moveItem(at: log, to: old)
+        freopen(log.path, "a", stdout)
+        freopen(log.path, "a", stderr)
+        setvbuf(stdout, nil, _IOLBF, 0)
+        setvbuf(stderr, nil, _IONBF, 0)
+        let device = UIDevice.current
+        write("Maitetsu, \(device.systemName) \(device.systemVersion), \(modelName())")
+    }
+
+    static func write(_ text: String) {
+        print("[app] \(text)")
+    }
+
+    private static func modelName() -> String {
+        var info = utsname()
+        uname(&info)
+        return withUnsafeBytes(of: &info.machine) { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) }
+    }
+}

@@ -280,6 +280,14 @@ ENGINE_API_EXPORT engine_result_t engine_set_render_target_iosurface(
     uint32_t width, uint32_t height);
 
 /*
+ * Makes a range of the container file readable as path_utf8, without unpacking.
+ * Call it before engine_open_game; paths must be absolute.
+ */
+ENGINE_API_EXPORT engine_result_t engine_add_embedded_file(
+    const char* path_utf8, const char* container_utf8,
+    uint64_t offset, uint64_t size);
+
+/*
  * Sets an Android Surface (from SurfaceTexture) as the render target.
  * When set, engine_tick renders to an EGL WindowSurface created from the
  * ANativeWindow. eglSwapBuffers() delivers frames directly to Flutter's
@@ -289,7 +297,10 @@ ENGINE_API_EXPORT engine_result_t engine_set_render_target_iosurface(
  *                Pass NULL to detach and revert to the default Pbuffer mode.
  * width/height: Dimensions in pixels.
  *
- * Platform: Android only. Returns ENGINE_RESULT_NOT_SUPPORTED on other platforms.
+ * On iOS native_window is the CALayer of a view (best a CAMetalLayer); call it on
+ * the main thread once the game is open.
+ *
+ * Platform: Android and iOS. Returns ENGINE_RESULT_NOT_SUPPORTED on other platforms.
  */
 ENGINE_API_EXPORT engine_result_t engine_set_render_target_surface(
     engine_handle_t handle, void* native_window,

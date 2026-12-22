@@ -19,7 +19,15 @@
 #include <GLES2/gl2ext.h>
 #include <GLES2/gl2ext_angle.h>
 #endif // TARGET_OS_OSX
+#if TARGET_OS_IPHONE
+#include <CoreFoundation/CoreFoundation.h>
+#endif
 #endif // __APPLE__
+
+// Platforms where the frames can go straight into a window of the host app.
+#if defined(__ANDROID__) || (defined(__APPLE__) && TARGET_OS_IPHONE)
+#define KRKR_HAS_NATIVE_WINDOW 1
+#endif
 
 #if defined(__ANDROID__)
 #include <EGL/eglext.h>
@@ -32,6 +40,28 @@
 #define EGL_LOGI(...) ((void)0)
 #define EGL_LOGE(...) ((void)0)
 #endif // __ANDROID__
+
+#if defined(KRKR_HAS_NATIVE_WINDOW)
+// The window is an ANativeWindow on Android and a CALayer on iOS.
+static EGLNativeWindowType AcquireWindow(void* window) {
+#if defined(__ANDROID__)
+    auto* native = static_cast<ANativeWindow*>(window);
+    ANativeWindow_acquire(native);
+    return native;
+#else
+    CFRetain(window);
+    return reinterpret_cast<EGLNativeWindowType>(window);
+#endif
+}
+
+static void ReleaseWindow(void* window) {
+#if defined(__ANDROID__)
+    ANativeWindow_release(static_cast<ANativeWindow*>(window));
+#else
+    CFRelease(window);
+#endif
+}
+#endif
 
 namespace krkr {
 
@@ -92,9 +122,9 @@ bool EGLContextManager::Initialize(uint32_t width, uint32_t height,
     spdlog::info("EGL version string: {}", eglQueryString(display_, EGL_VERSION));
 
     // Choose a config that supports Pbuffer + GLES2
-    // On Android, also require EGL_WINDOW_BIT for SurfaceTexture rendering
+    // Where frames can go into a window, the config must allow that as well
     EGLint configAttribs[] = {
-#if defined(__ANDROID__)
+#if defined(KRKR_HAS_NATIVE_WINDOW)
         EGL_SURFACE_TYPE,    EGL_PBUFFER_BIT | EGL_WINDOW_BIT,
 #else
         EGL_SURFACE_TYPE,    EGL_PBUFFER_BIT,
@@ -615,7 +645,7 @@ bool EGLContextManager::InitializeWithWindow(void* window,
 
 bool EGLContextManager::AttachNativeWindow(void* window,
                                             uint32_t width, uint32_t height) {
-#if defined(__ANDROID__)
+#if defined(KRKR_HAS_NATIVE_WINDOW)
     if (!window || width == 0 || height == 0) {
         spdlog::error("AttachNativeWindow: invalid parameters (window={}, {}x{})",
                       window != nullptr, width, height);
@@ -629,17 +659,15 @@ bool EGLContextManager::AttachNativeWindow(void* window,
     // Clean up previous WindowSurface resources
     DestroyNativeWindowResources();
 
-    auto* nativeWindow = static_cast<ANativeWindow*>(window);
-    ANativeWindow_acquire(nativeWindow);
+    const EGLNativeWindowType nativeWindow = AcquireWindow(window);
 
-    // Create EGL WindowSurface from ANativeWindow
     EGLint attribs[] = { EGL_NONE };
     window_surface_ = eglCreateWindowSurface(display_, config_,
                                               nativeWindow, attribs);
     if (window_surface_ == EGL_NO_SURFACE) {
         spdlog::error("AttachNativeWindow: eglCreateWindowSurface failed: 0x{:x}",
                       eglGetError());
-        ANativeWindow_release(nativeWindow);
+        ReleaseWindow(window);
         return false;
     }
 
@@ -649,14 +677,14 @@ bool EGLContextManager::AttachNativeWindow(void* window,
                       eglGetError());
         eglDestroySurface(display_, window_surface_);
         window_surface_ = EGL_NO_SURFACE;
-        ANativeWindow_release(nativeWindow);
+        ReleaseWindow(window);
         return false;
     }
 
-    // Disable VSync wait — Flutter controls frame pacing
+    // Disable VSync wait — the host controls frame pacing
     eglSwapInterval(display_, 0);
 
-    native_window_ = nativeWindow;
+    native_window_ = window;
     window_width_ = width;
     window_height_ = height;
 
@@ -677,7 +705,7 @@ void EGLContextManager::DetachNativeWindow() {
 }
 
 void EGLContextManager::DestroyNativeWindowResources() {
-#if defined(__ANDROID__)
+#if defined(KRKR_HAS_NATIVE_WINDOW)
     if (native_window_) {
         // Revert to Pbuffer surface if available
         if (surface_ != EGL_NO_SURFACE && display_ != EGL_NO_DISPLAY && context_ != EGL_NO_CONTEXT) {
@@ -690,7 +718,7 @@ void EGLContextManager::DestroyNativeWindowResources() {
             eglDestroySurface(display_, window_surface_);
             window_surface_ = EGL_NO_SURFACE;
         }
-        ANativeWindow_release(static_cast<ANativeWindow*>(native_window_));
+        ReleaseWindow(native_window_);
         native_window_ = nullptr;
         window_width_ = 0;
         window_height_ = 0;

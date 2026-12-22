@@ -827,7 +827,8 @@ public:
                 alldev.emplace_back(devices);
                 devices += alldev.back().length();
             }
-            _device = alcOpenDevice(alldev[0].c_str());
+            _device = alcOpenDevice(alldev.empty() ? nullptr
+                                                   : alldev[0].c_str());
         }
         if(!_device)
             return false;

@@ -30,6 +30,9 @@ uint32_t krkr_GetSurfaceGeneration();
 #if !defined(__ANDROID__)
 #include <execinfo.h>
 #endif
+#if defined(__APPLE__)
+#include <TargetConditionals.h>
+#endif
 
 #include <spdlog/sinks/stdout_color_sinks.h>
 #include <spdlog/sinks/sink.h>
@@ -43,6 +46,7 @@ uint32_t krkr_GetSurfaceGeneration();
 #include "base/ScriptMgnIntf.h"
 #include "base/StorageIntf.h"
 #include "base/SysInitIntf.h"
+#include "base/impl/StorageImpl.h"
 #include "base/impl/SysInitImpl.h"
 #include "visual/GraphicsLoaderIntf.h"
 #include "visual/ogl/ogl_common.h"
@@ -1032,6 +1036,19 @@ engine_result_t engine_open_game_async(engine_handle_t handle,
   return ENGINE_RESULT_OK;
 }
 
+engine_result_t engine_add_embedded_file(const char* path_utf8,
+                                         const char* container_utf8,
+                                         uint64_t offset, uint64_t size) {
+  if (path_utf8 == nullptr || container_utf8 == nullptr) {
+    return SetThreadErrorAndReturn(ENGINE_RESULT_INVALID_ARGUMENT,
+                                   "path or container is null");
+  }
+  TVPAddEmbeddedFile(path_utf8, container_utf8, static_cast<tjs_int64>(offset),
+                     static_cast<tjs_int64>(size));
+  SetThreadError(nullptr);
+  return ENGINE_RESULT_OK;
+}
+
 engine_result_t engine_get_startup_state(engine_handle_t handle,
                                          uint32_t* out_state) {
   if (out_state == nullptr) {
@@ -1700,6 +1717,7 @@ engine_result_t engine_pause(engine_handle_t handle) {
 #endif
 
   Application->OnDeactivate();
+  SaveGameSystemVariables();
   impl->input.active_pointer_ids.clear();
   impl->input.pending_events.clear();
   impl->state = ToStateValue(EngineState::kPaused);
@@ -2363,7 +2381,7 @@ engine_result_t engine_set_render_target_surface(engine_handle_t handle,
         "engine_open_game must succeed before engine_set_render_target_surface");
   }
 
-#if defined(__ANDROID__)
+#if defined(__ANDROID__) || (defined(__APPLE__) && TARGET_OS_IPHONE)
   auto& egl = krkr::GetEngineEGLContext();
   if (!egl.IsValid()) {
     return SetHandleErrorAndReturnLocked(
@@ -2388,7 +2406,7 @@ engine_result_t engine_set_render_target_surface(engine_handle_t handle,
       return SetHandleErrorAndReturnLocked(
           impl,
           ENGINE_RESULT_INTERNAL_ERROR,
-          "failed to attach Android Surface as render target");
+          "failed to attach the window as render target");
     }
     impl->render.native_window_attached = true;
     spdlog::info("engine_set_render_target_surface: attached {}x{}", width, height);
@@ -2413,7 +2431,7 @@ engine_result_t engine_set_render_target_surface(engine_handle_t handle,
   return SetHandleErrorAndReturnLocked(
       impl,
       ENGINE_RESULT_NOT_SUPPORTED,
-      "Surface render target is only supported on Android");
+      "Surface render target is only supported on Android and iOS");
 #endif
 }
 
@@ -2773,6 +2791,11 @@ engine_result_t engine_open_game(engine_handle_t handle,
   impl->last_error.clear();
   SetThreadError(nullptr);
   return ENGINE_RESULT_OK;
+}
+
+engine_result_t engine_add_embedded_file(const char*, const char*, uint64_t,
+                                         uint64_t) {
+  return ENGINE_RESULT_NOT_SUPPORTED;
 }
 
 engine_result_t engine_open_game_async(engine_handle_t handle,

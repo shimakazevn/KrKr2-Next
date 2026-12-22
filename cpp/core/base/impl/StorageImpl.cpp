@@ -418,11 +418,18 @@ void tTVPFileMedia::GetLocallyAccessibleName(ttstr &name) {
     //     pp++;
     // }
 #else // posix
-#if defined(__ANDROID__)
+#if defined(__APPLE__) && TARGET_OS_IPHONE
+    // An app that brings its archives as embedded files knows their exact
+    // names, and iOS does not let us list the folders above our own.
+    const bool direct = !TVPEmbeddedFiles.empty();
+#elif defined(__ANDROID__)
+    const bool direct = true;
+#endif
+#if defined(__ANDROID__) || (defined(__APPLE__) && TARGET_OS_IPHONE)
     // Android sandbox frequently denies directory probing from "/" and we
     // don't need case-insensitive recovery there. Fast-path absolute storage
     // names to a direct POSIX path.
-    if(!TJS_strncmp(ptr, TJS_W("./"), 2)) {
+    if(direct && !TJS_strncmp(ptr, TJS_W("./"), 2)) {
         ptr += 2; // skip "./"
         if(*ptr) {
             if(*ptr == TJS_W('/')) {
@@ -435,7 +442,7 @@ void tTVPFileMedia::GetLocallyAccessibleName(ttstr &name) {
         }
         return;
     }
-    if(*ptr == TJS_W('/')) {
+    if(direct && *ptr == TJS_W('/')) {
         name = ttstr(ptr);
         return;
     }
