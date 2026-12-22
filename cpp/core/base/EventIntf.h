@@ -296,7 +296,14 @@ TJS_EXP_FUNC_DEF(void, TVPAddCompactEventHook,
 TJS_EXP_FUNC_DEF(void, TVPRemoveCompactEventHook,
                  (tTVPCompactEventCallbackIntf * cb));
 
-extern void TVPDeliverCompactEvent(tjs_int level);
+// saveSystemVariables: also write the script's system variables to storage, for
+// events after which the process may be killed. This takes long enough to be
+// noticed as a stutter, so periodic housekeeping must not ask for it.
+extern void TVPDeliverCompactEvent(tjs_int level,
+                                   bool saveSystemVariables = true);
+// Set when a script has written a file, e.g. a bookmark. The list of bookmarks
+// is one of the system variables, so these have to be written soon as well.
+extern bool TVPSystemVariablesStale;
 // must be called by each platforms's implementation
 //---------------------------------------------------------------------------
 

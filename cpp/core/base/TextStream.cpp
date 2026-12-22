@@ -113,6 +113,22 @@ std::string checkTextEncoding(const void *buf, size_t size,
  *  intend data pretection security.
  */
 class tTVPTextReadStream : public iTJSTextReadStream {
+    // Bookmarks are a bitmap (the thumbnail) followed by the data. Scripts work
+    // out the size of the bitmap from the thumbnail size used on this device,
+    // which is wrong for a file from elsewhere; the bitmap knows its own size.
+    size_t offsetAfterBitmap(size_t ofs, size_t total) {
+        std::uint8_t header[6];
+        if(total < sizeof(header))
+            return ofs;
+        _stream->SetPosition(0);
+        _stream->ReadBuffer(header, sizeof(header));
+        if(header[0] != 'B' || header[1] != 'M')
+            return ofs;
+        const size_t size = header[2] | header[3] << 8 | header[4] << 16 |
+            static_cast<size_t>(header[5]) << 24;
+        return size > 54 && size < total ? size : ofs;
+    }
+
     std::unique_ptr<tTJSBinaryStream> _stream{};
     std::u16string _buffer; // 全部文本，UTF-16
     size_t _pos = 0; // 当前读取位置
@@ -121,9 +137,13 @@ public:
     tTVPTextReadStream(const ttstr &name, const ttstr &mode) {
         _stream.reset(TVPCreateStream(name, TJS_BS_READ));
         size_t ofs = parseModeNumber(mode.c_str(), TJS_W('o'), 255, 0).value();
+        const auto total = static_cast<size_t>(_stream->GetSize());
+        if(ofs > 0)
+            ofs = offsetAfterBitmap(ofs, total);
+        ofs = std::min(ofs, total);
         _stream->SetPosition(ofs);
 
-        auto size = static_cast<size_t>(_stream->GetSize() - ofs);
+        size_t size = total - ofs;
         std::vector<std::uint8_t> raw(size);
         _stream->ReadBuffer(raw.data(), size);
 

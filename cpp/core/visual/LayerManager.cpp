@@ -21,6 +21,7 @@
 #include "TickCount.h"
 #include "DebugIntf.h"
 #include "LayerTreeOwner.h"
+#include "RenderManager.h"
 
 //---------------------------------------------------------------------------
 // tTVPLayerManager
@@ -143,6 +144,39 @@ void tTVPLayerManager::DrawCompleted(const tTVPRect &destrect,
     DrawBuffer->Blt(destrect.left, destrect.top, bmp, cliprect, type, opacity,
                     HoldAlpha);
 #endif
+}
+
+bool tTVPLayerManager::DrawPairCompleted(const tTVPRect &destrect,
+                                         tTVPBaseTexture *bmp,
+                                         const tTVPRect &cliprect,
+                                         tTVPBaseTexture *top,
+                                         const tTVPRect &topcliprect,
+                                         tjs_int opacity) {
+    if(!DrawBuffer || !HoldAlpha || TVPIsSoftwareRenderManager())
+        return false;
+    const auto inside = [](const tTVPRect &r, const tTVPBaseTexture *b) {
+        return r.left >= 0 && r.top >= 0 &&
+            r.right <= (tjs_int)b->GetWidth() &&
+            r.bottom <= (tjs_int)b->GetHeight() && b->Is32BPP();
+    };
+    if(destrect.is_empty() || !inside(destrect, DrawBuffer) ||
+       !inside(cliprect, bmp) || !inside(topcliprect, top))
+        return false;
+
+    iTVPRenderManager *mgr = TVPGetRenderManager();
+    static iTVPRenderMethod *method = mgr->GetRenderMethod("AlphaBlend_pair");
+    static int opa_id = method->EnumParameterID("opacity");
+    method->SetParameterOpa(opa_id, opacity);
+    tRenderTexRectArray::Element src_tex[] = {
+        tRenderTexRectArray::Element(bmp->GetTexture(), cliprect),
+        tRenderTexRectArray::Element(top->GetTexture(), topcliprect)
+    };
+    iTVPTexture2D *reftex = DrawBuffer->GetTexture();
+    mgr->OperateRect(
+        method,
+        DrawBuffer->GetTextureForRender(method->IsBlendTarget(), &destrect),
+        reftex, destrect, tRenderTexRectArray(src_tex));
+    return true;
 }
 
 tTVPBaseTexture *tTVPLayerManager::GetOrCreateDrawBuffer() {

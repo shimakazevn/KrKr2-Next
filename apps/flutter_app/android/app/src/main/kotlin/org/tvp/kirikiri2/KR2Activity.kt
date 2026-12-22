@@ -16,8 +16,25 @@ import java.io.File
 import java.util.Locale
 
 open class KR2Activity : FlutterActivity() {
+    // Android limits games to 60 frames per second. On a display that keeps running
+    // at 120 Hz it does so by dropping frame callbacks, and at times it drops
+    // several in a row (visible as a 100-150 ms freeze). A 60 Hz display mode
+    // needs no dropping, and saves power.
+    private fun preferSixtyHertz() {
+        @Suppress("DEPRECATION")
+        val display = windowManager.defaultDisplay ?: return
+        val current = display.mode
+        val mode = display.supportedModes.firstOrNull {
+            it.physicalWidth == current.physicalWidth &&
+                it.physicalHeight == current.physicalHeight &&
+                it.refreshRate in 59f..61f
+        } ?: return
+        window.attributes = window.attributes.apply { preferredDisplayModeId = mode.modeId }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        preferSixtyHertz()
         instance = this
         appContext = applicationContext
     }

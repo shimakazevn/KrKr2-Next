@@ -608,6 +608,7 @@ static void TVPHeapDump()
 //---------------------------------------------------------------------------
 #endif
 bool TVPAutoSaveBookMark = false;
+bool TVPSystemVariablesStale = false;
 
 extern void TVPDoSaveSystemVariables() {
     try {
@@ -645,6 +646,7 @@ extern void TVPDoSaveSystemVariables() {
     } catch(...) {
         ;
     }
+    TVPSystemVariablesStale = false;
 }
 
 //---------------------------------------------------------------------------

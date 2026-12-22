@@ -29,6 +29,9 @@ tTVPBaseTexture *VideoPresentLayer::GetFrontBuffer() {
     FrameMove();
     int n = m_nCurBmpBuff;
     m_nCurBmpBuff = !m_nCurBmpBuff;
+    if(!pic.data[0] || !m_BmpBits[n]) {
+        return nullptr;
+    }
     m_BmpBits[n]->Update(pic.data[0], pic.width * 4, 0, 0, pic.width,
                          pic.height);
     return m_BmpBits[n];

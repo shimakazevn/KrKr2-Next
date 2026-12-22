@@ -1,0 +1,118 @@
+name: Build iOS, macOS and Linux
+
+# No game data is involved: this builds the engine and the generic app only.
+on:
+  push:
+    branches: [ mobile-app ]
+    paths-ignore: [ '**.md', 'docs/**' ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  VCPKG_COMMIT: d535fa1cc472c533f1d9a70bc3fd91868c03e773
+  VCPKG_BINARY_SOURCES: clear;files,${{ github.workspace }}/vcpkg-cache,readwrite
+  FLUTTER_VERSION: 3.44.7
+  JOBS: 4
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { target: ios,   os: macos-15,     triplet: vcpkg/triplets/arm64-ios.cmake }
+          - { target: macos, os: macos-15,     triplet: .devtools/vcpkg/triplets/arm64-osx.cmake }
+          - { target: linux, os: ubuntu-24.04, triplet: .devtools/vcpkg/triplets/x64-linux.cmake }
+    name: ${{ matrix.target }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install build tools (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          brew install ninja autoconf automake autoconf-archive libtool bison nasm
+          echo "$(brew --prefix bison)/bin" >> "$GITHUB_PATH"
+          xcodebuild -version
+
+      - name: Install build tools (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -yq ninja-build nasm autoconf automake autoconf-archive libtool libltdl-dev \
+            bison flex gperf gettext python3-venv python3-jinja2 pkg-config \
+            libx11-dev libxft-dev libxext-dev libxi-dev libxtst-dev libxrandr-dev libxcursor-dev \
+            libxinerama-dev libxdamage-dev libxcomposite-dev libxfixes-dev libxkbcommon-dev libxcb1-dev \
+            libx11-xcb-dev libgl1-mesa-dev libegl1-mesa-dev libwayland-dev wayland-protocols \
+            libasound2-dev libpulse-dev libdbus-1-dev libudev-dev libibus-1.0-dev libpci-dev
+
+      - uses: subosito/flutter-action@v2
+        if: runner.os == 'macOS'
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: stable
+          cache: true
+
+      - name: Set up vcpkg
+        run: |
+          git clone -q https://github.com/microsoft/vcpkg.git .devtools/vcpkg
+          git -C .devtools/vcpkg checkout -q "$VCPKG_COMMIT"
+          .devtools/vcpkg/bootstrap-vcpkg.sh -disableMetrics
+          # the debug half of every library is never used here
+          printf '\nset(VCPKG_BUILD_TYPE release)\n' >> "${{ matrix.triplet }}"
+          mkdir -p vcpkg-cache
+
+      - uses: actions/cache/restore@v4
+        with:
+          path: vcpkg-cache
+          key: vcpkg-${{ matrix.target }}-${{ github.run_id }}
+          restore-keys: vcpkg-${{ matrix.target }}-
+
+      - name: Build (iOS, macOS)
+        if: runner.os == 'macOS'
+        run: bash build/build_${{ matrix.target }}.sh release
+
+      - name: Build the engine (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          export VCPKG_ROOT="$PWD/.devtools/vcpkg"
+          cmake --preset "Linux Release Config" -DENABLE_TESTS=OFF -DBUILD_TOOLS=OFF
+          cmake --build --preset "Linux Release Build" -- -k 0 -j "$JOBS"
+
+      # also after a failure, so that the next run does not build the libraries again
+      - uses: actions/cache/save@v4
+        if: always()
+        with:
+          path: vcpkg-cache
+          key: vcpkg-${{ matrix.target }}-${{ github.run_id }}
+
+      - name: Collect library build logs
+        if: failure()
+        run: |
+          mkdir -p logs
+          find .devtools/vcpkg/buildtrees -maxdepth 2 -name '*.log' -newer vcpkg.json -size -2M -exec cp {} logs/ \; || true
+
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with: { name: 'logs-${{ matrix.target }}', path: logs, retention-days: 5 }
+
+      - name: Package
+        run: |
+          mkdir -p dist/Payload
+          case "${{ matrix.target }}" in
+            ios)   cp -R apps/flutter_app/build/ios/iphoneos/Runner.app dist/Payload/
+                   (cd dist && zip -qry KrKr2Next-unsigned.ipa Payload) ;;
+            macos) (cd apps/flutter_app/build/macos/Build/Products/Release && zip -qry "$GITHUB_WORKSPACE/dist/KrKr2Next-macOS.zip" ./*.app) ;;
+            linux) find out/linux/release -maxdepth 3 \( -name krkr2 -o -name 'libengine_api.so' \) -type f -exec cp {} dist/ \; ;;
+          esac
+          rm -rf dist/Payload; ls -la dist
+
+      - uses: actions/upload-artifact@v4
+        with: { name: 'krkr2next-${{ matrix.target }}', path: dist, if-no-files-found: error, retention-days: 14 }

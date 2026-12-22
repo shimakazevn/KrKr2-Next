@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Maitetsu Last Run</string>
+    <string name="setup_text">Chưa tìm thấy dữ liệu game.\n\nHãy chép file MaitetsuLastRun.dat vào thư mục Download rồi mở lại game.\n\nNếu để ở chỗ khác, hãy chọn thư mục chứa file đó.</string>
+    <string name="permission_text">Game cần quyền truy cập tệp để đọc dữ liệu game và lưu tiến trình.</string>
+    <string name="grant">Cấp quyền</string>
+    <string name="choose_folder">Chọn thư mục</string>
+    <string name="not_a_game">Không có file MaitetsuLastRun.dat trong thư mục này, hoặc file chưa tải xong.</string>
+    <string name="start_failed">Không mở được game</string>
+    <string name="close">Đóng</string>
+    <string name="quit_question">Thoát game?</string>
+    <string name="quit">Thoát</string>
+    <string name="cancel">Chơi tiếp</string>
+    <string name="update_title">Có bản dịch mới</string>
+    <string name="update_text">Tải về khoảng %1$d MB. Tiến trình đã lưu không bị ảnh hưởng.</string>
+    <string name="update_failed">Chưa tải xong. Thử lại sẽ tải tiếp từ chỗ dừng (cả file khoảng %1$d MB).</string>
+    <string name="update_now">Cập nhật</string>
+    <string name="updating">Đang tải bản dịch…</string>
+    <string name="later">Để sau</string>
+</resources>

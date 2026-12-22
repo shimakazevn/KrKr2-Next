@@ -1146,10 +1146,16 @@ static tjs_uint TVPRebuildAutoPathTable() {
 //---------------------------------------------------------------------------
 // TVPGetPlacedPath
 //---------------------------------------------------------------------------
-ttstr TVPGetPlacedPath(const ttstr &name) {
+ttstr TVPGetPlacedPath(const ttstr &_name) {
     // search path and return the path which the "name" is placed.
     // returned name is normalized. returns empty string if the
     // storage is not found.
+    ttstr name = _name;
+    if(name.StartsWith(TJS_W("lzfs://./"))) {
+        name = ttstr(name.c_str() + 9);
+    } else if(name.StartsWith(TJS_W("lzfs://"))) {
+        name = ttstr(name.c_str() + 7);
+    }
 #if 0 // needn't
     if(!TVPClearAutoPathCacheCallbackInit)
     {
@@ -1191,6 +1197,45 @@ ttstr TVPGetPlacedPath(const ttstr &name) {
         return found;
     }
 
+    // Transparent alias fallback: try dx_ and dxlow_ prefixes (common in E-mote / emotedx archives)
+    if(!storagename.StartsWith(TJS_W("dx_")) && !storagename.StartsWith(TJS_W("dxlow_"))) {
+        ttstr dxName = ttstr(TJS_W("dx_")) + storagename;
+        result = TVPAutoPathTable.Find(dxName);
+        if(result) {
+            ttstr found = *result + dxName;
+            TVPAutoPathCache.Add(name, found);
+            return found;
+        }
+
+        ttstr dxlowName = ttstr(TJS_W("dxlow_")) + storagename;
+        result = TVPAutoPathTable.Find(dxlowName);
+        if(result) {
+            ttstr found = *result + dxlowName;
+            TVPAutoPathCache.Add(name, found);
+            return found;
+        }
+    }
+
+    // If no extension was specified, try appending .psb / dx_*.psb
+    ttstr ext = TVPExtractStorageExt(storagename);
+    if(ext.IsEmpty()) {
+        ttstr psbName = storagename + ttstr(TJS_W(".psb"));
+        result = TVPAutoPathTable.Find(psbName);
+        if(result) {
+            ttstr found = *result + psbName;
+            TVPAutoPathCache.Add(name, found);
+            return found;
+        }
+
+        ttstr dxPsbName = ttstr(TJS_W("dx_")) + storagename + ttstr(TJS_W(".psb"));
+        result = TVPAutoPathTable.Find(dxPsbName);
+        if(result) {
+            ttstr found = *result + dxPsbName;
+            TVPAutoPathCache.Add(name, found);
+            return found;
+        }
+    }
+
     // not found
     TVPAutoPathCache.Add(name, TVP_AUTOPATH_CACHE_MISS_MARKER);
     return {};
@@ -1211,7 +1256,13 @@ ttstr TVPSearchPlacedPath(const ttstr &name) {
 //---------------------------------------------------------------------------
 // TVPIsExistentStorage
 //---------------------------------------------------------------------------
-bool TVPIsExistentStorage(const ttstr &name) {
+bool TVPIsExistentStorage(const ttstr &_name) {
+    ttstr name = _name;
+    if(name.StartsWith(TJS_W("lzfs://./"))) {
+        name = ttstr(name.c_str() + 9);
+    } else if(name.StartsWith(TJS_W("lzfs://"))) {
+        name = ttstr(name.c_str() + 7);
+    }
     if(!TVPGetPlacedPath(name).IsEmpty())
         return true;
     ttstr pure = TVPExtractStorageName(name);
@@ -1227,9 +1278,16 @@ bool TVPIsExistentStorage(const ttstr &name) {
 //---------------------------------------------------------------------------
 // TVPCreateStream
 //---------------------------------------------------------------------------
-static tTJSBinaryStream *_TVPCreateStream(const ttstr &_name,
+static tTJSBinaryStream *_TVPCreateStream(const ttstr &__name,
                                           tjs_uint32 flags) {
     tTJSCriticalSectionHolder cs_holder(TVPCreateStreamCS);
+
+    ttstr _name = __name;
+    if(_name.StartsWith(TJS_W("lzfs://./"))) {
+        _name = ttstr(_name.c_str() + 9);
+    } else if(_name.StartsWith(TJS_W("lzfs://"))) {
+        _name = ttstr(_name.c_str() + 7);
+    }
 
     ttstr name;
 

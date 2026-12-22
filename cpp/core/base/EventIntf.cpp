@@ -943,7 +943,7 @@ void TVPRemoveCompactEventHook(tTVPCompactEventCallbackIntf *cb) {
 //---------------------------------------------------------------------------
 extern void TVPDoSaveSystemVariables();
 
-void TVPDeliverCompactEvent(tjs_int level) {
+void TVPDeliverCompactEvent(tjs_int level, bool saveSystemVariables) {
     // must be called by each platforms's implementation
     // std::vector<tTVPCompactEventCallbackIntf *>::iterator i;
     if(TVPCompactEventVector.size()) {
@@ -977,7 +977,8 @@ void TVPDeliverCompactEvent(tjs_int level) {
             }
         }
     }
-    TVPDoSaveSystemVariables();
+    if(saveSystemVariables)
+        TVPDoSaveSystemVariables();
 #if 0
     if( level >= TVP_COMPACT_LEVEL_MAX && TVPEnableGlobalHeapCompaction )
     {	// Do compact CRT and Global Heap

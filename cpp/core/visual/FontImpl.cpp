@@ -33,6 +33,22 @@ extern bool TVPEncodeUTF8ToUTF16(ttstr &output, const std::string &source);
 tTJSHashTable<ttstr, TVPFontNamePathInfo, tTVPttstrHash> TVPFontNames;
 static ttstr TVPDefaultFontName;
 const ttstr &TVPGetDefaultFontName() { return TVPDefaultFontName; }
+
+// Always refers to the font of the system. The default font may be replaced by a
+// font of the game that only contains a part of the characters.
+static const tjs_char *const TVPSystemFallbackFontName =
+    TJS_W("*system fallback*");
+std::vector<ttstr> TVPGetFallbackFontNames() {
+    TVPInitFontNames();
+    std::vector<ttstr> names;
+    for(const tjs_char *name :
+        { TVPDefaultFontName.c_str(), TVPSystemFallbackFontName,
+          TJS_W("MotoyaLCedar"), TJS_W("Source Han Sans JP") }) {
+        if(name && *name && TVPFontNames.Find(name))
+            names.emplace_back(name);
+    }
+    return names;
+}
 void TVPGetAllFontList(std::vector<ttstr> &list) {
     auto itend = TVPFontNames.GetLast();
     for(auto it = TVPFontNames.GetFirst(); it != itend; ++it) {
@@ -383,6 +399,10 @@ void TVPInitFontNames() {
     if(TVPFontNames.GetCount() > 0) {
         // set default fontface name
         TVPDefaultFontName = TVPFontNames.GetLast().GetKey();
+        if(const TVPFontNamePathInfo *system = TVPFontNames.Find(TJS_W("system"))) {
+            const TVPFontNamePathInfo info = *system;
+            TVPFontNames.Add(TVPSystemFallbackFontName, info);
+        }
     }
 
     // check exePath + "/fonts/*.ttf"

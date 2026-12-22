@@ -451,6 +451,9 @@ public:
         if(0 != op_pcm_seek(InputFile, samplepos)) {
             return false;
         }
+        // drop what was decoded before the seek
+        pBuffer = nullptr;
+        BufferRemain = 0;
 
         return true;
     }
@@ -482,7 +485,7 @@ public:
         Format.Channels = op_channel_count(InputFile, -1);
         Format.IsFloat = false;
         Format.SamplesPerSec = 48000;
-        Format.Seekable = op_seekable(InputFile) ? 0 : 2;
+        Format.Seekable = op_seekable(InputFile) ? 2 : 0;
         Format.SpeakerConfig = 0;
         // 		Format.Signed = true;
         // 		Format.BigEndian = false;

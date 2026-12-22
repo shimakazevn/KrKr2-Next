@@ -14,6 +14,7 @@ set(MOVIE_SOURCE_FILES
     ${MOVIE_PATH}/ffmpeg/BaseRenderer.cpp
     ${MOVIE_PATH}/ffmpeg/BitstreamStats.cpp
     ${MOVIE_PATH}/ffmpeg/Clock.cpp
+    ${MOVIE_PATH}/ffmpeg/Dav1dDecoder.cpp
     ${MOVIE_PATH}/ffmpeg/CodecUtils.cpp
     ${MOVIE_PATH}/ffmpeg/Demux.cpp
     ${MOVIE_PATH}/ffmpeg/DemuxFFmpeg.cpp
@@ -58,6 +59,11 @@ find_package(FFMPEG COMPONENTS
 )
 target_include_directories(${PROJECT_NAME} PUBLIC ${FFMPEG_INCLUDE_DIRS})
 
+find_path(DAV1D_INCLUDE_DIR dav1d/dav1d.h REQUIRED)
+find_library(DAV1D_LIBRARY NAMES dav1d libdav1d REQUIRED)
+target_include_directories(${PROJECT_NAME} PRIVATE ${DAV1D_INCLUDE_DIR})
+
 target_link_libraries(${PROJECT_NAME} PRIVATE
     ${FFMPEG_LIBRARIES}
+    ${DAV1D_LIBRARY}
 )

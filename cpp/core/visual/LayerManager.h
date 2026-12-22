@@ -333,6 +333,11 @@ public: // methods from tTVPDrawable
     void DrawCompleted(const tTVPRect &destrect, tTVPBaseTexture *bmp,
                        const tTVPRect &cliprect, tTVPLayerType type,
                        tjs_int opacity) override;
+
+    bool DrawPairCompleted(const tTVPRect &destrect, tTVPBaseTexture *bmp,
+                           const tTVPRect &cliprect, tTVPBaseTexture *top,
+                           const tTVPRect &topcliprect,
+                           tjs_int opacity) override;
     tTVPBaseTexture *GetDrawBuffer() override { return DrawBuffer; }
     tTVPBaseTexture *GetOrCreateDrawBuffer();
 

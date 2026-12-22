@@ -1,6 +1,7 @@
 #ifdef _MSC_VER
 #include <windows.h>
 #endif
+#include "Dav1dDecoder.h"
 
 #include <spdlog/spdlog.h>
 #include <thread>
@@ -54,6 +55,7 @@ void TVPInitLibAVCodec() {
                 TJS_W("Could not initialize lock manager!"));
         }
         avcodec_register_all();
+        TVPRegisterDav1dDecoder();
         av_register_all();
         avfilter_register_all();
         avformat_network_init();

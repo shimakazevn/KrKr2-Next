@@ -231,6 +231,17 @@ bool tTVPBaseBitmap::Fill(tTVPRect rect, tjs_uint32 value) {
     // 32bpp) or 0xII ( for 8bpp )
     BOUND_CHECK(false);
 
+    if(!Is32BPP()) {
+        tjs_int h = rect.bottom - rect.top;
+        tjs_int w = rect.right - rect.left;
+        tjs_uint8 v = static_cast<tjs_uint8>(value & 0xff);
+        for(tjs_int y = 0; y < h; ++y) {
+            tjs_uint8 *line = reinterpret_cast<tjs_uint8 *>(GetScanLineForWrite(rect.top + y));
+            if(line) memset(line + rect.left, v, w);
+        }
+        return true;
+    }
+
     if(Is32BPP())
         value = TVP_REVRGB(value);
 #if 0 // use GetTextureForRender instead
@@ -288,6 +299,16 @@ bool iTVPBaseBitmap::Fill(tTVPRect rect, tjs_uint32 value) {
     // opacity ) passed by "value". value must be : 0xAARRGGBB (for
     // 32bpp) or 0xII ( for 8bpp )
     BOUND_CHECK(false);
+    if(!Is32BPP()) {
+        tjs_int h = rect.bottom - rect.top;
+        tjs_int w = rect.right - rect.left;
+        tjs_uint8 v = static_cast<tjs_uint8>(value & 0xff);
+        for(tjs_int y = 0; y < h; ++y) {
+            tjs_uint8 *line = reinterpret_cast<tjs_uint8 *>(GetScanLineForWrite(rect.top + y));
+            if(line) memset(line + rect.left, v, w);
+        }
+        return true;
+    }
     if(Is32BPP())
         value = TVP_REVRGB(value);
 
@@ -4873,7 +4894,9 @@ tTVPBaseBitmap::tTVPBaseBitmap(tjs_uint w, tjs_uint h, tjs_uint bpp /*= 32*/) {
         w = 1;
     if(!h)
         h = 1;
-    Bitmap = TVPGetRenderManager()->CreateTexture2D(
+    iTVPRenderManager *mgr =
+        (bpp == 8) ? TVPGetSoftwareRenderManager() : TVPGetRenderManager();
+    Bitmap = mgr->CreateTexture2D(
         nullptr, 0, w, h,
         bpp == 8 ? TVPTextureFormat::Gray : TVPTextureFormat::RGBA);
 }
@@ -4883,7 +4906,7 @@ bool tTVPBaseBitmap::AssignBitmap(tTVPBitmap *bmp) {
 }
 
 iTVPRenderManager *tTVPBaseBitmap::GetRenderManager() {
-    return TVPGetRenderManager();
+    return (!Is32BPP()) ? TVPGetSoftwareRenderManager() : TVPGetRenderManager();
 }
 
 //---------------------------------------------------------------------------

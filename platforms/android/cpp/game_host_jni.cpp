@@ -1,0 +1,122 @@
+/**
+ * @file game_host_jni.cpp
+ * @brief Engine access for an app that hosts a single game without Flutter
+ *        (apps/maitetsu_android, EngineHost.kt). Main thread only; the frames
+ *        themselves run on the engine's tick worker.
+ */
+
+#include <jni.h>
+
+#include <string>
+
+#include "base/impl/StorageImpl.h"
+#include "engine_api.h"
+#include "engine_options.h"
+
+void krkr_SetSurface(JNIEnv* env, jobject surface, jint width, jint height);
+void krkr_SetApplicationContext(JNIEnv* env, jobject context);
+
+namespace {
+
+engine_handle_t g_engine = nullptr;
+
+std::string ToUtf8(JNIEnv* env, jstring text) {
+    const char* chars = env->GetStringUTFChars(text, nullptr);
+    std::string result = chars ? chars : "";
+    if (chars) env->ReleaseStringUTFChars(text, chars);
+    return result;
+}
+
+void SetOption(const char* key, const char* value) {
+    engine_option_t option{};
+    option.key_utf8 = key;
+    option.value_utf8 = value;
+    engine_set_option(g_engine, &option);
+}
+
+}  // namespace
+
+#define HOST_METHOD(type, name) \
+    extern "C" JNIEXPORT type JNICALL Java_org_tvp_kirikiri2_EngineHost_##name
+
+HOST_METHOD(jboolean, open)(JNIEnv* env, jobject, jobject context, jstring game_path,
+                            jstring writable_path, jstring cache_path, jint width, jint height) {
+    if (g_engine) return JNI_FALSE;
+    krkr_SetApplicationContext(env, context);
+
+    const std::string writable = ToUtf8(env, writable_path), cache = ToUtf8(env, cache_path);
+    engine_create_desc_t desc{};
+    desc.struct_size = sizeof(desc);
+    desc.api_version = ENGINE_API_VERSION;
+    desc.writable_path_utf8 = writable.c_str();
+    desc.cache_path_utf8 = cache.c_str();
+    if (engine_create(&desc, &g_engine) != ENGINE_RESULT_OK) return JNI_FALSE;
+
+    SetOption(ENGINE_OPTION_RENDERER, ENGINE_RENDERER_OPENGL);
+    SetOption(ENGINE_OPTION_ANGLE_BACKEND, ENGINE_ANGLE_BACKEND_GLES);
+    SetOption(ENGINE_OPTION_MEMORY_PROFILE, ENGINE_MEMORY_PROFILE_AGGRESSIVE);
+    SetOption(ENGINE_OPTION_MEMORY_BUDGET_MB, "0");
+    SetOption(ENGINE_OPTION_MEMORY_LOG_INTERVAL_MS, "12000");
+    SetOption(ENGINE_OPTION_PSB_CACHE_MB, "128");
+    SetOption(ENGINE_OPTION_PSB_CACHE_ENTRIES, "1024");
+    SetOption(ENGINE_OPTION_ARCHIVE_CACHE_COUNT, "20");
+    SetOption(ENGINE_OPTION_AUTOPATH_CACHE_COUNT, "192");
+    engine_set_surface_size(g_engine, static_cast<uint32_t>(width), static_cast<uint32_t>(height));
+    return engine_open_game_async(g_engine, ToUtf8(env, game_path).c_str(), nullptr) == ENGINE_RESULT_OK;
+}
+
+// Archives inside the package: container is the APK, offsets point into it.
+HOST_METHOD(void, embed)(JNIEnv* env, jobject, jstring path, jstring container, jlong offset, jlong size) {
+    TVPAddEmbeddedFile(ToUtf8(env, path), ToUtf8(env, container), offset, size);
+}
+
+HOST_METHOD(jint, startupState)(JNIEnv*, jobject) {
+    uint32_t state = ENGINE_STARTUP_STATE_IDLE;
+    engine_get_startup_state(g_engine, &state);
+    return static_cast<jint>(state);
+}
+
+HOST_METHOD(jboolean, tick)(JNIEnv*, jobject, jint delta_ms) {
+    return engine_tick(g_engine, static_cast<uint32_t>(delta_ms)) == ENGINE_RESULT_OK;
+}
+
+HOST_METHOD(jboolean, frameRendered)(JNIEnv*, jobject) {
+    uint32_t rendered = 0;
+    return engine_get_frame_rendered_flag(g_engine, &rendered) == ENGINE_RESULT_OK && rendered;
+}
+
+HOST_METHOD(void, setPaused)(JNIEnv*, jobject, jboolean paused) {
+    if (paused) {
+        engine_pause(g_engine);
+        // The worker silences the game with its next tick.
+        engine_tick(g_engine, 16);
+    } else {
+        engine_resume(g_engine);
+    }
+}
+
+HOST_METHOD(void, setSurface)(JNIEnv* env, jobject, jobject surface, jint width, jint height) {
+    krkr_SetSurface(env, surface, width, height);
+    if (surface && g_engine) {
+        engine_set_surface_size(g_engine, static_cast<uint32_t>(width), static_cast<uint32_t>(height));
+    }
+}
+
+HOST_METHOD(void, input)(JNIEnv*, jobject, jint type, jint pointer, jfloat x, jfloat y, jfloat dx,
+                         jfloat dy, jlong time_micros) {
+    engine_input_event_t event{};
+    event.struct_size = sizeof(event);
+    event.type = static_cast<uint32_t>(type);
+    event.timestamp_micros = static_cast<uint64_t>(time_micros);
+    event.x = x;
+    event.y = y;
+    event.delta_x = dx;
+    event.delta_y = dy;
+    event.pointer_id = pointer;
+    engine_send_input(g_engine, &event);
+}
+
+HOST_METHOD(jstring, lastError)(JNIEnv* env, jobject) {
+    const char* error = engine_get_last_error(g_engine);
+    return env->NewStringUTF(error ? error : "");
+}

@@ -25,6 +25,7 @@
 // Defined in krkr2_android.cpp (C++ linkage)
 ANativeWindow* krkr_GetNativeWindow();
 void krkr_GetSurfaceDimensions(uint32_t*, uint32_t*);
+uint32_t krkr_GetSurfaceGeneration();
 #endif
 #if !defined(__ANDROID__)
 #include <execinfo.h>
@@ -48,10 +49,12 @@ void krkr_GetSurfaceDimensions(uint32_t*, uint32_t*);
 #include "visual/ogl/angle_backend.h"
 #include "visual/impl/WindowImpl.h"
 #include "visual/RenderManager.h"
+#include "performance_hint.h"
 #include "psbfile/PSBMedia.h"
 #include "engine_options.h"
 
 int TVPDrawSceneOnce(int interval);
+extern unsigned int TVPRenderTargetChanges;
 
 extern "C" void TVPRegisterKrkrGLESPluginAnchor();
 extern "C" void TVPRegisterKrkrLive2DPluginAnchor();
@@ -123,6 +126,7 @@ struct engine_handle_s {
     krkr::AngleBackend angle_backend = krkr::AngleBackend::OpenGLES;
     bool iosurface_attached = false;
     bool native_window_attached = false;
+    uint32_t native_window_generation = 0;  // of the attached window
   } render;
 
   struct StartupState {
@@ -1206,6 +1210,7 @@ static engine_result_t EngineTickImpl(engine_handle_s* impl,
   // attach it as the EGL WindowSurface render target so that
   // eglSwapBuffers delivers frames to Flutter's SurfaceTexture.
   if (!impl->render.native_window_attached) {
+    const uint32_t generation = krkr_GetSurfaceGeneration();
     ANativeWindow* pending_window = krkr_GetNativeWindow();
     if (pending_window) {
       uint32_t win_w = 0, win_h = 0;
@@ -1236,6 +1241,7 @@ static engine_result_t EngineTickImpl(engine_handle_s* impl,
         }
         if (attached) {
           impl->render.native_window_attached = true;
+          impl->render.native_window_generation = generation;
           spdlog::info("engine_tick: auto-attached ANativeWindow {}x{}", win_w, win_h);
           AndroidInfoLog("engine_tick: auto-attached ANativeWindow %ux%u", win_w, win_h);
           // Update window size for the draw device
@@ -1258,8 +1264,14 @@ static engine_result_t EngineTickImpl(engine_handle_s* impl,
                      static_cast<unsigned long long>(impl->tick_count));
     }
   } else {
-    // Already attached — check if the JNI side has detached the window.
+    // Already attached — check if the JNI side has detached the window, or
+    // replaced it while the engine was paused.
     ANativeWindow* current_window = krkr_GetNativeWindow();
+    if (current_window &&
+        krkr_GetSurfaceGeneration() != impl->render.native_window_generation) {
+      ANativeWindow_release(current_window);
+      current_window = nullptr;
+    }
     if (current_window) {
       ANativeWindow_release(current_window);
     } else {
@@ -1331,6 +1343,23 @@ static engine_result_t EngineTickImpl(engine_handle_s* impl,
     }
   }
 
+#if defined(__ANDROID__)
+  // Frame statistics for the periodic log line below.
+  struct TickStats {
+    using Clock = std::chrono::steady_clock;
+    Clock::time_point start = Clock::now();
+    double busy_ms = 0, busy_max_ms = 0;
+    int count = 0, slow = 0;
+    double Fps() const {
+      const double span =
+          std::chrono::duration<double>(Clock::now() - start).count();
+      return span > 0 ? count / span : 0;
+    }
+  };
+  static TickStats tick_stats;
+  const auto tick_begin = TickStats::Clock::now();
+#endif
+
   // Drive one full frame (scene update + render + swap). In host mode
   // we must call Application->Run() which processes messages, triggers
   // scene composition, and invokes BasicDrawDevice::Show() →
@@ -1341,6 +1370,23 @@ static engine_result_t EngineTickImpl(engine_handle_s* impl,
     ::Application->Run();
   }
   ::TVPDrawSceneOnce(0);
+#if defined(__ANDROID__)
+  {
+    const double ms = std::chrono::duration<double, std::milli>(
+                          TickStats::Clock::now() - tick_begin).count();
+    tick_stats.busy_ms += ms;
+    tick_stats.busy_max_ms = std::max(tick_stats.busy_max_ms, ms);
+    ++tick_stats.count;
+    if (ms > 33.4) ++tick_stats.slow;
+
+    // Finishing well before the next frame is due leaves time for Flutter and
+    // the system to put the frame on the screen.
+    static thread_local krkr::PerformanceHint performance_hint;
+    const int64_t frame_ns = 1000 * static_cast<int64_t>(
+        impl->fps.limit > 0 ? impl->fps.interval_us : 16667);
+    performance_hint.Report(frame_ns * 7 / 10, static_cast<int64_t>(ms * 1e6));
+  }
+#endif
 
   // Process deferred texture deletions. iTVPTexture2D::Release() uses
   // delayed deletion — textures are queued in _toDeleteTextures and only
@@ -1408,13 +1454,22 @@ static engine_result_t EngineTickImpl(engine_handle_s* impl,
   SetThreadError(nullptr);
 #if defined(__ANDROID__)
   if (impl->tick_count % 120 == 0) {
-    AndroidInfoLog("engine_tick: tick=%llu rendered=%d serial=%llu native_window=%d iosurface=%d frame_ready=%d",
+    AndroidInfoLog("engine_tick: tick=%llu rendered=%d serial=%llu native_window=%d iosurface=%d frame_ready=%d "
+                   "fps=%.1f busy_avg=%.1fms busy_max=%.1fms slow_frames=%d passes=%.1f",
                    static_cast<unsigned long long>(impl->tick_count),
                    impl->frame.rendered_this_tick ? 1 : 0,
                    static_cast<unsigned long long>(impl->frame.serial),
                    impl->render.native_window_attached ? 1 : 0,
                    impl->render.iosurface_attached ? 1 : 0,
-                   impl->frame.ready ? 1 : 0);
+                   impl->frame.ready ? 1 : 0,
+                   tick_stats.Fps(),
+                   tick_stats.busy_ms / std::max(tick_stats.count, 1),
+                   tick_stats.busy_max_ms,
+                   tick_stats.slow,
+                   TVPRenderTargetChanges /
+                       static_cast<double>(std::max(tick_stats.count, 1)));
+    tick_stats = {};
+    TVPRenderTargetChanges = 0;
   }
 #endif
   return ENGINE_RESULT_OK;

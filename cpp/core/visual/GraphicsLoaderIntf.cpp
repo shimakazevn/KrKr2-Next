@@ -84,6 +84,9 @@ static void TVPLoadGraphicRouter(void *formatdata, void *callbackdata,
         if(!memcmp(header, "RIFF", 4) && !memcmp(header + 8, "WEBPVP8", 7)) {
             return CALL_LOAD_FUNC(TVPLoadWEBP);
         }
+        if(!memcmp(header + 4, "ftypavif", 8)) {
+            return CALL_LOAD_FUNC(TVPLoadAVIF);
+        }
         if(!memcmp(header, "\x49\x49\xbc\x01", 4)) {
             return CALL_LOAD_FUNC(TVPLoadJXR);
         }
@@ -129,6 +132,9 @@ static void TVPLoadHeaderRouter(void *formatdata, tTJSBinaryStream *src,
         }
         if(!memcmp(header, "RIFF", 4) && !memcmp(header + 8, "WEBPVP8", 7)) {
             return CALL_LOAD_FUNC(TVPLoadHeaderWEBP);
+        }
+        if(!memcmp(header + 4, "ftypavif", 8)) {
+            return CALL_LOAD_FUNC(TVPLoadHeaderAVIF);
         }
         if(!memcmp(header, "\x49\x49\xbc\x01", 4)) {
             return CALL_LOAD_FUNC(TVPLoadHeaderJXR);

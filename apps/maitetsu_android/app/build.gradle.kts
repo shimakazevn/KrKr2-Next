@@ -1,0 +1,82 @@
+// The game as an app of its own: the krkr2 engine draws straight into the
+// window, without Flutter and without a list of games.
+plugins {
+    id("com.android.application")
+    id("org.jetbrains.kotlin.android")
+}
+
+android {
+    namespace = "org.tvp.kirikiri2"
+    compileSdk = 36
+    ndkVersion = "29.0.14206865"
+
+    buildFeatures { buildConfig = true }
+
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+    kotlinOptions {
+        jvmTarget = "17"
+    }
+
+    // arm64-v8a for phones; -PkrkrAbis=x86_64 for emulators.
+    val abis = (project.findProperty("krkrAbis") as String?)
+        ?.split(",")?.map { it.trim() }?.filter { it.isNotEmpty() }
+        ?: listOf("arm64-v8a")
+    val engineRoot = file("../../..").absolutePath.replace('\\', '/')
+
+    defaultConfig {
+        applicationId = "org.krkr2.maitetsu"
+        minSdk = 24
+        targetSdk = 36
+        versionCode = 1
+        versionName = "1.0.0"
+        // Where release_patch.py publishes the translation; -PpatchUrl=http://... to test.
+        val testServer = project.findProperty("patchUrl") as String?
+        val patchUrl = testServer
+            ?: "https://github.com/shimakazevn/maitetsu-mobile-update/releases/download/mobile-patch/"
+        buildConfigField("String", "PATCH_URL", "\"$patchUrl\"")
+        manifestPlaceholders["testServer"] = (testServer != null).toString()
+        ndk { abiFilters += abis }
+        externalNativeBuild {
+            cmake {
+                cppFlags += "-std=c++17"
+                abiFilters += abis
+                val vcpkg = "$engineRoot/.devtools/vcpkg"
+                val ndk = android.ndkDirectory.absolutePath.replace('\\', '/')
+                arguments += listOf(
+                    "-DANDROID_STL=c++_shared",
+                    "-DVCPKG_TARGET_ANDROID=ON",
+                    "-DBUILD_ENGINE_API=ON",
+                    "-DENABLE_TESTS=OFF",
+                    "-DBUILD_TOOLS=OFF",
+                    "-DVCPKG_ROOT=$vcpkg",
+                    "-DCMAKE_TOOLCHAIN_FILE=$vcpkg/scripts/buildsystems/vcpkg.cmake",
+                    "-DVCPKG_CHAINLOAD_TOOLCHAIN_FILE=$ndk/build/cmake/android.toolchain.cmake"
+                )
+            }
+        }
+    }
+
+    externalNativeBuild {
+        cmake {
+            path = file("../../../CMakeLists.txt")
+            version = "3.28.0+"
+        }
+    }
+
+    buildTypes {
+        release {
+            // Signed with the debug key until there is a release key.
+            signingConfig = signingConfigs.getByName("debug")
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+        }
+    }
+
+    packaging {
+        jniLibs { excludes += listOf("**/libomp.so") }
+    }
+}

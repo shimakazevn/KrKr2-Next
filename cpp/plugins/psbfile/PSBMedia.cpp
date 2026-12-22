@@ -4,6 +4,9 @@
 
 #include <algorithm>
 #include <spdlog/spdlog.h>
+#ifdef __ANDROID__
+#include <android/log.h>
+#endif
 
 #include "PSBMedia.h"
 
@@ -18,6 +21,58 @@
 
 namespace PSB {
 #define LOGGER spdlog::get("plugin")
+
+    bool DecompressRLPixel(const uint8_t *inputData, size_t inputSize,
+                           uint8_t *outputData, size_t outputSize,
+                           size_t align) {
+        if(align == 0 || inputSize == 0 || outputSize == 0 || !inputData || !outputData) {
+            return false;
+        }
+
+        constexpr uint8_t kLookAhead = 1u << 7;
+        size_t inPos = 0;
+        size_t outPos = 0;
+
+        while(inPos < inputSize) {
+            const uint8_t cmdByte = inputData[inPos++];
+            if(cmdByte & kLookAhead) {
+                const size_t count =
+                    static_cast<size_t>((cmdByte ^ kLookAhead) + 3);
+                if(inPos + align > inputSize) {
+                    return false;
+                }
+                if(outPos + count * align > outputSize) {
+                    return false;
+                }
+                for(size_t i = 0; i < count; ++i) {
+                    memcpy(outputData + outPos, inputData + inPos, align);
+                    outPos += align;
+                }
+                inPos += align;
+            } else {
+                const size_t count =
+                    static_cast<size_t>(cmdByte + 1) * align;
+                if(inPos + count > inputSize) {
+                    return false;
+                }
+                if(outPos + count > outputSize) {
+                    return false;
+                }
+                memcpy(outputData + outPos, inputData + inPos, count);
+                inPos += count;
+                outPos += count;
+            }
+        }
+
+        return outPos == outputSize;
+    }
+
+    bool DecompressRLPixel(const std::vector<uint8_t> &input,
+                           std::vector<uint8_t> &output,
+                           size_t align) {
+        return DecompressRLPixel(input.data(), input.size(),
+                                 output.data(), output.size(), align);
+    }
 
     namespace {
         size_t CalcEntryFootprint(const PSBMedia::CacheEntry &entry) {
@@ -55,51 +110,6 @@ namespace PSB {
         uint16_t ReadBE16(const uint8_t *src) {
             return static_cast<uint16_t>(src[1]) |
                 static_cast<uint16_t>(src[0] << 8);
-        }
-
-        bool DecompressRLPixel(const std::vector<uint8_t> &input,
-                               std::vector<uint8_t> &output,
-                               size_t align) {
-            if(align == 0 || input.empty() || output.empty()) {
-                return false;
-            }
-
-            constexpr uint8_t kLookAhead = 1u << 7;
-            size_t inPos = 0;
-            size_t outPos = 0;
-
-            while(inPos < input.size()) {
-                const uint8_t cmdByte = input[inPos++];
-                if(cmdByte & kLookAhead) {
-                    const size_t count =
-                        static_cast<size_t>((cmdByte ^ kLookAhead) + 3);
-                    if(inPos + align > input.size()) {
-                        return false;
-                    }
-                    if(outPos + count * align > output.size()) {
-                        return false;
-                    }
-                    for(size_t i = 0; i < count; ++i) {
-                        memcpy(output.data() + outPos, input.data() + inPos, align);
-                        outPos += align;
-                    }
-                    inPos += align;
-                } else {
-                    const size_t count =
-                        static_cast<size_t>(cmdByte + 1) * align;
-                    if(inPos + count > input.size()) {
-                        return false;
-                    }
-                    if(outPos + count > output.size()) {
-                        return false;
-                    }
-                    memcpy(output.data() + outPos, input.data() + inPos, count);
-                    inPos += count;
-                    outPos += count;
-                }
-            }
-
-            return outPos == output.size();
         }
 
         std::shared_ptr<std::vector<uint8_t>> BuildBmpFromRaw(
@@ -208,7 +218,9 @@ namespace PSB {
                 Extension::toPSBPixelFormat(info.type.empty() ? "RGBA8" : info.type,
                                             info.spec);
             const bool assumeBGRA =
-                info.type.empty() && decodedAlign == 4 && info.palette.empty();
+                (info.type.empty() && decodedAlign == 4 && info.palette.empty()) ||
+                format == PSBPixelFormat::LeRGBA8 ||
+                PSB::asciiUpper(info.type) == "BGRA8";
             if(info.type.empty()) {
                 if(!info.palette.empty()) {
                     if(src->size() == pixelCount) {
@@ -1034,6 +1046,15 @@ namespace PSB {
 
     bool PSBMedia::CheckExistentStorage(const ttstr &name) {
         const auto key = canonicalizeKey(name.AsStdString());
+#ifdef __ANDROID__
+        __android_log_print(ANDROID_LOG_INFO, "krkr2-psb",
+            "PSBMedia::CheckExistentStorage: name=%s key=%s", name.AsStdString().c_str(), key.c_str());
+#endif
+        // Reject virtual mask/province files early to avoid blocking lazy-load scans
+        if(key.find("_m.") != std::string::npos || key.find("_p.") != std::string::npos ||
+           (key.size() >= 2 && (key.compare(key.size() - 2, 2, "_m") == 0 || key.compare(key.size() - 2, 2, "_p") == 0))) {
+            return false;
+        }
         {
             std::lock_guard<std::mutex> lock(_mutex);
             if(_resources.find(key) != _resources.end()) {
@@ -1066,6 +1087,10 @@ namespace PSB {
     tTJSBinaryStream *PSBMedia::Open(const ttstr &name, tjs_uint32 flags) {
         (void)flags;
         const auto key = canonicalizeKey(name.AsStdString());
+#ifdef __ANDROID__
+        __android_log_print(ANDROID_LOG_INFO, "krkr2-psb",
+            "PSBMedia::Open: name=%s key=%s", name.AsStdString().c_str(), key.c_str());
+#endif
 
         std::shared_ptr<PSBResource> res;
         std::shared_ptr<std::vector<uint8_t>> convertedImage;
@@ -1141,7 +1166,18 @@ namespace PSB {
                 res->data.size(), header);
         }
         if(!convertedImage && hasImageInfo && !IsSupportedImageHeader(res->data)) {
+#ifdef __ANDROID__
+            __android_log_print(ANDROID_LOG_INFO, "krkr2-psb",
+                "PSBMedia::Open: converting key=%s w=%d h=%d rawSize=%zu type=%s comp=%d",
+                resolvedKey.c_str(), imageInfo.width, imageInfo.height, res->data.size(),
+                imageInfo.type.c_str(), (int)imageInfo.compress);
+#endif
             convertedImage = BuildBmpFromRaw(imageInfo, res);
+#ifdef __ANDROID__
+            __android_log_print(ANDROID_LOG_INFO, "krkr2-psb",
+                "PSBMedia::Open: convert done, ok=%d convertedSize=%zu",
+                convertedImage ? 1 : 0, convertedImage ? convertedImage->size() : 0);
+#endif
             if(LOGGER && (resolvedKey.rfind("main.psb/", 0) == 0 ||
                           resolvedKey.rfind("title.psb/", 0) == 0 ||
                           resolvedKey.rfind("chapter.psb/", 0) == 0 ||
@@ -1168,6 +1204,11 @@ namespace PSB {
 
         const auto &streamBytes =
             convertedImage ? *convertedImage : res->data;
+#ifdef __ANDROID__
+        __android_log_print(ANDROID_LOG_INFO, "krkr2-psb",
+            "PSBMedia::Open: returning memoryStream for %s, size=%zu",
+            resolvedKey.c_str(), streamBytes.size());
+#endif
         if(LOGGER && (resolvedKey.rfind("main.psb/", 0) == 0 ||
                       resolvedKey.rfind("title.psb/", 0) == 0 ||
                       resolvedKey.rfind("chapter.psb/", 0) == 0 ||

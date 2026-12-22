@@ -104,7 +104,10 @@ tjs_int TVPResolveBudgetMB(tjs_int configured_budget_mb) {
     const tjs_int total_mb = TVPGetSystemTotalMemoryMB();
     if(total_mb <= 0)
         return 768;
-    return TVPClampInt(total_mb / 4, 512, 1024);
+    // Beyond the budget all caches are dropped every few seconds and the images
+    // in use have to be loaded again. The budget therefore has to grow with the
+    // device: this engine needs about 900 MB for a full HD game.
+    return TVPClampInt(total_mb / 4, 512, 2560);
 }
 } // namespace
 
@@ -215,7 +218,8 @@ void tTVPSystemControl::RunMemoryGovernor(uint32_t tick) {
         if(TVPGetRenderManager()->GetRenderStat(dc, vs)) {
             const tjs_int vmem_mb_now =
                 static_cast<tjs_int>(vs / (1024ULL * 1024ULL));
-            const tjs_int vmem_budget_mb = MemoryProfile ? 128 : 256;
+            const tjs_int vmem_budget_mb =
+                std::max<tjs_int>(MemoryProfile ? 128 : 256, budget_mb / 4);
             if(vmem_mb_now > vmem_budget_mb && pressure < 1)
                 pressure = 1;
         }
@@ -230,7 +234,7 @@ void tTVPSystemControl::RunMemoryGovernor(uint32_t tick) {
         static_cast<uint32_t>(MemoryProfile ? 20000 : 40000);
     if(pressure == 0 && tick - LastIdleCompactTick >= idle_compact_interval) {
         LastIdleCompactTick = tick;
-        TVPDeliverCompactEvent(TVP_COMPACT_LEVEL_DEACTIVATE);
+        TVPDeliverCompactEvent(TVP_COMPACT_LEVEL_DEACTIVATE, false);
 #ifdef __APPLE__
         malloc_zone_pressure_relief(nullptr, 0);
 #endif
@@ -238,7 +242,7 @@ void tTVPSystemControl::RunMemoryGovernor(uint32_t tick) {
 
     if(pressure >= 1 && tick - LastDeepCompactedTick >= deep_compact_interval) {
         LastDeepCompactedTick = tick;
-        TVPDeliverCompactEvent(TVP_COMPACT_LEVEL_MINIMIZE);
+        TVPDeliverCompactEvent(TVP_COMPACT_LEVEL_MINIMIZE, false);
 #ifdef __APPLE__
         malloc_zone_pressure_relief(nullptr, 0);
 #endif
@@ -248,7 +252,7 @@ void tTVPSystemControl::RunMemoryGovernor(uint32_t tick) {
        tick - LastAggressiveCompactedTick >= aggressive_compact_interval) {
         LastAggressiveCompactedTick = tick;
         TVPClearXP3SegmentCache();
-        TVPDeliverCompactEvent(TVP_COMPACT_LEVEL_MINIMIZE);
+        TVPDeliverCompactEvent(TVP_COMPACT_LEVEL_MINIMIZE, false);
 #ifdef __APPLE__
         malloc_zone_pressure_relief(nullptr, 0);
 #endif
@@ -257,7 +261,7 @@ void tTVPSystemControl::RunMemoryGovernor(uint32_t tick) {
     if(pressure >= 3 && tick - LastCompactedTick >= 3000) {
         LastCompactedTick = tick;
         TVPClearXP3SegmentCache();
-        TVPDeliverCompactEvent(TVP_COMPACT_LEVEL_MAX);
+        TVPDeliverCompactEvent(TVP_COMPACT_LEVEL_MAX, false);
 #ifdef __APPLE__
         malloc_zone_pressure_relief(nullptr, 0);
 #endif
@@ -273,7 +277,7 @@ void tTVPSystemControl::RunMemoryGovernor(uint32_t tick) {
                          "forcing full cleanup",
                          heap_in_use_mb, heap_ceiling_mb);
             TVPClearXP3SegmentCache();
-            TVPDeliverCompactEvent(TVP_COMPACT_LEVEL_MAX);
+            TVPDeliverCompactEvent(TVP_COMPACT_LEVEL_MAX, false);
             malloc_zone_pressure_relief(nullptr, 0);
         }
     }
@@ -541,15 +545,21 @@ void tTVPSystemControl::SystemWatchTimerTimer() {
         win->TickBeat();
     }
 
+    static uint32_t last_save_tick = tick;
+    if(TVPSystemVariablesStale || tick - last_save_tick > 180000) {
+        last_save_tick = tick;
+        TVPDoSaveSystemVariables();
+    }
+
     if(!ContinuousEventCalling && tick - LastCompactedTick > 4000) {
         // idle state over 4 sec.
         LastCompactedTick = tick;
 
         // fire compact event
-        TVPDeliverCompactEvent(TVP_COMPACT_LEVEL_IDLE);
+        TVPDeliverCompactEvent(TVP_COMPACT_LEVEL_IDLE, false);
     } else if(ContinuousEventCalling && tick - LastCompactedTick > 10000) {
         LastCompactedTick = tick;
-        TVPDeliverCompactEvent(TVP_COMPACT_LEVEL_IDLE);
+        TVPDeliverCompactEvent(TVP_COMPACT_LEVEL_IDLE, false);
     }
 
     RunMemoryGovernor(tick);

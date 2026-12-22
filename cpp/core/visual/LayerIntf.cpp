@@ -6600,6 +6600,37 @@ void tTJSNI_BaseLayer::EffectImage(iTVPBaseBitmap *_dest,
     // }
 }
 
+// A translucent layer that has nothing but one plain image over its own (every
+// fading character of a message is drawn like this) can be drawn to the target
+// directly. "rect" is in this layer's coordinates.
+bool tTJSNI_BaseLayer::DrawWithSingleChild(tTVPDrawable *target,
+                                           const tTVPRect &rctar,
+                                           const tTVPRect &rect) {
+    if(InTransition || !MainImage || DisplayType != ltAlpha ||
+       GetCacheEnabled() || GetVisibleChildrenCount() != 1)
+        return false;
+    tTJSNI_BaseLayer *top = nullptr;
+    TVP_LAYER_FOR_EACH_CHILD_BEGIN(child) {
+        if(child->Visible)
+            top = child;
+    }
+    TVP_LAYER_FOR_EACH_CHILD_END
+    if(!top || !top->MainImage || top->InTransition ||
+       top->DisplayType != ltAlpha || top->Opacity != 255 ||
+       top->GetVisibleChildrenCount() != 0)
+        return false;
+    tTVPRect covered;
+    if(!TVPIntersectRect(&covered, rect, top->Rect) || covered != rect)
+        return false;
+
+    tTVPRect selfrect(rect), toprect(rect);
+    selfrect.add_offsets(-ImageLeft, -ImageTop);
+    toprect.add_offsets(-top->Rect.left - top->ImageLeft,
+                        -top->Rect.top - top->ImageTop);
+    return target->DrawPairCompleted(rctar, MainImage, selfrect,
+                                     top->MainImage, toprect, Opacity);
+}
+
 void tTJSNI_BaseLayer::Draw_GPU(tTVPDrawable *target, int x, int y,
                                 const tTVPRect &r, bool visiblecheck) {
     if(visiblecheck && !IsSeen())
@@ -6631,6 +6662,8 @@ void tTJSNI_BaseLayer::Draw_GPU(tTVPDrawable *target, int x, int y,
         }
         if(GetVisibleChildrenCount() == 0) {
             DrawSelf(target, rctar, rect);
+        } else if(DrawWithSingleChild(target, rctar, rect)) {
+            // done without a temporary bitmap
         } else {
             // rearrange pipe line for transition
             bool useTemp = false;

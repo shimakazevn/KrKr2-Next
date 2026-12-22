@@ -41,18 +41,20 @@ endif()
 target_compile_definitions(CubismFramework PUBLIC CSM_TARGET_ANGLE_ES2)
 
 # ANGLE headers for CubismFramework's OpenGLES2 renderer
-find_package(unofficial-angle CONFIG QUIET)
-if(unofficial-angle_FOUND)
-    target_link_libraries(CubismFramework PRIVATE
-        unofficial::angle::libEGL
-        unofficial::angle::libGLESv2
-    )
-    get_target_property(_EGL_INCS unofficial::angle::libEGL INTERFACE_INCLUDE_DIRECTORIES)
-    if(_EGL_INCS)
-        target_include_directories(CubismFramework PRIVATE ${_EGL_INCS})
+if(NOT ANDROID)
+    find_package(unofficial-angle CONFIG QUIET)
+    if(unofficial-angle_FOUND)
+        target_link_libraries(CubismFramework PRIVATE
+            unofficial::angle::libEGL
+            unofficial::angle::libGLESv2
+        )
+        get_target_property(_EGL_INCS unofficial::angle::libEGL INTERFACE_INCLUDE_DIRECTORIES)
+        if(_EGL_INCS)
+            target_include_directories(CubismFramework PRIVATE ${_EGL_INCS})
+        endif()
     endif()
-elseif(ANDROID)
-    target_link_libraries(CubismFramework PRIVATE EGL GLESv2)
+else()
+    target_link_libraries(CubismFramework PRIVATE EGL GLESv3)
 endif()
 
 if(NOT CUBISM_FW_SOURCES MATCHES "cubism_dummy.cpp")
@@ -108,10 +110,13 @@ set(KRKR2PLUGIN_SRCS
     layerExImage.cpp
     layerExRaster.cpp
     layerExAreaAverage.cpp
+    layerExShrink.cpp
+    dataPack.cpp
     layerExLongExposure.cpp
     drawDeviceD2DCompat.cpp
     wfBasicEffectCompat.cpp
     wfTypicalDSPCompat.cpp
+    shellExecuteCompat.cpp
 )
 if(ENABLE_CUBISM AND CUBISM_FW_SOURCES AND NOT CUBISM_FW_SOURCES MATCHES "cubism_dummy.cpp")
     list(APPEND KRKR2PLUGIN_SRCS krkrlive2d.cpp)

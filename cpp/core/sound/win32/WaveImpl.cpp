@@ -28,6 +28,9 @@
 #include "UtilStreams.h"
 #include "TickCount.h"
 #include "WaveMixer.h"
+#ifdef __ANDROID__
+#include <android/log.h>
+#endif
 
 #define DWORD uint32_t
 #ifdef TVP_SUPPORT_OLD_WAVEUNPACKER
@@ -2926,6 +2929,13 @@ void tTJSNI_WaveSoundBuffer::StartPlay() {
             SoundBuffer->Play(/*0, 0, DSBPLAY_LOOPING*/);
             DSBufferPlaying = true;
         }
+#ifdef __ANDROID__
+        __android_log_print(ANDROID_LOG_INFO, "krkr2-audio",
+            "StartPlay: sb=%p paused=%d freq=%d ch=%d bits=%d vol=%d vol2=%d gvol=%d",
+            (void*)SoundBuffer, Paused ? 1 : 0, (int)InputFormat.SamplesPerSec,
+            (int)InputFormat.Channels, (int)InputFormat.BitsPerSample,
+            (int)Volume, (int)Volume2, (int)GlobalVolume);
+#endif
 
         // re-schedule label events
         ResetLastCheckedDecodePos();
@@ -3059,6 +3069,14 @@ void tTJSNI_WaveSoundBuffer::Open(const ttstr &storagename) {
         // retrieve format
         InputFormat = FilterOutput->GetFormat();
         Frequency = InputFormat.SamplesPerSec;
+#ifdef __ANDROID__
+        __android_log_print(ANDROID_LOG_INFO, "krkr2-audio",
+            "Open: %s freq=%d ch=%d bits=%d total=%llu",
+            storagename.AsStdString().c_str(),
+            (int)InputFormat.SamplesPerSec, (int)InputFormat.Channels,
+            (int)InputFormat.BitsPerSample,
+            (unsigned long long)InputFormat.TotalSamples);
+#endif
     } catch(...) {
         Clear();
         throw;

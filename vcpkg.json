@@ -51,9 +51,16 @@
       "name": "dirent",
       "platform": "windows"
     },
+    "dav1d",
     "ffmpeg",
     "fmt",
     "jxrlib",
+    {
+      "name": "libavif",
+      "features": [
+        "dav1d"
+      ]
+    },
     "libarchive",
     "libxml2",
     {

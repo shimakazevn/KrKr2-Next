@@ -1,6 +1,7 @@
 #include "PSBFile.h"
 
 #include <algorithm>
+#include <chrono>
 #include <iostream>
 #include <memory>
 #include <zlib.h>
@@ -11,6 +12,7 @@
 #endif
 
 #include "EMoteCTX.h"
+#include "PSBPacked.h"
 #include "ncbind.hpp"
 
 #include "TVPMmapAlloc.h"
@@ -157,14 +159,6 @@ namespace PSB {
             stream->SetPosition(pos + offset);
             auto obj = unpack(stream);
             if(obj != nullptr) {
-                if(typeid(obj.get()) == typeid(PSB::IPSBChild)) {
-                    dynamic_cast<PSB::IPSBChild *>(obj.get())->parent = list;
-                }
-                if(typeid(obj.get()) == typeid(PSB::IPSBSingleton)) {
-                    dynamic_cast<PSB::IPSBSingleton *>(obj.get())
-                        ->parents.push_back(list);
-                }
-
                 list->push_back(obj);
             }
 
@@ -223,10 +217,6 @@ namespace PSB {
                     c->parent = dictionary;
                 }
 
-                if(auto *s = dynamic_cast<IPSBSingleton *>(obj.get())) {
-                    s->parents.push_back(dictionary);
-                }
-
                 dictionary->emplace(name, obj);
             }
 
@@ -261,13 +251,8 @@ namespace PSB {
             auto name = PSBFile::names[static_cast<int>(nameIdx)];
             auto obj = unpack(stream, lazyLoad);
             if(obj != nullptr) {
-
                 if(auto *c = dynamic_cast<IPSBChild *>(obj.get())) {
                     c->parent = dictionary;
-                }
-
-                if(auto *s = dynamic_cast<IPSBSingleton *>(obj.get())) {
-                    s->parents.push_back(dictionary);
                 }
 
                 dictionary->emplace(name, obj);
@@ -394,10 +379,16 @@ namespace PSB {
         }
     }
 
-    bool PSBFile::loadPSBFile(const ttstr &filePath) {
+    bool PSBFile::loadPSBFile(const ttstr &_filePath) {
+        ttstr filePath = _filePath;
+        if(filePath.StartsWith(TJS_W("lzfs://./"))) {
+            filePath = ttstr(filePath.c_str() + 9);
+        } else if(filePath.StartsWith(TJS_W("lzfs://"))) {
+            filePath = ttstr(filePath.c_str() + 7);
+        }
 #ifdef __ANDROID__
         __android_log_print(ANDROID_LOG_INFO, "krkr2-psb",
-            "loadPSBFile: %s", filePath.AsStdString().c_str());
+            "loadPSBFile: %s (orig=%s)", filePath.AsStdString().c_str(), _filePath.AsStdString().c_str());
 #endif
         LOGGER->debug("load psb file: {}", filePath.AsStdString());
         resetState();
@@ -438,6 +429,14 @@ namespace PSB {
         char sign[4];
         memcpy(sign, fileData, 4);
 
+        const auto unpackStart = std::chrono::steady_clock::now();
+        [[maybe_unused]] auto unpackMs = [&]() {
+            return static_cast<int>(
+                std::chrono::duration_cast<std::chrono::milliseconds>(
+                    std::chrono::steady_clock::now() - unpackStart)
+                    .count());
+        };
+
         // E-mote emotedata files are stored as a standard LZ4 frame
         // (magic "\x04\x22\x4D\x18" = 0x184D2204) wrapping the PSB. The
         // decompressed PSB may still carry an EMT-encrypted header block
@@ -459,7 +458,8 @@ namespace PSB {
             }
 #ifdef __ANDROID__
             __android_log_print(ANDROID_LOG_INFO, "krkr2-psb",
-                "LZ4 inflated: %zu -> %zu bytes", readSize, inflated.size());
+                "LZ4 inflated: %zu -> %zu bytes, %d ms", readSize,
+                inflated.size(), unpackMs());
 #endif
             LOGGER->debug("LZ4 inflated: {} -> {} bytes ({})", readSize,
                           inflated.size(), filePath.AsStdString());
@@ -469,6 +469,33 @@ namespace PSB {
             fileDataMmap = false;
             fileData = new uint8_t[readSize];
             std::memcpy(fileData, inflated.data(), readSize);
+            memcpy(sign, fileData, 4);
+        }
+
+        // Mobile asset pack: textures stored as WebP or AVIF (see PSBPacked.h).
+        if(PSBPacked::isPacked(fileData, readSize)) {
+            size_t rawSize = 0;
+            std::unique_ptr<std::uint8_t[]> raw =
+                PSBPacked::unpack(fileData, readSize, rawSize);
+            freeFileData();
+            if(!raw || rawSize < 16) {
+#ifdef __ANDROID__
+                __android_log_print(ANDROID_LOG_WARN, "krkr2-psb",
+                    "packed PSB is damaged file=%s",
+                    filePath.AsStdString().c_str());
+#endif
+                LOGGER->warn("packed PSB is damaged: {}",
+                             filePath.AsStdString());
+                return false;
+            }
+#ifdef __ANDROID__
+            __android_log_print(ANDROID_LOG_INFO, "krkr2-psb",
+                "packed PSB unpacked: %zu -> %zu bytes, %d ms", readSize, rawSize,
+                unpackMs());
+#endif
+            readSize = rawSize;
+            fileDataMmap = false;
+            fileData = raw.release();
             memcpy(sign, fileData, 4);
         }
 
@@ -625,12 +652,12 @@ namespace PSB {
 
                     // structural check: all offset words must point inside
                     // the file and entries must be before chunk data
-                    std::uint32_t w[12];
-                    std::memcpy(w, plain, sizeof(w));
+                    std::uint32_t w[12] = {};
+                    std::memcpy(w, plain, blockLen);
                     bool sane = true;
                     for(size_t i = 0; i < 8; i++) {
                         if(w[i] < 0x28 ||
-                           w[i] >= static_cast<std::uint32_t>(stream.GetSize())) {
+                           w[i] > static_cast<std::uint32_t>(stream.GetSize())) {
                             sane = false;
                             break;
                         }
@@ -641,7 +668,7 @@ namespace PSB {
                     // checksum validation (v3+: last word of the block)
                     if(sane && _header.version > 2) {
                         uLong ad = adler32(
-                            0L, plain, 32);
+                            adler32(0L, Z_NULL, 0), plain, 32);
                         if(_header.version > 3) {
                             // v4 continues over the 3 extra-offset words
                             ad = adler32(ad, plain + 36, 12);

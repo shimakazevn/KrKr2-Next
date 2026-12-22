@@ -108,6 +108,7 @@ public:
     SDL_AudioCVT *_cvt = nullptr;
     std::vector<uint8_t> _cvtbuf;
     int _frame_size = 0;
+    int _out_frame_size = 0;
 
     void RecalcVolume() {
         if(_pan > 0) {
@@ -129,8 +130,9 @@ public:
     tjs_uint _sendedFrontBuffer = 0;
     tjs_uint _sendedSamples = 0, _inCachedSamples = 0;
 
-    tTVPSoundBuffer(int framesize, SDL_AudioCVT *cvt) :
-        _frame_size(framesize), _cvt(cvt) {
+    tTVPSoundBuffer(int framesize, SDL_AudioCVT *cvt, int out_framesize = 0) :
+        _frame_size(framesize), _cvt(cvt),
+        _out_frame_size(out_framesize > 0 ? out_framesize : framesize) {
         RecalcVolume();
         if(cvt) {
             _cvtbuf.resize(
@@ -183,9 +185,9 @@ public:
             std::vector<uint8_t> buffer;
             uint8_t *inbuf = (uint8_t *)_inbuf;
             int buflen = _frame_size * 2352;
-            _cvt->len = buflen;
-            while(inlen > buflen) { // fill 2352 samples to fit 48k/44.1k
+            while((int)inlen > buflen) { // fill 2352 samples to fit 48k/44.1k
                 memcpy(_cvt->buf, inbuf, buflen);
+                _cvt->len = buflen;
                 SDL_ConvertAudio(_cvt);
                 buffer.insert(buffer.end(), _cvt->buf,
                               _cvt->buf + _cvt->len_cvt);
@@ -193,15 +195,15 @@ public:
                 inbuf += buflen;
             }
             if(inlen > 0) {
-                int buflen = inlen;
-                memcpy(_cvt->buf, inbuf, buflen);
-                _cvt->len = buflen;
+                int rem = inlen;
+                memcpy(_cvt->buf, inbuf, rem);
+                _cvt->len = rem;
                 SDL_ConvertAudio(_cvt);
                 buffer.insert(buffer.end(), _cvt->buf,
                               _cvt->buf + _cvt->len_cvt);
             }
             std::lock_guard<std::mutex> lk(_buffer_mtx);
-            _inCachedSamples += buffer.size() / _frame_size;
+            _inCachedSamples += buffer.size() / _out_frame_size;
             _buffers.emplace_back();
             _buffers.back().swap(buffer);
         } else {
@@ -305,14 +307,21 @@ public:
             int err =
                 SDL_BuildAudioCVT(cvt, spec.format, spec.channels, spec.freq,
                                   _spec.format, _spec.channels, _spec.freq);
-            if(err != 1) {
+            if(err == 0) {
+                delete cvt;
+                cvt = nullptr;
+            } else if(err < 0) {
+                SDL_Log("CreateStream: SDL_BuildAudioCVT failed err=%d src=(%dHz,%dch,fmt=%x) dst=(%dHz,%dch,fmt=%x)",
+                        err, spec.freq, spec.channels, spec.format,
+                        _spec.freq, _spec.channels, _spec.format);
                 delete cvt;
                 return nullptr;
             }
         }
 
         tTVPSoundBuffer *s =
-            new tTVPSoundBuffer(fmt.BytesPerSample * fmt.Channels, cvt);
+            new tTVPSoundBuffer(fmt.BytesPerSample * fmt.Channels, cvt,
+                                cvt ? _frame_size : 0);
         std::lock_guard<std::mutex> lk(_streams_mtx);
         _streams.emplace(s);
         return s;

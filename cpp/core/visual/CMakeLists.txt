@@ -4,6 +4,7 @@ project(core_visual_module LANGUAGES CXX)
 set(VISUAL_PATH ${CMAKE_CURRENT_LIST_DIR})
 set(VISUAL_SOURCE_FILES
     ${VISUAL_PATH}/LoadWEBP.cpp
+    ${VISUAL_PATH}/LoadAVIF.cpp
     ${VISUAL_PATH}/TransIntf.cpp
     ${VISUAL_PATH}/MenuItemIntf.cpp
     ${VISUAL_PATH}/SaveTLG5.cpp
@@ -87,24 +88,25 @@ target_link_libraries(${PROJECT_NAME} PRIVATE libbpg)
 find_package(WebP CONFIG REQUIRED)
 target_link_libraries(${PROJECT_NAME} INTERFACE WebP::webp WebP::webpdecoder WebP::webpdemux)
 
+find_package(libavif CONFIG REQUIRED)
+target_link_libraries(${PROJECT_NAME} PRIVATE avif)
+
 # ANGLE (EGL + GLES2) — provides GL context and rendering.
-# All platforms (including Android) use ANGLE for consistent EGL/GLES2.
-find_package(unofficial-angle CONFIG QUIET)
-if(unofficial-angle_FOUND)
-    target_link_libraries(${PROJECT_NAME} PRIVATE
-        unofficial::angle::libEGL
-        unofficial::angle::libGLESv2
-    )
-    target_compile_definitions(${PROJECT_NAME} PRIVATE KRKR_USE_ANGLE=1)
-    message(STATUS "ANGLE found — EGL + GLES2 libraries linked")
-else()
-    if(ANDROID)
-        # Fallback: link system EGL/GLES2 on Android if ANGLE is not available
-        target_link_libraries(${PROJECT_NAME} PRIVATE EGL GLESv2)
-        message(STATUS "ANGLE not found — Android fallback to system EGL/GLES2")
+if(NOT ANDROID)
+    find_package(unofficial-angle CONFIG QUIET)
+    if(unofficial-angle_FOUND)
+        target_link_libraries(${PROJECT_NAME} PRIVATE
+            unofficial::angle::libEGL
+            unofficial::angle::libGLESv2
+        )
+        target_compile_definitions(${PROJECT_NAME} PRIVATE KRKR_USE_ANGLE=1)
+        message(STATUS "ANGLE found — EGL + GLES2 libraries linked")
     else()
         message(WARNING "ANGLE not found — GL rendering may not work")
     endif()
+else()
+    target_link_libraries(${PROJECT_NAME} PRIVATE EGL GLESv3)
+    message(STATUS "Android — using system EGL/GLES3")
 endif()
 
 find_package(JXR REQUIRED)

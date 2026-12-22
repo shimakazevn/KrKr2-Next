@@ -64,6 +64,12 @@ class tTJSNI_VideoOverlay : public tTJSNI_BaseVideoOverlay {
     bool IsEventPast;
     int EventFrame; //!< イベントを発生させるフレーム
 
+    iTJSDispatch2 *OverlayLayerObj = nullptr;
+    class tTJSNI_BaseLayer *OverlayLayer = nullptr;
+    void EnsureOverlayLayer(long videoW, long videoH);
+    void UpdateOverlayLayerGeometry();
+    void DestroyOverlayLayer();
+
 public:
     tTJSNI_VideoOverlay();
     tjs_error Construct(tjs_int numparams, tTJSVariant **param,

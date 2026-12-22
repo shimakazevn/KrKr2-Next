@@ -91,6 +91,20 @@ namespace PSB {
 
 
     std::int64_t PSBNumber::getLongValue() const {
+        switch(numberType) {
+            case PSBNumberType::Float:
+                return data.size() >= sizeof(float)
+                    ? static_cast<std::int64_t>(BitConverter::fromByteArray<float>(data))
+                    : 0;
+            case PSBNumberType::Double:
+                return data.size() >= sizeof(double)
+                    ? static_cast<std::int64_t>(BitConverter::fromByteArray<double>(data))
+                    : 0;
+            case PSBNumberType::Int:
+            case PSBNumberType::Long:
+            default:
+                break;
+        }
         if(data.size() >= sizeof(std::int64_t)) {
             return BitConverter::fromByteArray<std::int64_t>(data);
         }
@@ -112,7 +126,20 @@ namespace PSB {
     }
 
     float PSBNumber::getFloatValue() const {
-        return BitConverter::fromByteArray<float>(data);
+        switch(numberType) {
+            case PSBNumberType::Int:
+            case PSBNumberType::Long:
+                return static_cast<float>(getLongValue());
+            case PSBNumberType::Double:
+                return data.size() >= sizeof(double)
+                    ? static_cast<float>(BitConverter::fromByteArray<double>(data))
+                    : 0.0f;
+            case PSBNumberType::Float:
+            default:
+                return data.size() >= sizeof(float)
+                    ? BitConverter::fromByteArray<float>(data)
+                    : 0.0f;
+        }
     }
 
 

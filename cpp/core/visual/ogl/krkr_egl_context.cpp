@@ -23,7 +23,6 @@
 
 #if defined(__ANDROID__)
 #include <EGL/eglext.h>
-#include <EGL/eglext_angle.h>
 #include <android/log.h>
 #include <android/native_window.h>
 #include <android/native_window_jni.h>
@@ -50,42 +49,10 @@ EGLContextManager::~EGLContextManager() {
 
 EGLDisplay EGLContextManager::AcquireAngleDisplay(AngleBackend& backend) {
 #if defined(__ANDROID__)
-    EGLint angleType = (backend == AngleBackend::Vulkan)
-        ? EGL_PLATFORM_ANGLE_TYPE_VULKAN_ANGLE
-        : EGL_PLATFORM_ANGLE_TYPE_OPENGLES_ANGLE;
-    EGL_LOGI("AcquireAngleDisplay: trying eglGetPlatformDisplayEXT backend=%s",
-             backend == AngleBackend::Vulkan ? "Vulkan" : "OpenGLES");
-    auto eglGetPlatformDisplayEXT_ =
-        reinterpret_cast<PFNEGLGETPLATFORMDISPLAYEXTPROC>(
-            eglGetProcAddress("eglGetPlatformDisplayEXT"));
-    EGLDisplay display = EGL_NO_DISPLAY;
-    if (eglGetPlatformDisplayEXT_) {
-        const EGLint displayAttribs[] = {
-            EGL_PLATFORM_ANGLE_TYPE_ANGLE,
-            angleType,
-            EGL_NONE
-        };
-        display = eglGetPlatformDisplayEXT_(
-            EGL_PLATFORM_ANGLE_ANGLE, EGL_DEFAULT_DISPLAY, displayAttribs);
-        EGL_LOGI("AcquireAngleDisplay: eglGetPlatformDisplayEXT returned %p", display);
-    }
-    // Fallback: if Vulkan backend failed, retry with OpenGL ES
-    if (display == EGL_NO_DISPLAY && backend == AngleBackend::Vulkan && eglGetPlatformDisplayEXT_) {
-        EGL_LOGI("AcquireAngleDisplay: Vulkan backend failed, falling back to OpenGL ES");
-        backend = AngleBackend::OpenGLES;
-        const EGLint fallbackAttribs[] = {
-            EGL_PLATFORM_ANGLE_TYPE_ANGLE,
-            EGL_PLATFORM_ANGLE_TYPE_OPENGLES_ANGLE,
-            EGL_NONE
-        };
-        display = eglGetPlatformDisplayEXT_(
-            EGL_PLATFORM_ANGLE_ANGLE, EGL_DEFAULT_DISPLAY, fallbackAttribs);
-        EGL_LOGI("AcquireAngleDisplay: fallback eglGetPlatformDisplayEXT returned %p", display);
-    }
-    if (display == EGL_NO_DISPLAY) {
-        EGL_LOGI("AcquireAngleDisplay: fallback to eglGetDisplay(EGL_DEFAULT_DISPLAY)");
-        display = eglGetDisplay(EGL_DEFAULT_DISPLAY);
-    }
+    (void)backend;
+    EGL_LOGI("AcquireAngleDisplay: using native Android eglGetDisplay(EGL_DEFAULT_DISPLAY)");
+    EGLDisplay display = eglGetDisplay(EGL_DEFAULT_DISPLAY);
+    EGL_LOGI("AcquireAngleDisplay: eglGetDisplay returned %p", display);
     return display;
 #else
     (void)backend;
@@ -137,7 +104,7 @@ bool EGLContextManager::Initialize(uint32_t width, uint32_t height,
         EGL_BLUE_SIZE,       8,
         EGL_ALPHA_SIZE,      8,
         EGL_DEPTH_SIZE,      0,
-        EGL_STENCIL_SIZE,    8,
+        EGL_STENCIL_SIZE,    0,
         EGL_RENDERABLE_TYPE, EGL_OPENGL_ES2_BIT,
         EGL_NONE
     };
@@ -545,7 +512,7 @@ bool EGLContextManager::InitializeWithWindow(void* window,
         EGL_BLUE_SIZE,       8,
         EGL_ALPHA_SIZE,      8,
         EGL_DEPTH_SIZE,      0,
-        EGL_STENCIL_SIZE,    8,
+        EGL_STENCIL_SIZE,    0,
         EGL_RENDERABLE_TYPE, EGL_OPENGL_ES2_BIT,
         EGL_NONE
     };

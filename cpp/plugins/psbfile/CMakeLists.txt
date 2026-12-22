@@ -20,4 +20,6 @@ target_sources(${PROJECT_NAME} PRIVATE
 
 find_package(ZLIB REQUIRED)
 find_package(lz4 CONFIG REQUIRED)
-target_link_libraries(${PROJECT_NAME} PRIVATE krkr2plugin ZLIB::ZLIB lz4::lz4)
+find_package(WebP CONFIG REQUIRED)
+find_package(libavif CONFIG REQUIRED)
+target_link_libraries(${PROJECT_NAME} PRIVATE krkr2plugin ZLIB::ZLIB lz4::lz4 WebP::webpdecoder avif)

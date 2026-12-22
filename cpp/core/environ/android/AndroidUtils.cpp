@@ -936,39 +936,24 @@ static bool TVPWriteDataToFileJava(const std::string &filename,
     return false;
 }
 
+// Android may kill the app at any moment, so the previous file must stay in
+// place until the new one is complete: write next to it, then rename over it.
 bool TVPWriteDataToFile(const ttstr &filepath, const void *data,
                         unsigned int size) {
-    std::string filename = filepath.AsStdString();
-    while(access(filename.c_str(), F_OK) == 0) {
-        // for number filename suffix issue
-        time_t t = time(nullptr);
-        std::vector<char> buffer;
-        buffer.resize(filename.size() + 32);
-        sprintf(&buffer.front(), "%s.%d.bak", filename.c_str(), (int)t);
-        std::string tempname = &buffer.front();
-        if(rename(filename.c_str(), tempname.c_str()) == 0) {
-            // file api is OK
-            FILE *fp = fopen(filename.c_str(), "wb");
-            if(fp) {
-                bool ret = fwrite(data, 1, size, fp) == size;
-                fclose(fp);
-                remove(tempname.c_str());
-                return ret;
-            }
-        }
-        bool ret = TVPWriteDataToFileJava(filename, data, size);
-        if(access(tempname.c_str(), F_OK) == 0) {
-            TVPDeleteFile(tempname);
-        }
-        return ret;
+    const std::string filename = filepath.AsStdString();
+    const std::string tempname = filename + ".tmp";
+    if(FILE *fp = fopen(tempname.c_str(), "wb")) {
+        bool ok = fwrite(data, 1, size, fp) == size;
+        ok = fflush(fp) == 0 && ok;
+        ok = fsync(fileno(fp)) == 0 && ok;
+        ok = fclose(fp) == 0 && ok;
+        if(ok && rename(tempname.c_str(), filename.c_str()) == 0)
+            return true;
+        remove(tempname.c_str());
+        if(!ok)
+            return false; // e.g. disk full; the previous file is untouched
     }
-    FILE *fp = fopen(filename.c_str(), "wb");
-    if(fp) {
-        // file api is OK
-        int writed = fwrite(data, 1, size, fp);
-        fclose(fp);
-        return writed == size;
-    }
+    // The folder cannot be written through the file API.
     return TVPWriteDataToFileJava(filename, data, size);
 }
 

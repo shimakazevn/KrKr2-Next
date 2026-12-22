@@ -15,7 +15,9 @@
 #include <cstring>
 #include <filesystem>
 #include <algorithm>
+#include <map>
 #include <set>
+#include <string>
 #include <sys/stat.h>
 #include <vector>
 #include "MsgIntf.h"
@@ -59,6 +61,29 @@ inline unsigned int lseek64(int fileHandle, __int64 offset, int origin) {
 #if defined(__APPLE__) || defined(__MACH__) || defined(__FreeBSD__)
 #define lseek64 lseek
 #endif
+
+//---------------------------------------------------------------------------
+// Embedded files
+//---------------------------------------------------------------------------
+struct tTVPEmbeddedFile {
+    std::string Container;
+    tjs_int64 Offset;
+    tjs_int64 Size;
+};
+// Filled before the game starts, only read afterwards.
+static std::map<std::string, tTVPEmbeddedFile> TVPEmbeddedFiles;
+
+void TVPAddEmbeddedFile(const std::string &path, const std::string &container,
+                        tjs_int64 offset, tjs_int64 size) {
+    TVPEmbeddedFiles[path] = { container, offset, size };
+}
+
+static const tTVPEmbeddedFile *TVPFindEmbeddedFile(const std::string &path) {
+    if(TVPEmbeddedFiles.empty())
+        return nullptr;
+    const auto it = TVPEmbeddedFiles.find(path);
+    return it == TVPEmbeddedFiles.end() ? nullptr : &it->second;
+}
 
 //---------------------------------------------------------------------------
 // tTVPFileMedia
@@ -501,6 +526,11 @@ iTVPStorageMedia *TVPCreateFileMedia() { return new tTVPFileMedia; }
 // TVPPreNormalizeStorageName
 //---------------------------------------------------------------------------
 void TVPPreNormalizeStorageName(ttstr &name) {
+    if(name.StartsWith(TJS_W("lzfs://./"))) {
+        name = ttstr(name.c_str() + 9);
+    } else if(name.StartsWith(TJS_W("lzfs://"))) {
+        name = ttstr(name.c_str() + 7);
+    }
     // if the name is an OS's native expression, change it according
     // with the TVP storage system naming rule.
     tjs_int namelen = name.GetLen();
@@ -617,7 +647,7 @@ bool TVPCheckExistentLocalFile(const ttstr &name) {
 #endif
     tTVP_stat s{};
     if(!TVP_stat(name.c_str(), s)) {
-        return false; // not exist
+        return TVPFindEmbeddedFile(name.AsStdString()) != nullptr;
     }
     return s.st_mode & S_IFREG;
 }
@@ -792,6 +822,15 @@ tTVPLocalFileStream::tTVPLocalFileStream(const ttstr &origname,
 #else
     tTJSNarrowStringHolder holder(localname.c_str());
     Handle = open(holder, rw, 0666);
+    if(Handle < 0 && access == TJS_BS_READ) {
+        if(const auto *file = TVPFindEmbeddedFile(localname.AsStdString())) {
+            Handle = open(file->Container.c_str(), O_RDONLY);
+            Offset = file->Offset;
+            Length = file->Size;
+            if(Handle >= 0)
+                lseek64(Handle, Offset, SEEK_SET);
+        }
+    }
     if(Handle < 0) {
         if(access == TJS_BS_APPEND || access == TJS_BS_UPDATE) {
             // use whole file writing
@@ -822,6 +861,7 @@ bool TVPWriteDataToFile(const ttstr &filepath, const void *data,
 
 tTVPLocalFileStream::~tTVPLocalFileStream() {
     if(MemBuffer) {
+        TVPSystemVariablesStale = true;
         if(!TVPWriteDataToFile(FileName, MemBuffer->GetInternalBuffer(),
                                MemBuffer->GetSize())) {
             delete MemBuffer;
@@ -847,6 +887,14 @@ tjs_uint64 tTVPLocalFileStream::Seek(tjs_int64 offset, tjs_int whence) {
     if(MemBuffer) {
         return MemBuffer->Seek(offset, whence);
     }
+    if(Length >= 0) {
+        if(whence == TJS_BS_SEEK_CUR)
+            offset += lseek64(Handle, 0, SEEK_CUR) - Offset;
+        else if(whence == TJS_BS_SEEK_END)
+            offset += Length;
+        offset = std::max<tjs_int64>(0, std::min(offset, Length));
+        return lseek64(Handle, Offset + offset, SEEK_SET) - Offset;
+    }
     return lseek64(Handle, offset, whence);
 }
 
@@ -854,6 +902,11 @@ tjs_uint64 tTVPLocalFileStream::Seek(tjs_int64 offset, tjs_int whence) {
 tjs_uint tTVPLocalFileStream::Read(void *buffer, tjs_uint read_size) {
     if(MemBuffer) {
         return MemBuffer->Read(buffer, read_size);
+    }
+    if(Length >= 0) {
+        const tjs_int64 left = Offset + Length - lseek64(Handle, 0, SEEK_CUR);
+        read_size = static_cast<tjs_uint>(
+            std::max<tjs_int64>(0, std::min<tjs_int64>(read_size, left)));
     }
     return read(Handle, buffer, read_size);
 }
@@ -879,6 +932,8 @@ tjs_uint64 tTVPLocalFileStream::GetSize() {
     if(MemBuffer) {
         return MemBuffer->GetSize();
     }
+    if(Length >= 0)
+        return Length;
 
     tjs_int64 curpos = lseek64(Handle, 0, SEEK_CUR);
     tjs_uint64 ret = lseek64(Handle, 0, SEEK_END);
@@ -1413,8 +1468,12 @@ tTJSNativeClass *TVPCreateNativeClass_Storages() {
 
         if(result) {
             ttstr str(TVPNormalizeStorageName(*param[0]));
-            TVPGetLocalName(str);
-            *result = str;
+            if(TJS_strchr(str.c_str(), TVPArchiveDelimiter) != nullptr) {
+                *result = ttstr();
+            } else {
+                TVPGetLocalName(str);
+                *result = str;
+            }
         }
 
         return TJS_S_OK;
@@ -1480,6 +1539,7 @@ bool TVPSaveStreamToFile(tTJSBinaryStream *st, tjs_uint64 offset,
 // TVPAutoMountSiblingXP3Archives
 //---------------------------------------------------------------------------
 static std::vector<ttstr> TVPAutoMountedPaths;
+static std::set<std::string> TVPAutoMountedArchiveKeys;
 
 void TVPAutoMountSiblingXP3Archives() {
     ttstr projDir = TVPProjectDir;
@@ -1518,15 +1578,23 @@ void TVPAutoMountSiblingXP3Archives() {
 
     std::vector<std::string> xp3Names;
 
-    DIR *dirp = opendir(parentPath.c_str());
-    if(!dirp) {
+    std::set<std::string> fileNames; // embedded ones and those of the folder
+    for(const auto &[path, file] : TVPEmbeddedFiles) {
+        const size_t slash = path.rfind('/');
+        if(slash != std::string::npos &&
+           (path.compare(0, slash, parentPath) == 0 ||
+            path.compare(0, slash + 1, parentPath) == 0))
+            fileNames.insert(path.substr(slash + 1));
+    }
+    if(DIR *dirp = opendir(parentPath.c_str())) {
+        while(struct dirent *dp = readdir(dirp))
+            fileNames.insert(dp->d_name);
+        closedir(dirp);
+    } else {
         spdlog::error("AutoMountXP3: opendir failed for: {}, errno={}", parentPath, errno);
-        return;
     }
 
-    struct dirent *dp;
-    while((dp = readdir(dirp))) {
-        std::string name = dp->d_name;
+    for(const std::string &name : fileNames) {
         if(name.size() < 5) continue;
         std::string ext = name.substr(name.size() - 4);
         for(auto &c : ext) c = (char)tolower((unsigned char)c);
@@ -1535,10 +1603,12 @@ void TVPAutoMountSiblingXP3Archives() {
         std::string baseLower = name.substr(0, name.size() - 4);
         for(auto &c : baseLower) c = (char)tolower((unsigned char)c);
         if(baseLower == projBaseStr) continue;
+        // Skip desktop-only 4K E-mote DLC archives (~28 GB, 4096x4096+ textures)
+        // so mobile/emulator uses standard emotedx.xp3 without RAM/CPU thrashing.
+        if(baseLower.find("emote4k") != std::string::npos) continue;
 
         xp3Names.push_back(name);
     }
-    closedir(dirp);
 
     std::sort(xp3Names.begin(), xp3Names.end());
 
@@ -1562,6 +1632,9 @@ void TVPAutoMountSiblingXP3Archives() {
     for(const auto &xp3Name : xp3Names) {
         ttstr archivePath = parentStoragePath + ttstr(xp3Name.c_str());
         archivePath = TVPNormalizeStorageName(archivePath);
+        std::string arcKey = archivePath.AsStdString();
+        if(TVPAutoMountedArchiveKeys.count(arcKey)) continue;
+        TVPAutoMountedArchiveKeys.insert(arcKey);
 
         tTVPArchive *arc = nullptr;
         try {

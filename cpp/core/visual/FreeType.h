@@ -88,6 +88,12 @@ public:
     [[nodiscard]] tjs_char GetDefaultChar() const {
         return Face ? Face->GetDefaultChar() : 0;
     }
+    [[nodiscard]] bool HasCharacter(tjs_char ch) const {
+        return FTFace &&
+            FT_Get_Char_Index(FTFace,
+                              UnicodeToLocalChar ? UnicodeToLocalChar(ch)
+                                                 : ch) != 0;
+    }
     tjs_char GetFirstChar() {
         if(!FTFace) return 0;
         FT_UInt gindex;

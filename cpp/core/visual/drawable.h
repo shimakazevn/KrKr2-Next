@@ -93,6 +93,18 @@ public:
                                tjs_int opacity) = 0;
     // call this when the drawing is completed, passing
     // the bitmap containing the image, and its clip region.
+
+    virtual bool DrawPairCompleted(const tTVPRect &destrect,
+                                   tTVPBaseTexture *bmp,
+                                   const tTVPRect &cliprect,
+                                   tTVPBaseTexture *top,
+                                   const tTVPRect &topcliprect,
+                                   tjs_int opacity) {
+        return false;
+    }
+    // same as laying "top" over "bmp" (both ltAlpha) and passing the result to
+    // DrawCompleted() with ltAlpha and "opacity", but without a temporary
+    // bitmap. returns false, having drawn nothing, if that is not possible.
 };
 //---------------------------------------------------------------------------
 

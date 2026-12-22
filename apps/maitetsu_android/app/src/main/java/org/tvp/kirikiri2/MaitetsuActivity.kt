@@ -1,0 +1,455 @@
+package org.tvp.kirikiri2
+
+import android.Manifest
+import android.app.AlertDialog
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.os.Environment
+import android.os.Process
+import android.provider.DocumentsContract
+import android.provider.Settings
+import android.util.Log
+import android.view.Choreographer
+import android.view.MotionEvent
+import android.view.SurfaceHolder
+import android.view.SurfaceView
+import android.view.View
+import android.view.WindowManager
+import android.widget.FrameLayout
+import android.widget.ProgressBar
+import android.widget.Toast
+import android.window.OnBackInvokedDispatcher
+import java.io.File
+import java.io.IOException
+import java.io.RandomAccessFile
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.concurrent.thread
+
+/** Opens the game right away and lets the engine draw straight into the window. */
+class MaitetsuActivity : KR2Activity(), SurfaceHolder.Callback, Choreographer.FrameCallback {
+    private lateinit var surfaceView: SurfaceView
+    private lateinit var progress: ProgressBar
+    private var dialog: AlertDialog? = null
+    private var width = 0
+    private var height = 0
+    private var hasSurface = false
+    private var quitting = false
+    private var patchBusy = false
+    private var packagedPatch: PatchUpdater.Slice? = null
+    private var resumed = false
+    private var ticking = false
+    private var lastFrameNanos = 0L
+    private var lastX = 0f
+    private var lastY = 0f
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        if (Build.VERSION.SDK_INT >= 28) {
+            window.attributes = window.attributes.apply {
+                layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            }
+        }
+        if (Build.VERSION.SDK_INT >= 33) {
+            onBackInvokedDispatcher.registerOnBackInvokedCallback(
+                OnBackInvokedDispatcher.PRIORITY_DEFAULT) { askToQuit() }
+        }
+        surfaceView = SurfaceView(this)
+        surfaceView.holder.addCallback(this)
+        surfaceView.setOnTouchListener { _, event -> onGameTouch(event) }
+        progress = ProgressBar(this)
+        val wrap = FrameLayout.LayoutParams.WRAP_CONTENT
+        setContentView(FrameLayout(this).apply {
+            addView(surfaceView)
+            addView(progress, FrameLayout.LayoutParams(wrap, wrap, android.view.Gravity.CENTER))
+        })
+    }
+
+    override fun onResume() {
+        super.onResume()
+        resumed = true
+        if (running) EngineHost.setPaused(false)
+        update()
+    }
+
+    override fun onPause() {
+        resumed = false
+        stopFrames()
+        if (running) EngineHost.setPaused(true)
+        super.onPause()
+    }
+
+    override fun onDestroy() {
+        super.onDestroy()
+        // The engine cannot start twice in one process. When the system merely
+        // replaces this activity, the next one goes on with the running game.
+        if (quitting) Process.killProcess(Process.myPid())
+    }
+
+    private fun quit() {
+        quitting = true
+        finish()
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) hideSystemBars()
+    }
+
+    @Suppress("DEPRECATION")
+    private fun hideSystemBars() {
+        window.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY or
+            View.SYSTEM_UI_FLAG_FULLSCREEN or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or
+            View.SYSTEM_UI_FLAG_LAYOUT_STABLE or View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN or
+            View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+    }
+
+    // --- Surface
+
+    override fun surfaceCreated(holder: SurfaceHolder) = Unit
+
+    override fun surfaceChanged(holder: SurfaceHolder, format: Int, w: Int, h: Int) {
+        width = w
+        height = h
+        hasSurface = true
+        EngineHost.setSurface(holder.surface, w, h)
+        update()
+    }
+
+    override fun surfaceDestroyed(holder: SurfaceHolder) {
+        hasSurface = false
+        stopFrames()
+        EngineHost.setSurface(null, 0, 0)
+    }
+
+    // --- Start
+
+    /** Brings the game as far as the current state allows. */
+    private fun update() {
+        if (!resumed || !hasSurface) return
+        if (opened) {
+            startFrames()
+            return
+        }
+        if (dialog?.isShowing == true) return
+        embeddedGame()?.let { return prepare(it) }
+        if (!hasFileAccess()) {
+            ask(R.string.permission_text, R.string.grant) { requestFileAccess() }
+            return
+        }
+        val path = findGame()
+        if (path == null) {
+            ask(R.string.setup_text, R.string.choose_folder) {
+                @Suppress("DEPRECATION")
+                startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT_TREE), REQUEST_FOLDER)
+            }
+            return
+        }
+        prepare(path)
+    }
+
+    /** Settles which translation is used, then opens the game. */
+    private fun prepare(path: String) {
+        if (patchSettled) return open(path)
+        if (patchBusy) return
+        patchBusy = true
+        val updater = PatchUpdater(File(path).parentFile!!, packagedPatch)
+        @Suppress("DEPRECATION")
+        val downloads = Environment.getExternalStorageDirectory().let { listOf(File(it, "Download"), it) }
+        thread {
+            var release: PatchUpdater.Release? = null
+            try {
+                updater.settle(downloads)
+                release = updater.findUpdate()
+            } catch (e: IOException) {
+                Log.w("krkr2", "patch check failed", e)
+            }
+            runOnUiThread {
+                if (isDestroyed) return@runOnUiThread
+                if (release == null) patchDone() else offerUpdate(updater, release)
+            }
+        }
+    }
+
+    private fun patchDone() {
+        patchBusy = false
+        patchSettled = true
+        update()
+    }
+
+    private fun offerUpdate(updater: PatchUpdater, release: PatchUpdater.Release, text: Int = R.string.update_text) {
+        dialog = AlertDialog.Builder(this).setTitle(R.string.update_title)
+            .setMessage(getString(text, megabytes(release.size))).setCancelable(false)
+            .setPositiveButton(R.string.update_now) { _, _ -> downloadUpdate(updater, release) }
+            .setNegativeButton(R.string.later) { d, _ ->
+                d.dismiss()
+                patchDone()
+            }.show()
+    }
+
+    private fun downloadUpdate(updater: PatchUpdater, release: PatchUpdater.Release) {
+        val stop = AtomicBoolean()
+        val bar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply { max = 1000 }
+        val edge = (24 * resources.displayMetrics.density).toInt()
+        val shown = AlertDialog.Builder(this).setTitle(R.string.updating).setCancelable(false)
+            .setView(FrameLayout(this).apply {
+                setPadding(edge, edge / 2, edge, 0)
+                addView(bar)
+            })
+            .setNegativeButton(R.string.later) { _, _ -> stop.set(true) }.show()
+        dialog = shown
+        thread {
+            var failed = false
+            try {
+                updater.download(release) { done ->
+                    bar.post { bar.progress = (done * 1000 / release.size).toInt() }
+                    !stop.get()
+                }
+            } catch (e: IOException) {
+                Log.w("krkr2", "update failed", e)
+                failed = true
+            }
+            runOnUiThread {
+                if (isDestroyed) return@runOnUiThread
+                shown.dismiss()
+                if (failed && !stop.get()) offerUpdate(updater, release, R.string.update_failed) else patchDone()
+            }
+        }
+    }
+
+    private fun megabytes(bytes: Long) = ((bytes + (1 shl 20) - 1) shr 20).toInt()
+
+    private fun open(path: String) {
+        opened = true
+        if (EngineHost.open(applicationContext, path, filesDir.path, cacheDir.path, width, height)) startFrames()
+        else fail()
+    }
+
+    private fun ask(text: Int, button: Int, action: () -> Unit) {
+        dialog = AlertDialog.Builder(this).setTitle(R.string.app_name).setMessage(text).setCancelable(false)
+            .setPositiveButton(button) { _, _ -> action() }
+            .setNegativeButton(R.string.close) { _, _ -> quit() }
+            .show()
+    }
+
+    private fun fail() {
+        stopFrames()
+        dialog = AlertDialog.Builder(this).setTitle(R.string.start_failed).setMessage(EngineHost.lastError())
+            .setCancelable(false).setPositiveButton(R.string.close) { _, _ -> quit() }.show()
+    }
+
+    private fun hasFileAccess(): Boolean =
+        if (Build.VERSION.SDK_INT >= 30) Environment.isExternalStorageManager()
+        else checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED
+
+    private fun requestFileAccess() {
+        if (Build.VERSION.SDK_INT >= 30) {
+            startActivity(Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                Uri.parse("package:$packageName")))
+        } else {
+            requestPermissions(arrayOf(Manifest.permission.WRITE_EXTERNAL_STORAGE,
+                Manifest.permission.READ_EXTERNAL_STORAGE), REQUEST_PERMISSION)
+        }
+    }
+
+    /**
+     * The game data of an all-in-one package (see mobile/asset_pack/build_app.py).
+     * The archives are stored uncompressed and read from the APK itself. They appear
+     * in the app's own folder, which also holds the saves; an archive that really
+     * lies there replaces the one of the package.
+     */
+    private fun embeddedGame(): String? {
+        val names = assets.list(EMBEDDED_FOLDER)?.filter { it.endsWith(".xp3") }.orEmpty()
+        if ("data.xp3" !in names) return null
+        val folder = getExternalFilesDir(null) ?: filesDir
+        for (name in names) {
+            assets.openFd("$EMBEDDED_FOLDER/$name").use {
+                EngineHost.embed(File(folder, name).path, applicationInfo.sourceDir, it.startOffset, it.length)
+                if (name == PatchUpdater.NAME) {
+                    packagedPatch = PatchUpdater.Slice(File(applicationInfo.sourceDir), it.startOffset, it.length)
+                }
+            }
+        }
+        return File(folder, "data.xp3").path
+    }
+
+    /**
+     * The single data file made by mobile/asset_pack/build_data.py. Its archives
+     * appear in the folder next to it that is named like it without ".dat". The
+     * saves go there too, so they outlive the app.
+     */
+    private fun gameInDataFile(data: File): String? {
+        val entries = try {
+            readIndex(data)
+        } catch (e: IOException) {
+            Log.e("krkr2", "unusable data file $data", e)
+            return null
+        }
+        if (entries.none { it.name == "data.xp3" }) return null
+        val folder = File(data.parentFile, data.nameWithoutExtension).apply { mkdirs() }
+        for (e in entries) EngineHost.embed(File(folder, e.name).path, data.path, e.offset, e.size)
+        packagedPatch = entries.firstOrNull { it.name == PatchUpdater.NAME }
+            ?.let { PatchUpdater.Slice(data, it.offset, it.size) }
+        return File(folder, "data.xp3").path
+    }
+
+    private class Entry(val name: String, val offset: Long, val size: Long)
+
+    private fun readIndex(data: File): List<Entry> = RandomAccessFile(data, "r").use { file ->
+        val head = ByteArray(12).also { file.readFully(it) }
+        val size = ByteBuffer.wrap(head).order(ByteOrder.LITTLE_ENDIAN).getInt(8)
+        if (String(head, 0, 8, Charsets.US_ASCII) != "MTSUDAT1" || size !in 1..65536) throw IOException("not a data file")
+        val index = ByteBuffer.wrap(ByteArray(size).also { file.readFully(it) }).order(ByteOrder.LITTLE_ENDIAN)
+        val entries = mutableListOf<Entry>()
+        try {
+            while (index.hasRemaining()) {
+                val name = ByteArray(index.short.toInt()).also { index.get(it) }
+                entries += Entry(String(name, Charsets.UTF_8), index.long, index.long)
+            }
+        } catch (e: RuntimeException) {
+            throw IOException("damaged index", e)
+        }
+        // A download that was cut off.
+        if (entries.any { it.offset < 0 || it.size < 0 || it.offset + it.size > file.length() }) {
+            throw IOException("file is incomplete")
+        }
+        entries
+    }
+
+    /** The folder the user chose, else one of the usual places. */
+    private fun findGame(): String? {
+        val chosen = getPreferences(MODE_PRIVATE).getString(KEY_FOLDER, null)
+        @Suppress("DEPRECATION")
+        val storage = Environment.getExternalStorageDirectory()
+        val dataPlaces = listOfNotNull(chosen?.let { File(it) }, storage, File(storage, "Download"),
+            getExternalFilesDir(null))
+        dataPlaces.map { File(it, DATA_FILE) }.firstOrNull { it.isFile }?.let { data ->
+            gameInDataFile(data)?.let { return it }
+        }
+        val places = listOfNotNull(chosen?.let { File(it) }, getExternalFilesDir(null),
+            File(storage, "MaitetsuLastRun"), File(storage, "Download/MaitetsuLastRun"))
+        return places.map { File(it, "data.xp3") }.firstOrNull { it.isFile }?.path
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        @Suppress("DEPRECATION")
+        super.onActivityResult(requestCode, resultCode, data)
+        val uri = data?.data ?: return
+        if (requestCode != REQUEST_FOLDER || resultCode != RESULT_OK) return
+        val folder = folderOf(uri)
+        if (folder != null && (File(folder, "data.xp3").isFile || File(folder, DATA_FILE).isFile)) {
+            getPreferences(MODE_PRIVATE).edit().putString(KEY_FOLDER, folder.path).apply()
+        } else {
+            Toast.makeText(this, R.string.not_a_game, Toast.LENGTH_LONG).show()
+        }
+    }
+
+    /** The engine needs real paths: "primary:Games/X" -> /storage/emulated/0/Games/X */
+    private fun folderOf(uri: Uri): File? {
+        val id = DocumentsContract.getTreeDocumentId(uri)
+        if (id.startsWith("raw:")) return File(id.substring(4))
+        val volume = id.substringBefore(':', "")
+        val path = id.substringAfter(':', "")
+        @Suppress("DEPRECATION")
+        val root = when (volume) {
+            "" -> return null
+            "primary" -> Environment.getExternalStorageDirectory()
+            else -> File("/storage/$volume")
+        }
+        return File(root, path)
+    }
+
+    // --- Frames
+
+    private fun startFrames() {
+        if (ticking) return
+        ticking = true
+        lastFrameNanos = 0L
+        Choreographer.getInstance().postFrameCallback(this)
+    }
+
+    private fun stopFrames() {
+        ticking = false
+        Choreographer.getInstance().removeFrameCallback(this)
+    }
+
+    override fun doFrame(frameTimeNanos: Long) {
+        if (!ticking) return
+        if (!running) {
+            when (EngineHost.startupState()) {
+                EngineHost.RUNNING -> {
+                    running = true
+                    // The app may have been in the background meanwhile.
+                    EngineHost.setPaused(false)
+                }
+                EngineHost.FAILED -> return fail()
+            }
+        }
+        if (running) {
+            val delta = if (lastFrameNanos == 0L) 16 else ((frameTimeNanos - lastFrameNanos) / 1_000_000L).toInt()
+            lastFrameNanos = frameTimeNanos
+            if (!EngineHost.tick(delta.coerceIn(1, 100))) {
+                stopFrames()
+                quit()
+                return
+            }
+            if (progress.visibility == View.VISIBLE && EngineHost.frameRendered()) progress.visibility = View.GONE
+        }
+        Choreographer.getInstance().postFrameCallback(this)
+    }
+
+    // --- Input
+
+    private fun onGameTouch(event: MotionEvent): Boolean {
+        if (!running) return true
+        val index = event.actionIndex
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN ->
+                send(EngineHost.POINTER_DOWN, event, index)
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP, MotionEvent.ACTION_CANCEL ->
+                send(EngineHost.POINTER_UP, event, index)
+            MotionEvent.ACTION_MOVE ->
+                for (i in 0 until event.pointerCount) send(EngineHost.POINTER_MOVE, event, i)
+        }
+        return true
+    }
+
+    private fun send(type: Int, event: MotionEvent, index: Int) {
+        val x = event.getX(index)
+        val y = event.getY(index)
+        val move = type == EngineHost.POINTER_MOVE
+        EngineHost.input(type, event.getPointerId(index), x, y, if (move) x - lastX else 0f,
+            if (move) y - lastY else 0f, event.eventTime * 1000)
+        lastX = x
+        lastY = y
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onBackPressed() = askToQuit() // up to Android 12
+
+    private fun askToQuit() {
+        if (dialog?.isShowing == true) return
+        dialog = AlertDialog.Builder(this).setMessage(R.string.quit_question)
+            .setPositiveButton(R.string.quit) { _, _ -> quit() }
+            .setNegativeButton(R.string.cancel, null).show()
+    }
+
+    private companion object {
+        // The state of the engine, which outlives an activity.
+        var opened = false
+        var running = false
+        var patchSettled = false
+
+        const val REQUEST_FOLDER = 1
+        const val REQUEST_PERMISSION = 2
+        const val DATA_FILE = "MaitetsuLastRun.dat"
+        const val EMBEDDED_FOLDER = "game"
+        const val KEY_FOLDER = "game_folder"
+    }
+}

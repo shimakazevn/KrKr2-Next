@@ -980,6 +980,8 @@ public:
     // void InternalDrawNoCache_GPU(tTVPDrawable *target, const
     // tTVPRect &rect);
     void InternalDrawNoCache_CPU(tTVPDrawable *target, const tTVPRect &rect);
+    bool DrawWithSingleChild(tTVPDrawable *target, const tTVPRect &rctar,
+                             const tTVPRect &rect);
     virtual void Draw_GPU(tTVPDrawable *target, int x, int y, const tTVPRect &r,
                           bool visiblecheck = true);
 

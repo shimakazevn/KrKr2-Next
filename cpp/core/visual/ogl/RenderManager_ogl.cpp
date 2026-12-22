@@ -472,7 +472,11 @@ struct GLVertexInfo {
 };
 
 static bool _CurrentFBOValid = false;
-static GLuint _FBO; // common frame buffer object for all renderable texture
+// Every render target keeps its own framebuffer object. Attaching textures to
+// one shared framebuffer in turn makes tile-based GPUs submit all pending work
+// at each change of the attachment, which costs milliseconds per frame.
+static std::unordered_map<GLuint, GLuint> _targetFBOs;
+static GLuint _stencilTarget = 0; // texture between BeginStencil and EndStencil
 static GLuint _stencil_FBO;
 static GLuint _CurrentRenderTarget = 0;
 static GLenum _glCompressedTexFormat = GL_RGBA;
@@ -492,25 +496,78 @@ static void _glBindTexture2D(GLuint t) {
     krkr::gl::BindTexture2D(t);
 }
 
+// Clearing a texture is postponed until it is drawn to or read. Scripts clear a
+// layer long before drawing on it; doing both in one render pass saves the GPU
+// a pass, and phones spend most of the frame on starting and ending passes.
+struct tClearColor {
+    GLfloat r, g, b, a;
+};
+static std::unordered_map<GLuint, tClearColor> _pendingClears;
+
 static GLint _prevRenderBuffer;
 static GLint _screenFrameBuffer = 0;
+unsigned int TVPRenderTargetChanges = 0; // for performance statistics
 static unsigned int _stencilBufferW = 0, _stencilBufferH = 0;
 void TVPSetRenderTarget(GLuint t) {
     if(t) {
         if(!_CurrentFBOValid) {
             _CurrentFBOValid = true;
             glGetIntegerv(GL_FRAMEBUFFER_BINDING, &_screenFrameBuffer);
-            glBindFramebuffer(GL_FRAMEBUFFER, _FBO);
         }
-        if(_CurrentRenderTarget == t)
-            return;
-        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0,
-                               GL_TEXTURE_2D, t, 0);
+        if(!_CurrentRenderTarget || _CurrentRenderTarget != t) {
+            ++TVPRenderTargetChanges;
+            GLuint &fbo = _targetFBOs[t];
+            if(fbo) {
+                glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+            } else {
+                glGenFramebuffers(1, &fbo);
+                glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+                glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0,
+                                       GL_TEXTURE_2D, t, 0);
+            }
+        }
+        const auto clear = _pendingClears.find(t);
+        if(clear != _pendingClears.end()) {
+            const tClearColor &c = clear->second;
+            glClearColor(c.r, c.g, c.b, c.a);
+            glClear(GL_COLOR_BUFFER_BIT);
+            _pendingClears.erase(clear);
+        }
     } else {
         glBindFramebuffer(GL_FRAMEBUFFER, _screenFrameBuffer);
         _CurrentFBOValid = false;
     }
     _CurrentRenderTarget = t;
+}
+
+// Must be called before the content of a texture is used in any other way than
+// through TVPSetRenderTarget().
+static void _ResolveClear(GLuint t) {
+    if(_pendingClears.empty() || !_pendingClears.count(t))
+        return;
+    const bool wasValid = _CurrentFBOValid;
+    TVPSetRenderTarget(t);
+    if(!wasValid)
+        TVPSetRenderTarget(0);
+}
+
+// Every texture owned by the render manager must be deleted through here. GL
+// may hand a deleted texture's name to the next one created. If the framebuffer
+// of the old texture were still remembered, drawing to the new texture would be
+// silently lost, leaving whatever its memory held before (e.g. the previous
+// character's outline behind a line of text).
+static void _DeleteTexture(GLuint t) {
+    if(_CurrentFBOValid && _CurrentRenderTarget == t)
+        TVPSetRenderTarget(0);
+    if(_stencilTarget == t)
+        _stencilTarget = 0;
+    _pendingClears.erase(t);
+    const auto it = _targetFBOs.find(t);
+    if(it != _targetFBOs.end()) {
+        glDeleteFramebuffers(1, &it->second);
+        _targetFBOs.erase(it);
+    }
+    krkr::gl::DeleteTexture(t);
 }
 
 static void _RestoreGLStatues() {
@@ -899,7 +956,7 @@ protected:
         if(PixelData)
             delete[] PixelData;
         if(texture)
-            krkr::gl::DeleteTexture(texture);
+            _DeleteTexture(texture);
     }
 
     int getPixelSize() {
@@ -955,6 +1012,7 @@ protected:
         }
 
         TVPCheckMemory();
+        _pendingClears.erase(texture);
         _glBindTexture2D(texture);
         glTexImage2D(GL_TEXTURE_2D, 0, internalfmt, intw, inth, 0, pixfmt,
                      GL_UNSIGNED_BYTE, pixel);
@@ -970,6 +1028,7 @@ protected:
         if(_scaleW != 1.f || _scaleH != 1.f) {
             RestoreNormalSize();
         }
+        _ResolveClear(texture);
         const unsigned char *src = (const unsigned char *)pixel;
         GLenum pixfmt;
         _glBindTexture2D(texture);
@@ -1042,6 +1101,7 @@ protected:
     };
 
     krkr::Texture2D *GetAdapterTexture(krkr::Texture2D *orig) override {
+        _ResolveClear(texture);
         if(orig) {
             if(orig->getPixelsWide() == internalW &&
                orig->getPixelsHigh() == internalH) {
@@ -1078,6 +1138,7 @@ public:
     }
 
     uint32_t GetNativeGLTextureId() const override {
+        _ResolveClear(texture);
         return static_cast<uint32_t>(texture);
     }
 
@@ -1190,7 +1251,7 @@ class tTVPOGLTexture2D_split : public tTVPOGLTexture2D {
 
     void ClearTextureCache() {
         for(auto &it : CachedTexture) {
-            krkr::gl::DeleteTexture(it.second.Name);
+            _DeleteTexture(it.second.Name);
         }
         _totalVMemSize -= _cachedVMemBytes;
         _cachedVMemBytes = 0;
@@ -1781,6 +1842,7 @@ public:
                 PixelData = nullptr;
             }
         }
+        _ResolveClear(texture);
     }
 
     void Update(const void *pixel, TVPTextureFormat::e format, int pitch,
@@ -1846,6 +1908,9 @@ public:
 
     void AsTarget() override {
         SyncPixel();
+        // The GPU is about to change the content, so a CPU copy kept alive by
+        // PixelDataCounter would be stale for the next GetScanLineForRead().
+        InvalidatePixelCache();
         TVPSetRenderTarget(texture);
     }
 };
@@ -1862,6 +1927,7 @@ protected:
     // const tTVPRect&, const std::vector<GLVertexInfo>&); FCustomProc
     // CustomProc;
     bool tar_as_src;
+    bool fetch_tar = false;
 
 public:
     tTVPOGLRenderMethod() : tar_as_src(false) /*, CustomProc(nullptr)*/ {}
@@ -1888,7 +1954,14 @@ public:
         BlendDstA = dstAlpha;
         return this;
     }
-    bool IsBlendTarget() override { return !!BlendFunc; }
+    // The shader reads the target itself (framebuffer fetch).
+    tTVPOGLRenderMethod *SetFetchTarget() {
+        fetch_tar = true;
+        return this;
+    }
+    // Whether the result depends on what the target texture itself holds. If it
+    // does, a bitmap that shares its texture must copy it before drawing.
+    bool IsBlendTarget() override { return BlendFunc || fetch_tar; }
     virtual void ApplyTexture(unsigned int i, const GLVertexInfo &info) {
         info.tex->Bind(i);
         glVertexAttribPointer(GetTexCoordAttr(i), 2, GL_FLOAT, GL_FALSE, 0,
@@ -2095,17 +2168,14 @@ class tTVPOGLRenderMethod_FillARGB : public tTVPOGLRenderMethod_Script {
 
 public:
     tTVPOGLRenderMethod_FillARGB() {
-        if(GL::glClearTexImage && GL::glClearTexSubImage) {
-            CustomProc = &tTVPOGLRenderMethod_FillARGB::DoFill;
-        }
+        CustomProc = &tTVPOGLRenderMethod_FillARGB::DoFill;
     }
 
     int EnumParameterID(const char *name) override { return 0; }
     void SetParameterColor4B(int id, unsigned int clr) override {
-        if(CustomProc)
-            m_color = clr;
-        else
-            inherit::SetParameterColor4B(id, clr);
+        m_color = clr;
+        // DoFill() may leave the work to the shader
+        inherit::SetParameterColor4B(id, clr);
     };
 
     static bool DoFill(tTVPOGLRenderMethod *method, tTVPOGLTexture2D *tar,
@@ -2115,14 +2185,41 @@ public:
             static_cast<tTVPOGLRenderMethod_FillARGB *>(method)->m_color;
         uint8_t clr[4] = { (uint8_t)c, (uint8_t)(c >> 8), (uint8_t)(c >> 16),
                            (uint8_t)(c >> 24) };
-        if(rctar->left <= 0 && rctar->top <= 0 &&
-           rctar->get_width() >= tar->GetWidth() &&
-           rctar->get_height() >= tar->GetHeight()) {
+        const bool full = rctar->left <= 0 && rctar->top <= 0 &&
+            rctar->get_width() >= tar->GetWidth() &&
+            rctar->get_height() >= tar->GetHeight();
+        float sw, sh;
+        tar->GetScale(sw, sh);
+        if(!tar->IsStatic() && static_cast<iTVPTexture2D *>(tar)->GetFormat() == TVPTextureFormat::RGBA) {
+            // Clearing the render target is part of the normal drawing, while
+            // glClearTexImage is a separate job for the GPU.
+            if(!full && (sw != 1.f || sh != 1.f))
+                return false;
+            const tClearColor color = { clr[0] / 255.f, clr[1] / 255.f,
+                                        clr[2] / 255.f, clr[3] / 255.f };
+            if(full) {
+                tar->InvalidatePixelCache();
+                _pendingClears[tar->texture] = color;
+                return true;
+            }
+            if(rctar->get_width() <= 0 || rctar->get_height() <= 0)
+                return true;
+            tar->AsTarget();
+            glClearColor(color.r, color.g, color.b, color.a);
+            glEnable(GL_SCISSOR_TEST);
+            glScissor(rctar->left, rctar->top, rctar->get_width(),
+                      rctar->get_height());
+            glClear(GL_COLOR_BUFFER_BIT);
+            glDisable(GL_SCISSOR_TEST);
+            CHECK_GL_ERROR_DEBUG();
+            return true;
+        }
+        if(!GL::glClearTexImage || !GL::glClearTexSubImage)
+            return false;
+        if(full) {
             GL::glClearTexImage(tar->texture, 0, GL_RGBA, GL_UNSIGNED_BYTE,
                                 clr);
         } else {
-            float sw, sh;
-            tar->GetScale(sw, sh);
             if(sw != 1.f && sh != 1.f)
                 return false;
             GL::glClearTexSubImage(tar->texture, 0, rctar->left, rctar->top, 0,
@@ -2345,6 +2442,7 @@ class tTVPOGLRenderMethod_BoxBlur : public tTVPOGLRenderMethod_Script {
 };
 
 bool tTVPOGLTexture2D::RestoreNormalSize() {
+    _ResolveClear(texture);
     tjs_uint w = internalW / _scaleW, h = internalH / _scaleH;
     if(w < GetMaxTextureWidth() && h < GetMaxTextureHeight()) {
         GLuint newtex;
@@ -2386,7 +2484,7 @@ bool tTVPOGLTexture2D::RestoreNormalSize() {
         CHECK_GL_ERROR_DEBUG();
 
         _totalVMemSize -= internalW * internalH * getPixelSize();
-        krkr::gl::DeleteTexture(texture);
+        _DeleteTexture(texture);
 
         texture = newtex;
         internalW = intw;
@@ -2468,6 +2566,9 @@ protected:
                            int nTex, const char *prefix = nullptr) {
         T *method = new T();
         method->init(script, nTex, prefix);
+        // the only prefix in use enables gl_LastFragColor
+        if(prefix)
+            method->SetFetchTarget();
         RegisterRenderMethod(name, method);
         return method;
     }
@@ -2944,9 +3045,12 @@ protected:
         TVPInitGLExtensionInfo();
         TVPInitGLExtensionFunc();
 
-        glGenFramebuffers(1, &_FBO);
+        GLuint testFBO = 0;
+        glGenFramebuffers(1, &testFBO);
         glGenRenderbuffers(1, &_stencil_FBO);
-        if(!_FBO) {
+        if(testFBO) {
+            glDeleteFramebuffers(1, &testFBO);
+        } else {
             TVPConsoleLog("Fail to create FBO");
             const char *reason = nullptr;
             GLenum errcode = glCheckFramebufferStatus(GL_FRAMEBUFFER);
@@ -3488,6 +3592,22 @@ public:
                 ->SetBlendFuncSeparate(GL_FUNC_ADD, GL_ZERO, GL_ONE, GL_ZERO,
                                        GL_ONE);
         }
+
+        // AlphaBlend_d of tex1 on tex0, then AlphaBlend of the result
+        CompileAndRegScript<tTVPOGLRenderMethod_Script>(
+            "AlphaBlend_pair",
+            opacityPrefix +
+                "void main() {\n"
+                "    vec4 d = texture2D(tex0, v_texCoord0);\n"
+                "    vec4 s = texture2D(tex1, v_texCoord1);\n"
+                "    d.a = s.a + d.a - s.a * d.a;\n"
+                "    d.rgb = mix(d.rgb, s.rgb, s.a / (d.a + 0.0001));\n"
+                "    d.a *= opacity;\n"
+                "    gl_FragColor = d;\n"
+                "}",
+            2)
+            ->SetBlendFuncSeparate(GL_FUNC_ADD, GL_SRC_ALPHA,
+                                   GL_ONE_MINUS_SRC_ALPHA, GL_ZERO, GL_ONE);
 
         CompileAndRegScript<tTVPOGLRenderMethod_Script_BlendColor>(
             "AlphaBlend_SD",
@@ -4409,8 +4529,12 @@ public:
 
     void CopyTexture(tTVPOGLTexture2D *dst, tTVPOGLTexture2D *src,
                      const tTVPRect &rcsrc) {
-        if(GL::glCopyImageSubData && !src->IsCompressed &&
-           src->_scaleW == dst->_scaleW && src->_scaleH == dst->_scaleH &&
+        // RGBA textures are copied by drawing (below). The copy_image extension
+        // cannot be relied on for them: on some GLES drivers the copy silently
+        // does nothing, so the new texture shows whatever its memory held
+        // before. Other formats cannot be a render target and still need it.
+        if(dst->Format != TVPTextureFormat::RGBA && GL::glCopyImageSubData &&
+           !src->IsCompressed && src->_scaleW == dst->_scaleW && src->_scaleH == dst->_scaleH &&
            src->Format == dst->Format) {
             tTVPRect rc;
             rc.left = rcsrc.left * src->_scaleW + 0.5f;
@@ -4463,6 +4587,7 @@ public:
                                               maxx, miny, minx,
                                               maxy, maxx, maxy };
         CHECK_GL_ERROR_DEBUG();
+        src->SyncPixel();
         method->Apply();
         dst->AsTarget();
         float sw, sh;
@@ -4538,6 +4663,8 @@ public:
                               textures)) {
             return;
         }
+        if(reftar)
+            static_cast<tTVPOGLTexture2D *>(reftar)->SyncPixel();
 
         std::vector<GLVertexInfo> texlist;
         texlist.resize(textures.size() + (method->tar_as_src ? 1 : 0));
@@ -4675,6 +4802,8 @@ public:
         tTVPOGLTexture2D *tar = (tTVPOGLTexture2D *)_tar;
         if(_tar == reftar)
             reftar = nullptr;
+        if(reftar)
+            static_cast<tTVPOGLTexture2D *>(reftar)->SyncPixel();
         int ptcount = nTriangles * 3;
 
         std::vector<GLVertexInfo> texlist;
@@ -4937,6 +5066,7 @@ public:
 
     void BeginStencil(iTVPTexture2D *reftex) override {
         if(_CurrentFBOValid && _CurrentRenderTarget) {
+            _stencilTarget = _CurrentRenderTarget;
             glGetIntegerv(GL_RENDERBUFFER_BINDING, &_prevRenderBuffer);
             glBindRenderbuffer(GL_RENDERBUFFER, _stencil_FBO);
             bool recreateRenderBuffer = false;
@@ -4964,6 +5094,10 @@ public:
 
     void EndStencil() override {
         glDisable(GL_STENCIL_TEST);
+        if(!_stencilTarget)
+            return;
+        TVPSetRenderTarget(_stencilTarget);
+        _stencilTarget = 0;
         glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT,
                                   GL_RENDERBUFFER, 0);
         glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_STENCIL_ATTACHMENT,

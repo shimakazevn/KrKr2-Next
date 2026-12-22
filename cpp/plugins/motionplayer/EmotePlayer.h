@@ -12,7 +12,7 @@ namespace motion {
 
     class EmotePlayer : public Player {
     public:
-        explicit EmotePlayer(ResourceManager rm) : Player() {}
+        explicit EmotePlayer(ResourceManager rm) : Player(std::move(rm)) {}
 
         void initPhysics() {}
 

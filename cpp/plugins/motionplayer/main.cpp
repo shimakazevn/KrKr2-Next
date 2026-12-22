@@ -12,6 +12,8 @@
 #include "EmotePlayer.h"
 #include "Player.h"
 #include "SeparateLayerAdaptor.h"
+#include "visual/LayerIntf.h"
+#include "visual/LayerBitmapIntf.h"
 
 using namespace motion;
 using namespace TJS;
@@ -34,14 +36,7 @@ iTJSDispatch2 *ResolveLayerTreeOwnerBase(iTJSDispatch2 *base) {
 
 static iTJSDispatch2 *GetSeparateAdaptorRenderTarget(motion::SeparateLayerAdaptor *adaptor) {
     if(!adaptor) return nullptr;
-    auto *owner = adaptor->getOwner();
-    if(!owner) return nullptr;
-
-    // Ensure owner layer type is ltAlpha (not ltBinder) so Kirikiri compositor renders it!
-    tTJSVariant typeVal(static_cast<tjs_int>(2)); // ltAlpha = 2
-    owner->PropSet(TJS_MEMBERENSURE, TJS_W("type"), nullptr, &typeVal, owner);
-
-    return owner;
+    return adaptor->getOrCreateChildLayer();
 }
 
 static tjs_error SeparateLayerAdaptor_getWidth(tTJSVariant *r, tjs_int, tTJSVariant **,
@@ -89,6 +84,20 @@ static tjs_error SeparateLayerAdaptor_fillRect(tTJSVariant *r, tjs_int count, tT
     auto *adaptor = GetSeparateLayerAdaptorInstance(objthis);
     auto *target = GetSeparateAdaptorRenderTarget(adaptor);
     if(!target || count < 5) return TJS_E_INVALIDPARAM;
+    tTJSNI_BaseLayer *baseLayer = nullptr;
+    target->NativeInstanceSupport(TJS_NIS_GETINSTANCE, tTJSNC_Layer::ClassID,
+                                  (iTJSNativeInstance **)&baseLayer);
+    if(baseLayer && baseLayer->MainImage) {
+        tTVPRect rect(static_cast<tjs_int>(p[0]->AsInteger()),
+                      static_cast<tjs_int>(p[1]->AsInteger()),
+                      static_cast<tjs_int>(p[0]->AsInteger() + p[2]->AsInteger()),
+                      static_cast<tjs_int>(p[1]->AsInteger() + p[3]->AsInteger()));
+        baseLayer->MainImage->Fill(rect, static_cast<tjs_uint32>(p[4]->AsInteger()));
+        baseLayer->SetImageModified(true);
+        baseLayer->Update(rect);
+        if(r) r->Clear();
+        return TJS_S_OK;
+    }
     return target->FuncCall(0, TJS_W("fillRect"), nullptr, r, count, p, target);
 }
 
@@ -97,6 +106,28 @@ static tjs_error SeparateLayerAdaptor_operateRect(tTJSVariant *r, tjs_int count,
     auto *adaptor = GetSeparateLayerAdaptorInstance(objthis);
     auto *target = GetSeparateAdaptorRenderTarget(adaptor);
     if(!target || count < 9) return TJS_E_INVALIDPARAM;
+    tTJSNI_BaseLayer *dstLayer = nullptr;
+    target->NativeInstanceSupport(TJS_NIS_GETINSTANCE, tTJSNC_Layer::ClassID,
+                                  (iTJSNativeInstance **)&dstLayer);
+    iTJSDispatch2 *srcObj = p[2]->AsObjectNoAddRef();
+    tTJSNI_BaseLayer *srcLayer = nullptr;
+    if(srcObj) {
+        srcObj->NativeInstanceSupport(TJS_NIS_GETINSTANCE, tTJSNC_Layer::ClassID,
+                                      (iTJSNativeInstance **)&srcLayer);
+    }
+    if(dstLayer && dstLayer->MainImage && srcLayer && srcLayer->MainImage) {
+        tTVPRect srcRect(static_cast<tjs_int>(p[3]->AsInteger()),
+                         static_cast<tjs_int>(p[4]->AsInteger()),
+                         static_cast<tjs_int>(p[3]->AsInteger() + p[5]->AsInteger()),
+                         static_cast<tjs_int>(p[4]->AsInteger() + p[6]->AsInteger()));
+        dstLayer->OperateRect(static_cast<tjs_int>(p[0]->AsInteger()),
+                              static_cast<tjs_int>(p[1]->AsInteger()),
+                              srcLayer->MainImage, srcRect,
+                              static_cast<tTVPBlendOperationMode>(p[7]->AsInteger()),
+                              static_cast<tjs_int>(p[8]->AsInteger()));
+        if(r) r->Clear();
+        return TJS_S_OK;
+    }
     return target->FuncCall(0, TJS_W("operateRect"), nullptr, r, count, p, target);
 }
 
@@ -105,6 +136,13 @@ static tjs_error SeparateLayerAdaptor_getFace(tTJSVariant *r, tjs_int, tTJSVaria
     auto *adaptor = GetSeparateLayerAdaptorInstance(objthis);
     auto *target = GetSeparateAdaptorRenderTarget(adaptor);
     if(!target) { if(r) *r = tTJSVariant(static_cast<tjs_int>(0)); return TJS_S_OK; }
+    tTJSNI_BaseLayer *baseLayer = nullptr;
+    target->NativeInstanceSupport(TJS_NIS_GETINSTANCE, tTJSNC_Layer::ClassID,
+                                  (iTJSNativeInstance **)&baseLayer);
+    if(baseLayer) {
+        if(r) *r = tTJSVariant(static_cast<tjs_int>(baseLayer->GetFace()));
+        return TJS_S_OK;
+    }
     tTJSVariant value;
     const auto hr = target->PropGet(0, TJS_W("face"), nullptr, &value, target);
     if(r) *r = TJS_SUCCEEDED(hr) ? value : tTJSVariant(static_cast<tjs_int>(0));
@@ -116,6 +154,14 @@ static tjs_error SeparateLayerAdaptor_setFace(tTJSVariant *r, tjs_int count, tTJ
     auto *adaptor = GetSeparateLayerAdaptorInstance(objthis);
     auto *target = GetSeparateAdaptorRenderTarget(adaptor);
     if(!target || count < 1) return TJS_E_INVALIDPARAM;
+    tTJSNI_BaseLayer *baseLayer = nullptr;
+    target->NativeInstanceSupport(TJS_NIS_GETINSTANCE, tTJSNC_Layer::ClassID,
+                                  (iTJSNativeInstance **)&baseLayer);
+    if(baseLayer) {
+        baseLayer->SetFace(static_cast<tTVPDrawFace>(p[0]->AsInteger()));
+        if(r) r->Clear();
+        return TJS_S_OK;
+    }
     return target->PropSet(TJS_MEMBERENSURE, TJS_W("face"), nullptr, p[0], target);
 }
 
@@ -180,7 +226,9 @@ static tjs_error Player_setVariable(tTJSVariant *r, tjs_int count, tTJSVariant *
     auto *player = ncbInstanceAdaptor<motion::Player>::GetNativeInstance(objthis);
     if(!player) player = ncbInstanceAdaptor<motion::EmotePlayer>::GetNativeInstance(objthis);
     if(!player || count < 2) return TJS_E_INVALIDPARAM;
-    player->setVariable(ttstr(*p[0]), *p[1]);
+    tjs_real timeFrames = (count >= 3 && p[2]) ? p[2]->AsReal() : 0.0;
+    tjs_real easing = (count >= 4 && p[3]) ? p[3]->AsReal() : 0.0;
+    player->setVariable(ttstr(*p[0]), *p[1], timeFrames, easing);
     if(r) *r = tTJSVariant();
     return TJS_S_OK;
 }
@@ -326,7 +374,15 @@ static tjs_error Player_progress(tTJSVariant *, tjs_int count, tTJSVariant **p,
                                  iTJSDispatch2 *objthis) {
     auto *player = GetPlayerInstance(objthis);
     if(!player || count < 1) return TJS_E_INVALIDPARAM;
-    player->progress(static_cast<tjs_int>(p[0]->AsInteger()));
+    player->progress(static_cast<tjs_real>(p[0]->AsReal()));
+    return TJS_S_OK;
+}
+
+static tjs_error Player_skip(tTJSVariant *, tjs_int, tTJSVariant **,
+                             iTJSDispatch2 *objthis) {
+    auto *player = GetPlayerInstance(objthis);
+    if(!player) return TJS_E_INVALIDPARAM;
+    player->skip();
     return TJS_S_OK;
 }
 
@@ -334,6 +390,7 @@ static tjs_error Player_skipToSync(tTJSVariant *, tjs_int, tTJSVariant **,
                                    iTJSDispatch2 *objthis) {
     auto *player = GetPlayerInstance(objthis);
     if(!player) return TJS_E_INVALIDPARAM;
+    player->skip();
     player->skipToSync();
     return TJS_S_OK;
 }
@@ -439,24 +496,211 @@ static tjs_error Player_draw(tTJSVariant *, tjs_int count, tTJSVariant **p,
     return TJS_S_OK;
 }
 
+static tjs_error Player_setScale(tTJSVariant *, tjs_int count, tTJSVariant **p,
+                                 iTJSDispatch2 *objthis) {
+    auto *player = GetPlayerInstance(objthis);
+    if(player && count >= 1 && p && p[0]) {
+        player->setScale(static_cast<float>(p[0]->AsReal()));
+    }
+    return TJS_S_OK;
+}
+
+static tjs_error Player_setRotate(tTJSVariant *, tjs_int count, tTJSVariant **p,
+                                  iTJSDispatch2 *objthis) {
+    auto *player = GetPlayerInstance(objthis);
+    if(player && count >= 1 && p && p[0]) {
+        player->setRotate(static_cast<float>(p[0]->AsReal()));
+    }
+    return TJS_S_OK;
+}
+
+static tjs_error Player_getStorage(tTJSVariant *r, tjs_int, tTJSVariant **,
+                                   iTJSDispatch2 *objthis) {
+    auto *player = GetPlayerInstance(objthis);
+    if(r) *r = tTJSVariant(player ? player->getStorage() : ttstr());
+    return TJS_S_OK;
+}
+
+static tjs_error Player_setStorage(tTJSVariant *, tjs_int count, tTJSVariant **p,
+                                   iTJSDispatch2 *objthis) {
+    auto *player = GetPlayerInstance(objthis);
+    if(!player || count < 1) return TJS_E_INVALIDPARAM;
+    player->setStorage(ttstr(*p[0]));
+    return TJS_S_OK;
+}
+
+// Timeline & variable callbacks shared by Player and EmotePlayer
+static tjs_error Player_getVariableKeys(tTJSVariant *r, tjs_int, tTJSVariant **,
+                                        iTJSDispatch2 *objthis) {
+    auto *player = GetPlayerInstance(objthis);
+    if(r) {
+        *r = player ? player->getVariableKeys() : tTJSVariant();
+    }
+    return TJS_S_OK;
+}
+
+static tjs_error Player_getVariableFrameList(tTJSVariant *r, tjs_int count, tTJSVariant **p,
+                                             iTJSDispatch2 *objthis) {
+    auto *player = GetPlayerInstance(objthis);
+    if(!player || count < 1) return TJS_E_INVALIDPARAM;
+    if(r) *r = player->getVariableFrameList(ttstr(*p[0]));
+    return TJS_S_OK;
+}
+
+static tjs_error Player_getMainTimelineLabelList(tTJSVariant *r, tjs_int, tTJSVariant **,
+                                                 iTJSDispatch2 *objthis) {
+    auto *player = GetPlayerInstance(objthis);
+    if(r) *r = player ? player->getMainTimelineLabelList() : tTJSVariant();
+    return TJS_S_OK;
+}
+
+static tjs_error Player_getDiffTimelineLabelList(tTJSVariant *r, tjs_int, tTJSVariant **,
+                                                 iTJSDispatch2 *objthis) {
+    auto *player = GetPlayerInstance(objthis);
+    if(r) *r = player ? player->getDiffTimelineLabelList() : tTJSVariant();
+    return TJS_S_OK;
+}
+
+static tjs_error Player_getLoopTimelineLabelList(tTJSVariant *r, tjs_int, tTJSVariant **,
+                                                 iTJSDispatch2 *objthis) {
+    auto *player = GetPlayerInstance(objthis);
+    if(r) *r = player ? player->getLoopTimelineLabelList() : tTJSVariant();
+    return TJS_S_OK;
+}
+
+static tjs_error Player_getTimelineList(tTJSVariant *r, tjs_int, tTJSVariant **,
+                                        iTJSDispatch2 *objthis) {
+    auto *player = GetPlayerInstance(objthis);
+    if(r) *r = player ? player->getTimelineList() : tTJSVariant();
+    return TJS_S_OK;
+}
+
+static tjs_error Player_playTimeline(tTJSVariant *r, tjs_int count, tTJSVariant **p,
+                                     iTJSDispatch2 *objthis) {
+    auto *player = GetPlayerInstance(objthis);
+    if(!player || count < 1) return TJS_E_INVALIDPARAM;
+    tjs_int flags = (count >= 2 && p[1]) ? static_cast<tjs_int>(p[1]->AsInteger()) : 0;
+    player->playTimeline(ttstr(*p[0]), flags);
+    if(r) r->Clear();
+    return TJS_S_OK;
+}
+
+static tjs_error Player_setTimeline(tTJSVariant *r, tjs_int count, tTJSVariant **p,
+                                    iTJSDispatch2 *objthis) {
+    auto *player = GetPlayerInstance(objthis);
+    if(!player || count < 1) return TJS_E_INVALIDPARAM;
+    player->stopTimeline();
+    player->playTimeline(ttstr(*p[0]), 0);
+    if(r) r->Clear();
+    return TJS_S_OK;
+}
+
+static tjs_error Player_stopTimeline(tTJSVariant *r, tjs_int count, tTJSVariant **p,
+                                     iTJSDispatch2 *objthis) {
+    auto *player = GetPlayerInstance(objthis);
+    if(!player) return TJS_E_INVALIDPARAM;
+    ttstr label = (count >= 1 && p[0] && p[0]->Type() != tvtVoid) ? ttstr(*p[0]) : ttstr();
+    player->stopTimeline(label);
+    if(r) r->Clear();
+    return TJS_S_OK;
+}
+
+static tjs_error Player_fadeOutTimeline(tTJSVariant *r, tjs_int count, tTJSVariant **p,
+                                        iTJSDispatch2 *objthis) {
+    auto *player = GetPlayerInstance(objthis);
+    if(!player || count < 1) return TJS_E_INVALIDPARAM;
+    tjs_real timeFrames = (count >= 2 && p[1]) ? p[1]->AsReal() : 0.0;
+    tjs_real easing = (count >= 3 && p[2]) ? p[2]->AsReal() : 0.0;
+    player->fadeOutTimeline(ttstr(*p[0]), timeFrames, easing);
+    if(r) r->Clear();
+    return TJS_S_OK;
+}
+
+static tjs_error Player_setTimelineBlendRatio(tTJSVariant *r, tjs_int count, tTJSVariant **p,
+                                              iTJSDispatch2 *objthis) {
+    auto *player = GetPlayerInstance(objthis);
+    if(!player || count < 2) return TJS_E_INVALIDPARAM;
+    tjs_real ratio = p[1]->AsReal();
+    tjs_real timeFrames = (count >= 3 && p[2]) ? p[2]->AsReal() : 0.0;
+    tjs_real easing = (count >= 4 && p[3]) ? p[3]->AsReal() : 0.0;
+    player->setTimelineBlendRatio(ttstr(*p[0]), ratio, timeFrames, easing);
+    if(r) r->Clear();
+    return TJS_S_OK;
+}
+
+static tjs_error Player_getTimelineBlendRatio(tTJSVariant *r, tjs_int count, tTJSVariant **p,
+                                              iTJSDispatch2 *objthis) {
+    auto *player = GetPlayerInstance(objthis);
+    if(!player || count < 1) return TJS_E_INVALIDPARAM;
+    if(r) *r = tTJSVariant(player->getTimelineBlendRatio(ttstr(*p[0])));
+    return TJS_S_OK;
+}
+
+static tjs_error Player_isTimelinePlaying(tTJSVariant *r, tjs_int count, tTJSVariant **p,
+                                          iTJSDispatch2 *objthis) {
+    auto *player = GetPlayerInstance(objthis);
+    if(!player) {
+        if(r) *r = tTJSVariant(static_cast<tjs_int>(0));
+        return TJS_S_OK;
+    }
+    ttstr label = (count >= 1 && p[0] && p[0]->Type() != tvtVoid) ? ttstr(*p[0]) : ttstr();
+    if(r) *r = tTJSVariant(static_cast<tjs_int>(player->isTimelinePlaying(label) ? 1 : 0));
+    return TJS_S_OK;
+}
+
+static tjs_error Player_getLoopTimeline(tTJSVariant *r, tjs_int count, tTJSVariant **p,
+                                        iTJSDispatch2 *objthis) {
+    auto *player = GetPlayerInstance(objthis);
+    if(!player || count < 1) {
+        if(r) *r = tTJSVariant(static_cast<tjs_int>(0));
+        return TJS_S_OK;
+    }
+    if(r) *r = tTJSVariant(static_cast<tjs_int>(player->getLoopTimeline(ttstr(*p[0])) ? 1 : 0));
+    return TJS_S_OK;
+}
+
+static tjs_error Player_getAnimating(tTJSVariant *r, tjs_int, tTJSVariant **,
+                                     iTJSDispatch2 *objthis) {
+    auto *player = GetPlayerInstance(objthis);
+    if(r) *r = tTJSVariant(static_cast<tjs_int>(player && player->getAnimating() ? 1 : 0));
+    return TJS_S_OK;
+}
+
+static tjs_error EmotePlayer_noop(tTJSVariant *r, tjs_int, tTJSVariant **,
+                                  iTJSDispatch2 *) {
+    if(r) r->Clear();
+    return TJS_S_OK;
+}
+
 NCB_REGISTER_SUBCLASS_DELAY(Player) {
     NCB_CONSTRUCTOR(());
     NCB_PROPERTY_RAW_CALLBACK(useD3D, Player_getUseD3D, Player_setUseD3D, TJS_STATICMEMBER);
     NCB_PROPERTY_RAW_CALLBACK(enableD3D, Player_getEnableD3D, Player_setEnableD3D, TJS_STATICMEMBER);
     NCB_PROPERTY_RAW_CALLBACK_RO(playing, Player_getPlaying, 0);
     NCB_PROPERTY_RAW_CALLBACK_RO(allplaying, Player_getAllplaying, 0);
+    NCB_PROPERTY_RAW_CALLBACK(storage, Player_getStorage, Player_setStorage, 0);
     NCB_PROPERTY_RAW_CALLBACK(motion, Player_getMotion, Player_setMotion, 0);
     NCB_PROPERTY_RAW_CALLBACK(chara, Player_getChara, Player_setChara, 0);
     NCB_PROPERTY_RAW_CALLBACK(tickCount, Player_getTickCount, Player_setTickCount, 0);
     NCB_PROPERTY_RAW_CALLBACK(lastTime, Player_getLastTime, Player_setLastTime, 0);
     NCB_PROPERTY_RAW_CALLBACK(speed, Player_getSpeed, Player_setSpeed, 0);
     NCB_PROPERTY_RAW_CALLBACK(completionType, Player_getCompletionType, Player_setCompletionType, 0);
+    NCB_PROPERTY_RAW_CALLBACK_RO(variableKeys, Player_getVariableKeys, 0);
+    NCB_PROPERTY_RAW_CALLBACK(outline, EmotePlayer_noop, EmotePlayer_noop, 0);
+    NCB_PROPERTY_RAW_CALLBACK(colorWeight, EmotePlayer_noop, EmotePlayer_noop, 0);
+    NCB_PROPERTY_RAW_CALLBACK(onAction, EmotePlayer_noop, EmotePlayer_noop, 0);
+    NCB_PROPERTY_RAW_CALLBACK(tags, EmotePlayer_noop, EmotePlayer_noop, 0);
+    NCB_PROPERTY_RAW_CALLBACK(show, EmotePlayer_noop, EmotePlayer_noop, 0);
+    NCB_PROPERTY_RAW_CALLBACK(smoothing, EmotePlayer_noop, EmotePlayer_noop, 0);
     NCB_METHOD_RAW_CALLBACK(play, Player_play, 0);
     NCB_METHOD_RAW_CALLBACK(stop, Player_stop, 0);
     NCB_METHOD_RAW_CALLBACK(progress, Player_progress, 0);
+    NCB_METHOD_RAW_CALLBACK(skip, Player_skip, 0);
     NCB_METHOD_RAW_CALLBACK(skipToSync, Player_skipToSync, 0);
     NCB_METHOD_RAW_CALLBACK(setDrawAffineTranslateMatrix, Player_setDrawAffineTranslateMatrix, 0);
     NCB_METHOD_RAW_CALLBACK(setCoord, Player_setCoord, 0);
+    NCB_METHOD_RAW_CALLBACK(setRotate, Player_setRotate, 0);
+    NCB_METHOD_RAW_CALLBACK(setScale, Player_setScale, 0);
     NCB_METHOD_RAW_CALLBACK(contains, Player_contains, 0);
     NCB_METHOD_RAW_CALLBACK(getCommandList, Player_getCommandList, 0);
     NCB_METHOD_RAW_CALLBACK(getLayerMotion, Player_getLayerMotion, 0);
@@ -465,6 +709,11 @@ NCB_REGISTER_SUBCLASS_DELAY(Player) {
     NCB_METHOD_RAW_CALLBACK(draw, Player_draw, 0);
     NCB_METHOD_RAW_CALLBACK(setVariable, Player_setVariable, 0);
     NCB_METHOD_RAW_CALLBACK(getVariable, Player_getVariable, 0);
+    NCB_METHOD_RAW_CALLBACK(getVariableFrameList, Player_getVariableFrameList, 0);
+    NCB_METHOD_RAW_CALLBACK(setTimelineBlendRatio, Player_setTimelineBlendRatio, 0);
+    NCB_METHOD_RAW_CALLBACK(getTimelineBlendRatio, Player_getTimelineBlendRatio, 0);
+    NCB_METHOD_RAW_CALLBACK(fadeOutTimeline, Player_fadeOutTimeline, 0);
+    NCB_METHOD_RAW_CALLBACK(clone, EmotePlayer_noop, 0);
 }
 
 static tjs_error EmotePlayer_getMaskMode(tTJSVariant *r, tjs_int, tTJSVariant **, iTJSDispatch2 *objthis) {
@@ -483,34 +732,19 @@ static tjs_error EmotePlayer_getLoopTime(tTJSVariant *r, tjs_int, tTJSVariant **
     return TJS_S_OK;
 }
 
-// ------------------------------------------------------------------
-// Phase-1 stubs: the game's AffineSourceMotion calls these right
-// after constructing the player. Without them the member lookup
-// throws and the character is silently skipped. They return benign
-// defaults so the game flow completes; the static renderer replaces
-// the visual output.
-// ------------------------------------------------------------------
-static tjs_error EmotePlayer_getLabelList(tTJSVariant *r, tjs_int, tTJSVariant **,
-                                          iTJSDispatch2 *) {
-    // return an empty array of timeline labels
-    iTJSDispatch2 *array = TJSCreateArrayObject();
-    if(r) *r = tTJSVariant(array, array);
-    if(array) array->Release();
-    return TJS_S_OK;
-}
-
 static tjs_error EmotePlayer_getPlayingTimelineInfoList(tTJSVariant *r, tjs_int,
                                                         tTJSVariant **,
-                                                        iTJSDispatch2 *) {
-    iTJSDispatch2 *array = TJSCreateArrayObject();
-    if(r) *r = tTJSVariant(array, array);
-    if(array) array->Release();
-    return TJS_S_OK;
-}
-
-static tjs_error EmotePlayer_noop(tTJSVariant *r, tjs_int, tTJSVariant **,
-                                  iTJSDispatch2 *) {
-    if(r) r->Clear();
+                                                        iTJSDispatch2 *objthis) {
+    auto *player = GetPlayerInstance(objthis);
+    if(r) {
+        if(player) {
+            *r = player->getPlayingTimelineInfoList();
+        } else {
+            iTJSDispatch2 *array = TJSCreateArrayObject();
+            *r = tTJSVariant(array, array);
+            if(array) array->Release();
+        }
+    }
     return TJS_S_OK;
 }
 
@@ -531,18 +765,26 @@ NCB_REGISTER_SUBCLASS_DELAY(EmotePlayer) {
     // Reuse Player methods since EmotePlayer inherits from Player and GetPlayerInstance supports it
     NCB_PROPERTY_RAW_CALLBACK_RO(playing, Player_getPlaying, 0);
     NCB_PROPERTY_RAW_CALLBACK_RO(allplaying, Player_getAllplaying, 0);
-    NCB_PROPERTY_RAW_CALLBACK_RO(animating, Player_getPlaying, 0);
+    NCB_PROPERTY_RAW_CALLBACK_RO(animating, Player_getAnimating, 0);
     NCB_PROPERTY_RAW_CALLBACK_RO(loopTime, EmotePlayer_getLoopTime, 0);
+    NCB_PROPERTY_RAW_CALLBACK(storage, Player_getStorage, Player_setStorage, 0);
     NCB_PROPERTY_RAW_CALLBACK(motion, Player_getMotion, Player_setMotion, 0);
     NCB_PROPERTY_RAW_CALLBACK(chara, Player_getChara, Player_setChara, 0);
     NCB_PROPERTY_RAW_CALLBACK(tickCount, Player_getTickCount, Player_setTickCount, 0);
     NCB_PROPERTY_RAW_CALLBACK(lastTime, Player_getLastTime, Player_setLastTime, 0);
     NCB_PROPERTY_RAW_CALLBACK(speed, Player_getSpeed, Player_setSpeed, 0);
     NCB_PROPERTY_RAW_CALLBACK(completionType, Player_getCompletionType, Player_setCompletionType, 0);
+    NCB_PROPERTY_RAW_CALLBACK_RO(variableKeys, Player_getVariableKeys, 0);
+    NCB_PROPERTY_RAW_CALLBACK(outline, EmotePlayer_noop, EmotePlayer_noop, 0);
+    NCB_PROPERTY_RAW_CALLBACK(colorWeight, EmotePlayer_noop, EmotePlayer_noop, 0);
+    NCB_PROPERTY_RAW_CALLBACK(onAction, EmotePlayer_noop, EmotePlayer_noop, 0);
+    NCB_PROPERTY_RAW_CALLBACK(tags, EmotePlayer_noop, EmotePlayer_noop, 0);
+    NCB_PROPERTY_RAW_CALLBACK(show, EmotePlayer_noop, EmotePlayer_noop, 0);
+    NCB_PROPERTY_RAW_CALLBACK(smoothing, EmotePlayer_noop, EmotePlayer_noop, 0);
     NCB_METHOD_RAW_CALLBACK(play, Player_play, 0);
     NCB_METHOD_RAW_CALLBACK(stop, Player_stop, 0);
     NCB_METHOD_RAW_CALLBACK(progress, Player_progress, 0);
-    NCB_METHOD_RAW_CALLBACK(skip, Player_skipToSync, 0);
+    NCB_METHOD_RAW_CALLBACK(skip, Player_skip, 0);
     NCB_METHOD_RAW_CALLBACK(skipToSync, Player_skipToSync, 0);
     NCB_METHOD_RAW_CALLBACK(setDrawAffineTranslateMatrix, Player_setDrawAffineTranslateMatrix, 0);
     NCB_METHOD_RAW_CALLBACK(setCoord, Player_setCoord, 0);
@@ -554,18 +796,18 @@ NCB_REGISTER_SUBCLASS_DELAY(EmotePlayer) {
     NCB_METHOD_RAW_CALLBACK(draw, Player_draw, 0);
     NCB_METHOD_RAW_CALLBACK(setVariable, Player_setVariable, 0);
     NCB_METHOD_RAW_CALLBACK(getVariable, Player_getVariable, 0);
+    NCB_METHOD_RAW_CALLBACK(getVariableFrameList, Player_getVariableFrameList, 0);
 
-    // Phase-1 stubs (see comment above EmotePlayer_getLabelList)
-    NCB_METHOD_RAW_CALLBACK(getMainTimelineLabelList, EmotePlayer_getLabelList, 0);
-    NCB_METHOD_RAW_CALLBACK(getDiffTimelineLabelList, EmotePlayer_getLabelList, 0);
+    NCB_METHOD_RAW_CALLBACK(getMainTimelineLabelList, Player_getMainTimelineLabelList, 0);
+    NCB_METHOD_RAW_CALLBACK(getDiffTimelineLabelList, Player_getDiffTimelineLabelList, 0);
     NCB_METHOD_RAW_CALLBACK(getPlayingTimelineInfoList, EmotePlayer_getPlayingTimelineInfoList, 0);
-    NCB_METHOD_RAW_CALLBACK(getLoopTimeline, EmotePlayer_getLabelList, 0);
-    NCB_METHOD_RAW_CALLBACK(getLoopTimelineLabelList, EmotePlayer_getLabelList, 0);
-    NCB_METHOD_RAW_CALLBACK(getTimelineList, EmotePlayer_getLabelList, 0);
-    NCB_METHOD_RAW_CALLBACK(getTimelinePlaying, EmotePlayer_getLabelList, 0);
-    NCB_METHOD_RAW_CALLBACK(getPlayingTimelines, EmotePlayer_getLabelList, 0);
-    NCB_METHOD_RAW_CALLBACK(isTimelinePlaying, EmotePlayer_noop, 0);
-    NCB_METHOD_RAW_CALLBACK(timelinePlaying, EmotePlayer_noop, 0);
+    NCB_METHOD_RAW_CALLBACK(getLoopTimeline, Player_getLoopTimeline, 0);
+    NCB_METHOD_RAW_CALLBACK(getLoopTimelineLabelList, Player_getLoopTimelineLabelList, 0);
+    NCB_METHOD_RAW_CALLBACK(getTimelineList, Player_getTimelineList, 0);
+    NCB_METHOD_RAW_CALLBACK(getTimelinePlaying, Player_isTimelinePlaying, 0);
+    NCB_METHOD_RAW_CALLBACK(getPlayingTimelines, EmotePlayer_getPlayingTimelineInfoList, 0);
+    NCB_METHOD_RAW_CALLBACK(isTimelinePlaying, Player_isTimelinePlaying, 0);
+    NCB_METHOD_RAW_CALLBACK(timelinePlaying, Player_isTimelinePlaying, 0);
     NCB_METHOD_RAW_CALLBACK(getTimeline, EmotePlayer_noop, 0);
     NCB_METHOD_RAW_CALLBACK(initPhysics, EmotePlayer_noop, 0);
     NCB_METHOD_RAW_CALLBACK(setColor, EmotePlayer_noop, 0);
@@ -574,15 +816,19 @@ NCB_REGISTER_SUBCLASS_DELAY(EmotePlayer) {
     NCB_METHOD_RAW_CALLBACK(stopWind, EmotePlayer_noop, 0);
     NCB_METHOD_RAW_CALLBACK(serialize, EmotePlayer_serialize, 0);
     NCB_METHOD_RAW_CALLBACK(unserialize, EmotePlayer_noop, 0);
-    NCB_METHOD_RAW_CALLBACK(stopTimeline, EmotePlayer_noop, 0);
-    NCB_METHOD_RAW_CALLBACK(setTimeline, EmotePlayer_noop, 0);
-    NCB_METHOD_RAW_CALLBACK(playTheLoopTimeline, EmotePlayer_noop, 0);
-    NCB_METHOD_RAW_CALLBACK(playTimeline, EmotePlayer_noop, 0);
+    NCB_METHOD_RAW_CALLBACK(stopTimeline, Player_stopTimeline, 0);
+    NCB_METHOD_RAW_CALLBACK(setTimeline, Player_setTimeline, 0);
+    NCB_METHOD_RAW_CALLBACK(playTheLoopTimeline, Player_playTimeline, 0);
+    NCB_METHOD_RAW_CALLBACK(playTimeline, Player_playTimeline, 0);
+    NCB_METHOD_RAW_CALLBACK(setTimelineBlendRatio, Player_setTimelineBlendRatio, 0);
+    NCB_METHOD_RAW_CALLBACK(getTimelineBlendRatio, Player_getTimelineBlendRatio, 0);
+    NCB_METHOD_RAW_CALLBACK(fadeOutTimeline, Player_fadeOutTimeline, 0);
+    NCB_METHOD_RAW_CALLBACK(clone, EmotePlayer_noop, 0);
     NCB_METHOD_RAW_CALLBACK(getSnapshot, EmotePlayer_noop, 0);
     NCB_METHOD_RAW_CALLBACK(getScenePointData, EmotePlayer_noop, 0);
     // _drawAffine members (called every frame before draw)
-    NCB_METHOD_RAW_CALLBACK(setRotate, EmotePlayer_noop, 0);
-    NCB_METHOD_RAW_CALLBACK(setScale, EmotePlayer_noop, 0);
+    NCB_METHOD_RAW_CALLBACK(setRotate, Player_setRotate, 0);
+    NCB_METHOD_RAW_CALLBACK(setScale, Player_setScale, 0);
     NCB_METHOD_RAW_CALLBACK(setMeshDivisionRatio, EmotePlayer_noop, 0);
     NCB_METHOD_RAW_CALLBACK(setBustScale, EmotePlayer_noop, 0);
     NCB_METHOD_RAW_CALLBACK(setHairScale, EmotePlayer_noop, 0);

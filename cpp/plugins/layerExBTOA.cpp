@@ -397,6 +397,38 @@ clipAlphaRect(tTJSVariant *result, tjs_int numparams, tTJSVariant **param, iTJSD
     }
     if (w <= 0 || h <= 0) return TJS_E_INVALIDPARAM;
 
+    tTJSVariant dstChildHolder;
+    {
+        iTJSDispatch2 *lc = getLayerClass();
+        tTJSVariant hasImg;
+        if (lc && TJS_SUCCEEDED(lc->PropGet(0, TJS_W("hasImage"), &hasImageHint, &hasImg, dst)) &&
+            hasImg.AsInteger() == 0) {
+            tTJSVariant childrenVar;
+            if (TJS_SUCCEEDED(lc->PropGet(0, TJS_W("children"), nullptr, &childrenVar, dst)) &&
+                childrenVar.Type() == tvtObject && childrenVar.AsObjectNoAddRef()) {
+                iTJSDispatch2 *children = childrenVar.AsObjectNoAddRef();
+                tTJSVariant countVar;
+                if (TJS_SUCCEEDED(children->PropGet(0, TJS_W("count"), nullptr, &countVar, children))) {
+                    tjs_int cnt = static_cast<tjs_int>(countVar.AsInteger());
+                    for (tjs_int i = 0; i < cnt; ++i) {
+                        tTJSVariant chVar;
+                        if (TJS_SUCCEEDED(children->PropGetByNum(0, i, &chVar, children)) &&
+                            chVar.Type() == tvtObject && chVar.AsObjectNoAddRef()) {
+                            tTJSVariant chHasImg;
+                            if (TJS_SUCCEEDED(lc->PropGet(0, TJS_W("hasImage"), &hasImageHint, &chHasImg,
+                                                          chVar.AsObjectNoAddRef())) &&
+                                chHasImg.AsInteger() != 0) {
+                                dstChildHolder = chVar;
+                                dst = dstChildHolder.AsObjectNoAddRef();
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     iTJSDispatch2 *layerClass = GetSrcDstLayerInfo(src, siw, sih, spitch, sbuf,
                                                    dst, dl, dt, diw, dih, dpitch, dbuf);
     {

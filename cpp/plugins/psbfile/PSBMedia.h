@@ -27,6 +27,13 @@ namespace PSB {
     void SetPSBMediaCacheBudget(size_t maxEntries, size_t maxBytes);
     PSBMedia *GetGlobalPSBMedia();
 
+    bool DecompressRLPixel(const uint8_t *inputData, size_t inputSize,
+                           uint8_t *outputData, size_t outputSize,
+                           size_t align);
+    bool DecompressRLPixel(const std::vector<uint8_t> &input,
+                           std::vector<uint8_t> &output,
+                           size_t align);
+
     class PSBMedia : public iTVPStorageMedia {
     public:
         PSBMedia();

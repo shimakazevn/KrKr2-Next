@@ -187,6 +187,13 @@ extern void TVPLoadWEBP(void *formatdata, void *callbackdata,
                         tTJSBinaryStream *src, tjs_int keyidx,
                         tTVPGraphicLoadMode mode);
 
+extern void TVPLoadAVIF(void *formatdata, void *callbackdata,
+                        tTVPGraphicSizeCallback sizecallback,
+                        tTVPGraphicScanLineCallback scanlinecallback,
+                        tTVPMetaInfoPushCallback metainfopushcallback,
+                        tTJSBinaryStream *src, tjs_int keyidx,
+                        tTVPGraphicLoadMode mode);
+
 extern void TVPLoadBPG(void *formatdata, void *callbackdata,
                        tTVPGraphicSizeCallback sizecallback,
                        tTVPGraphicScanLineCallback scanlinecallback,
@@ -217,6 +224,8 @@ extern void TVPLoadHeaderJXR(void *formatdata, tTJSBinaryStream *src,
 extern void TVPLoadHeaderTLG(void *formatdata, tTJSBinaryStream *src,
                              iTJSDispatch2 **dic);
 extern void TVPLoadHeaderWEBP(void *formatdata, tTJSBinaryStream *src,
+                              iTJSDispatch2 **dic);
+extern void TVPLoadHeaderAVIF(void *formatdata, tTJSBinaryStream *src,
                               iTJSDispatch2 **dic);
 extern void TVPLoadHeaderBPG(void *formatdata, tTJSBinaryStream *src,
                              iTJSDispatch2 **dic);

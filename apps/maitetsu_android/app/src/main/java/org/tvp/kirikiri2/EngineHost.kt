@@ -1,0 +1,34 @@
+package org.tvp.kirikiri2
+
+import android.content.Context
+import android.view.Surface
+
+/** The engine, see platforms/android/cpp/game_host_jni.cpp. All calls belong to the main thread. */
+object EngineHost {
+    const val STARTING = 1
+    const val RUNNING = 2
+    const val FAILED = 3
+
+    const val POINTER_DOWN = 1
+    const val POINTER_MOVE = 2
+    const val POINTER_UP = 3
+    const val BACK = 8
+
+    init {
+        System.loadLibrary("engine_api")
+    }
+
+    /** Starts opening the game in the background; false when that is impossible. */
+    external fun open(context: Context, gamePath: String, writablePath: String, cachePath: String,
+                      width: Int, height: Int): Boolean
+    /** Makes a part of the container file readable as path. */
+    external fun embed(path: String, container: String, offset: Long, size: Long)
+    external fun startupState(): Int
+    /** Runs one frame on the engine's thread; false once the game has ended. */
+    external fun tick(deltaMs: Int): Boolean
+    external fun frameRendered(): Boolean
+    external fun setPaused(paused: Boolean)
+    external fun setSurface(surface: Surface?, width: Int, height: Int)
+    external fun input(type: Int, pointer: Int, x: Float, y: Float, dx: Float, dy: Float, timeMicros: Long)
+    external fun lastError(): String
+}

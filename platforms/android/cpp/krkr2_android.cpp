@@ -54,6 +54,7 @@ JNIEnv* krkr_GetJNIEnv() {
 static ANativeWindow* g_native_window = nullptr;
 static uint32_t g_surface_width = 0;
 static uint32_t g_surface_height = 0;
+static uint32_t g_surface_generation = 0;  // counts the surfaces set so far
 static std::mutex g_surface_mutex;
 
 // ---------------------------------------------------------------------------
@@ -109,11 +110,14 @@ extern "C" JNIEXPORT jint JNI_OnLoad(JavaVM* vm, void* reserved) {
 // Sets the Android Surface (from SurfaceTexture) as the render target.
 // ---------------------------------------------------------------------------
 
-extern "C" JNIEXPORT void JNICALL
-Java_org_github_krkr2_flutter_1engine_1bridge_FlutterEngineBridgePlugin_nativeSetSurface(
-    JNIEnv* env, jobject /* thiz */, jobject surface, jint width, jint height) {
-
+uint32_t krkr_GetSurfaceGeneration() {
     std::lock_guard<std::mutex> lock(g_surface_mutex);
+    return g_surface_generation;
+}
+
+void krkr_SetSurface(JNIEnv* env, jobject surface, jint width, jint height) {
+    std::lock_guard<std::mutex> lock(g_surface_mutex);
+    ++g_surface_generation;
 
     // Release previous window if any
     if (g_native_window) {
@@ -138,6 +142,12 @@ Java_org_github_krkr2_flutter_1engine_1bridge_FlutterEngineBridgePlugin_nativeSe
 }
 
 extern "C" JNIEXPORT void JNICALL
+Java_org_github_krkr2_flutter_1engine_1bridge_FlutterEngineBridgePlugin_nativeSetSurface(
+    JNIEnv* env, jobject /* thiz */, jobject surface, jint width, jint height) {
+    krkr_SetSurface(env, surface, width, height);
+}
+
+extern "C" JNIEXPORT void JNICALL
 Java_org_github_krkr2_flutter_1engine_1bridge_FlutterEngineBridgePlugin_nativeDetachSurface(
     JNIEnv* /* env */, jobject /* thiz */) {
 
@@ -157,10 +167,7 @@ Java_org_github_krkr2_flutter_1engine_1bridge_FlutterEngineBridgePlugin_nativeDe
 // needs a Context (storage paths, font enumeration, etc.)
 // ---------------------------------------------------------------------------
 
-extern "C" JNIEXPORT void JNICALL
-Java_org_github_krkr2_flutter_1engine_1bridge_FlutterEngineBridgePlugin_nativeSetApplicationContext(
-    JNIEnv* env, jobject /* thiz */, jobject context) {
-
+void krkr_SetApplicationContext(JNIEnv* env, jobject context) {
     std::lock_guard<std::mutex> lock(g_context_mutex);
 
     // Release previous global ref if any
@@ -175,4 +182,10 @@ Java_org_github_krkr2_flutter_1engine_1bridge_FlutterEngineBridgePlugin_nativeSe
     } else {
         LOGW("nativeSetApplicationContext: null context passed");
     }
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_org_github_krkr2_flutter_1engine_1bridge_FlutterEngineBridgePlugin_nativeSetApplicationContext(
+    JNIEnv* env, jobject /* thiz */, jobject context) {
+    krkr_SetApplicationContext(env, context);
 }

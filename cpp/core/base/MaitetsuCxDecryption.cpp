@@ -451,6 +451,12 @@ void MaitetsuCxExtractionFilter(tTVPXP3ExtractionFilterInfo *info) {
             else if (buf[0] == 'B' && buf[1] == 'M') is_unencrypted = true;
             else if (buf[0] == 0xFF && buf[1] == 0xFE) is_unencrypted = true; // UTF-16 LE
             else if (buf[0] == 0xEF && buf[1] == 0xBB && buf[2] == 0xBF) is_unencrypted = true; // UTF-8 BOM
+            // LZ4 frame magic: E-mote PSB files in emotedx.xp3 are LZ4-wrapped, NOT CxEncrypted
+            else if (buf[0] == 0x04 && buf[1] == 0x22 && buf[2] == 0x4D && buf[3] == 0x18) is_unencrypted = true;
+            // MDF (FreeMote encrypted PSB variant) - also not CxEncrypted
+            else if (buf[0] == 'm' && buf[1] == 'd' && buf[2] == 'f' && buf[3] == 0x00) is_unencrypted = true;
+            // Kirikiri Sound Loop Information (.sli) header (#2.00)
+            else if (buf[0] == '#' && buf[1] == '2' && buf[2] == '.') is_unencrypted = true;
         }
         
         std::lock_guard<std::mutex> lock(s_map_mutex);

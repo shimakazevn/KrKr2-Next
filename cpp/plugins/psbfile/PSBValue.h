@@ -88,7 +88,7 @@ namespace PSB {
     class IPSBCollection;
     class IPSBChild : public IPSBValue {
     public:
-        std::shared_ptr<IPSBCollection> parent;
+        std::weak_ptr<IPSBCollection> parent;
 
         std::string path;
     };
@@ -107,7 +107,7 @@ namespace PSB {
 
     class IPSBSingleton {
     public:
-        std::vector<std::shared_ptr<IPSBCollection>> parents;
+        std::vector<std::weak_ptr<IPSBCollection>> parents;
     };
 
     struct PSBNull : IPSBValue {

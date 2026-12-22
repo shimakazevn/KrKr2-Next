@@ -431,8 +431,13 @@ public:
             TVPGetLocallyAccessibleName(TVPNormalizeStorageName(to)));
         if(fromFile.length() && toFile.length()) {
             const std::string &ff = fromFile.AsNarrowStdString();
-            r = TVPCopyFile(ff, toFile.AsNarrowStdString());
-            TVPDeleteFile(ff);
+            const std::string &tf = toFile.AsNarrowStdString();
+            r = TVPRenameFile(ff, tf);
+            if(!r && TVPCopyFile(ff, tf)) {
+                // e.g. another volume; keep the source unless it was copied
+                r = true;
+                TVPDeleteFile(ff);
+            }
             if(!r) {
                 ttstr mes;
                 TVPAddLog(ttstr(TJS_W("moveFile : ")) + fromFile + ", " +

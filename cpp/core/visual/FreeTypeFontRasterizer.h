@@ -5,14 +5,20 @@
 #include "tjsCommHead.h"
 #include "CharacterData.h"
 #include "FontRasterizer.h"
+#include <vector>
 
 class FreeTypeFontRasterizer : public FontRasterizer {
     tjs_int RefCount;
     class tFreeTypeFace *Face; //!< Faceオブジェクト
-    class tFreeTypeFace *FaceFallback = nullptr;
+    std::vector<class tFreeTypeFace *> FallbackFaces;
+    bool FallbackFacesLoaded = false;
     class tTVPNativeBaseBitmap *LastBitmap;
     tTVPFont CurrentFont;
-    void ApplyFallbackFace();
+    void ApplyFontStyle(class tFreeTypeFace *face) const;
+    void LoadFallbackFaces();
+    void ClearFaces();
+    //! The face that contains the character; Face when there is none.
+    class tFreeTypeFace *SelectFace(tjs_char ch);
 
 public:
     FreeTypeFontRasterizer();

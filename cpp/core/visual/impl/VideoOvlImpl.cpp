@@ -19,6 +19,8 @@
 #include "LayerBitmapIntf.h"
 #include "SysInitIntf.h"
 #include "StorageImpl.h"
+#include "ScriptMgnIntf.h"
+#include "DrawDevice.h"
 #include "krmovie.h"
 #include "PluginImpl.h"
 #include "WaveImpl.h" // for DirectSound attenuate <-> TVP volume
@@ -129,6 +131,87 @@ void tTJSNI_VideoOverlay::Invalidate() {
     EventQueue.Deallocate();
 }
 //---------------------------------------------------------------------------
+void tTJSNI_VideoOverlay::EnsureOverlayLayer(long videoW, long videoH) {
+    if(OverlayLayerObj &&
+       OverlayLayerObj->IsValid(0, nullptr, nullptr, OverlayLayerObj) == TJS_S_TRUE &&
+       OverlayLayer) {
+        return;
+    }
+    DestroyOverlayLayer();
+    if(!Window || !Window->GetDrawDevice())
+        return;
+    tTJSNI_BaseLayer *pri = Window->GetDrawDevice()->GetPrimaryLayer();
+    if(!pri || !Window->GetOwnerNoAddRef() || !pri->GetOwnerNoAddRef())
+        return;
+
+    iTJSDispatch2 *global = TVPGetScriptDispatch();
+    if(!global)
+        return;
+    tTJSVariant layerClassVar;
+    global->PropGet(0, TJS_W("Layer"), nullptr, &layerClassVar, global);
+    global->Release();
+    if(layerClassVar.Type() != tvtObject || layerClassVar.AsObjectNoAddRef() == nullptr)
+        return;
+
+    tTJSVariant ctorArgs[2] = {
+        tTJSVariant(Window->GetOwnerNoAddRef(), Window->GetOwnerNoAddRef()),
+        tTJSVariant(pri->GetOwnerNoAddRef(), pri->GetOwnerNoAddRef())
+    };
+    tTJSVariant *ctorArgv[] = { &ctorArgs[0], &ctorArgs[1] };
+    iTJSDispatch2 *newLayer = nullptr;
+    if(TJS_FAILED(layerClassVar.AsObjectNoAddRef()->CreateNew(
+           0, nullptr, nullptr, &newLayer, 2, ctorArgv,
+           layerClassVar.AsObjectNoAddRef())) || !newLayer) {
+        return;
+    }
+
+    tTJSNI_BaseLayer *layerInst = nullptr;
+    newLayer->NativeInstanceSupport(TJS_NIS_GETINSTANCE, tTJSNC_Layer::ClassID,
+                                    (iTJSNativeInstance **)&layerInst);
+    if(!layerInst) {
+        newLayer->Release();
+        return;
+    }
+
+    OverlayLayerObj = newLayer;
+    OverlayLayer = layerInst;
+    OverlayLayer->SetType(ltOpaque);
+    OverlayLayer->SetHitThreshold(256);
+    OverlayLayer->SetAbsoluteOrderMode(true);
+    OverlayLayer->SetAbsoluteOrderIndex(0x3FFFFFFF);
+    if(videoW > 0 && videoH > 0)
+        OverlayLayer->SetImageSize(videoW, videoH);
+    UpdateOverlayLayerGeometry();
+    OverlayLayer->SetVisible(Visible);
+}
+//---------------------------------------------------------------------------
+void tTJSNI_VideoOverlay::UpdateOverlayLayerGeometry() {
+    if(!OverlayLayer)
+        return;
+    tjs_int w = Rect.get_width();
+    tjs_int h = Rect.get_height();
+    if(w <= 0)
+        w = (tjs_int)OverlayLayer->GetImageWidth();
+    if(h <= 0)
+        h = (tjs_int)OverlayLayer->GetImageHeight();
+    OverlayLayer->SetPosition(Rect.left, Rect.top);
+    if(w > 0 && h > 0)
+        OverlayLayer->SetSize(w, h);
+}
+//---------------------------------------------------------------------------
+void tTJSNI_VideoOverlay::DestroyOverlayLayer() {
+    if(OverlayLayerObj) {
+        if(OverlayLayerObj->IsValid(0, nullptr, nullptr, OverlayLayerObj) == TJS_S_TRUE) {
+            try {
+                OverlayLayerObj->FuncCall(0, TJS_W("invalidate"), nullptr, nullptr, 0, nullptr, OverlayLayerObj);
+            } catch(...) {}
+        }
+        OverlayLayerObj->Release();
+        OverlayLayerObj = nullptr;
+    }
+    OverlayLayer = nullptr;
+}
+//---------------------------------------------------------------------------
 void tTJSNI_VideoOverlay::Open(const ttstr &_name) {
     // open
 
@@ -190,42 +273,33 @@ void tTJSNI_VideoOverlay::Open(const ttstr &_name) {
                 GetVideoLayerObject(EventQueue.GetOwner(), istream,
                                     name.c_str(), ext.c_str(), size,
                                     &VideoOverlay);
-            else if(Mode == vomMixer)
-                GetMixingVideoOverlayObject(EventQueue.GetOwner(), istream,
-                                            name.c_str(), ext.c_str(), size,
-                                            &VideoOverlay);
-            else if(Mode == vomMFEVR)
-                GetMFVideoOverlayObject(EventQueue.GetOwner(), istream,
-                                        name.c_str(), ext.c_str(), size,
-                                        &VideoOverlay);
             else
-                GetVideoOverlayObject(EventQueue.GetOwner(), istream,
-                                      name.c_str(), ext.c_str(), size,
-                                      &VideoOverlay);
+                GetVideoLayerObject(EventQueue.GetOwner(), istream,
+                                    name.c_str(), ext.c_str(), size,
+                                    &VideoOverlay);
         }
-        if((Mode == vomOverlay) || (Mode == vomMixer) || (Mode == vomMFEVR)) {
-            ResetOverlayParams();
-        } else { // set font and back buffer to layerVideo
-            long width, height;
-            long size;
+        {
+            long width = 0, height = 0;
             VideoOverlay->GetVideoSize(&width, &height);
 
-            if(width <= 0 || height <= 0)
+            if(Mode == vomLayer && (width <= 0 || height <= 0))
                 TVPThrowExceptionMessage(TVPErrorInKrMovieDLL,
                                          (const tjs_char *)TVPInvalidVideoSize);
 
-            size = width * height * 4;
-            if(Bitmap[0] != nullptr)
-                delete Bitmap[0];
-            if(Bitmap[1] != nullptr)
-                delete Bitmap[1];
-            Bitmap[0] = new tTVPBaseTexture(width, height, 32);
-            Bitmap[1] = new tTVPBaseTexture(width, height, 32);
-#if 0
-			BmpBits[0] = static_cast<BYTE*>(Bitmap[0]->GetBitmap()->GetScanLine( Bitmap[0]->GetBitmap()->GetHeight()-1 ));
-			BmpBits[1] = static_cast<BYTE*>(Bitmap[1]->GetBitmap()->GetScanLine( Bitmap[1]->GetBitmap()->GetHeight()-1 ));
-#endif
-            VideoOverlay->SetVideoBuffer(Bitmap[0], Bitmap[1], size);
+            if(width > 0 && height > 0) {
+                long bufSize = width * height * 4;
+                if(Bitmap[0] != nullptr)
+                    delete Bitmap[0];
+                if(Bitmap[1] != nullptr)
+                    delete Bitmap[1];
+                Bitmap[0] = new tTVPBaseTexture(width, height, 32);
+                Bitmap[1] = new tTVPBaseTexture(width, height, 32);
+                VideoOverlay->SetVideoBuffer(Bitmap[0], Bitmap[1], bufSize);
+            }
+            if((Mode == vomOverlay) || (Mode == vomMixer) || (Mode == vomMFEVR)) {
+                ResetOverlayParams();
+                EnsureOverlayLayer(width, height);
+            }
         }
     } catch(...) {
         if(istream)
@@ -268,6 +342,7 @@ void tTJSNI_VideoOverlay::Close() {
 
     Bitmap[0] = Bitmap[1] = nullptr;
     BmpBits[0] = BmpBits[1] = nullptr;
+    DestroyOverlayLayer();
 }
 //---------------------------------------------------------------------------
 void tTJSNI_VideoOverlay::Shutdown() {
@@ -285,6 +360,7 @@ void tTJSNI_VideoOverlay::Shutdown() {
             VideoOverlay->Release();
             VideoOverlay = nullptr;
         }
+        DestroyOverlayLayer();
     } catch(...) {
         CanDeliverEvents = c;
         throw;
@@ -380,6 +456,7 @@ void tTJSNI_VideoOverlay::SetRectangleToVideoOverlay() {
                   ttstr(r) + TJS_W(",") + ttstr(b) + TJS_W(")"));
         //	RECT rect = {l + ofsx, t + ofsy, r + ofsx, b + ofsy};
         VideoOverlay->SetRect(l + ofsx, t + ofsy, r + ofsx, b + ofsy);
+        UpdateOverlayLayerGeometry();
     }
 }
 //---------------------------------------------------------------------------
@@ -461,6 +538,8 @@ void tTJSNI_VideoOverlay::SetVisible(bool b) {
                 Layer2->SetVisible(Visible);
         } else {
             VideoOverlay->SetVisible(Visible);
+            if(OverlayLayer)
+                OverlayLayer->SetVisible(Visible);
         }
     }
 }
@@ -540,6 +619,7 @@ void tTJSNI_VideoOverlay::WndProc(NativeEvent &ev) {
                                     if(Bitmap[0]) { delete Bitmap[0]; Bitmap[0] = nullptr; }
                                     if(Bitmap[1]) { delete Bitmap[1]; Bitmap[1] = nullptr; }
                                     BmpBits[0] = BmpBits[1] = nullptr;
+                                    DestroyOverlayLayer();
                                 }
                             }
                             break;
@@ -632,29 +712,45 @@ void tTJSNI_VideoOverlay::WndProc(NativeEvent &ev) {
                                     Rewind();
                                     IsPrepare = false;
                                 }
-                            } else if(Mode == vomMixer && Status == ssPlay) {
+                            } else if((Mode == vomOverlay || Mode == vomMixer || Mode == vomMFEVR) &&
+                                      Status == ssPlay) {
                                 int frame = GetFrame();
                                 if((!IsPrepare) && (SegLoopEndFrame > 0) &&
                                    (frame >= SegLoopEndFrame)) {
                                     SetFrame(SegLoopStartFrame > 0
                                                  ? SegLoopStartFrame
                                                  : 0);
-                                    FirePeriodEvent(perSegLoop); // fire period
-                                                                 // event by
-                                                                 // segment loop
-                                                                 // rewind
+                                    FirePeriodEvent(perSegLoop);
                                     return;
                                 }
-                                VideoOverlay->PresentVideoImage();
+                                long width = 0, height = 0;
+                                VideoOverlay->GetVideoSize(&width, &height);
+                                if(width > 0 && height > 0) {
+                                    if(!Bitmap[0] || !Bitmap[1]) {
+                                        if(Bitmap[0]) delete Bitmap[0];
+                                        if(Bitmap[1]) delete Bitmap[1];
+                                        Bitmap[0] = new tTVPBaseTexture(width, height, 32);
+                                        Bitmap[1] = new tTVPBaseTexture(width, height, 32);
+                                        VideoOverlay->SetVideoBuffer(Bitmap[0], Bitmap[1], width * height * 4);
+                                    }
+                                    EnsureOverlayLayer(width, height);
+                                    tTVPBaseTexture *buff = VideoOverlay->GetFrontBuffer();
+                                    if(buff && OverlayLayer) {
+                                        if((long)OverlayLayer->GetImageWidth() != width ||
+                                           (long)OverlayLayer->GetImageHeight() != height) {
+                                            OverlayLayer->SetImageSize(width, height);
+                                            UpdateOverlayLayerGeometry();
+                                        }
+                                        OverlayLayer->AssignMainImage(buff);
+                                        OverlayLayer->SetVisible(Visible);
+                                        OverlayLayer->Update();
+                                    }
+                                }
                                 FireFrameUpdateEvent(frame);
-                                // Send period event ?
                                 if(EventFrame >= 0 && !IsEventPast &&
                                    frame >= EventFrame) {
                                     EventFrame = -1;
-                                    FirePeriodEvent(
-                                        perPeriod); // fire period
-                                                    // event by
-                                                    // setPeriodEvent()
+                                    FirePeriodEvent(perPeriod);
                                 }
                             }
                             break;
@@ -1117,6 +1213,8 @@ tjs_int tTJSNI_VideoOverlay::GetOriginalWidth() {
 //---------------------------------------------------------------------------
 tjs_int tTJSNI_VideoOverlay::GetOriginalHeight() {
     // retrieve original (coded in the video stream) height size
+    if(!VideoOverlay)
+        return 0;
 
     long width, height;
     VideoOverlay->GetVideoSize(&width, &height);

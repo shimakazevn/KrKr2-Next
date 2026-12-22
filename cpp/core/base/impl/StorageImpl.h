@@ -36,8 +36,16 @@ void TVPGetLocalFileListAt(
 //---------------------------------------------------------------------------
 // tTVPLocalFileStream
 //---------------------------------------------------------------------------
+// Makes a byte range of another file, such as an archive inside the app's own
+// package, readable under a path of its own. A real file at that path wins.
+// To be called before the game is opened.
+void TVPAddEmbeddedFile(const std::string &path, const std::string &container,
+                        tjs_int64 offset, tjs_int64 size);
+
 class tTVPLocalFileStream : public tTJSBinaryStream {
     int Handle;
+    tjs_int64 Offset = 0; // of an embedded file in its container
+    tjs_int64 Length = -1; // of an embedded file, -1 for a real one
     tTVPMemoryStream *MemBuffer = nullptr;
     ttstr FileName;
 
