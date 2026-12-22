@@ -194,7 +194,18 @@ final class GameViewController: UIViewController, UIDocumentPickerDelegate {
         // A message box of the engine waits in a nested run loop, which calls this again.
         guard active, !inTick else { return }
         inTick = true
-        defer { inTick = false }
+        let now = link.timestamp
+        // Not in here: UIKit shows nothing new before this call returns, so a box that the
+        // engine opens would stay invisible while the engine waits for its answer.
+        RunLoop.main.perform(inModes: [.common]) { [weak self] in
+            guard let self else { return }
+            self.step(now)
+            self.inTick = false
+        }
+    }
+
+    private func step(_ now: CFTimeInterval) {
+        guard active else { return }
         if phase == .starting {
             switch engine.state {
             case .starting: return
@@ -207,8 +218,8 @@ final class GameViewController: UIViewController, UIDocumentPickerDelegate {
             }
         }
         guard phase == .running else { return }
-        let delta = lastFrame == 0 ? 16 : (link.timestamp - lastFrame) * 1000
-        lastFrame = link.timestamp
+        let delta = lastFrame == 0 ? 16 : (now - lastFrame) * 1000
+        lastFrame = now
         if !engine.tick(milliseconds: UInt32(min(max(delta, 1), 100))) {
             // The game was closed from its own menu.
             if engine.lastError.contains("terminat") { exit(0) }
