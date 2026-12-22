@@ -9,6 +9,7 @@
 // Base Layer Bitmap implementation
 //---------------------------------------------------------------------------
 #include <vector>
+#include <cmath>
 
 #include "tjsCommHead.h"
 
@@ -167,7 +168,7 @@ tjs_uint32 iTVPBaseBitmap::GetPoint(tjs_int x, tjs_int y) const {
     if(x < 0 || y < 0 || x >= (tjs_int)GetWidth() || y >= (tjs_int)GetHeight())
         TVPThrowExceptionMessage(TVPOutOfRectangle);
 
-    return Bitmap->GetPoint(x, y);
+    return GetTexture()->GetPoint(x, y);
 #if 0
 	if(Is32BPP())
 		return  *( (const tjs_uint32*)GetScanLine(y) + x); // 32bpp
@@ -181,7 +182,7 @@ bool iTVPBaseBitmap::SetPoint(tjs_int x, tjs_int y, tjs_uint32 value) {
     if(x < 0 || y < 0 || x >= (tjs_int)GetWidth() || y >= (tjs_int)GetHeight())
         TVPThrowExceptionMessage(TVPOutOfRectangle);
 
-    Bitmap->SetPoint(x, y, TVP_REVRGB(value));
+    GetTexture()->SetPoint(x, y, TVP_REVRGB(value));
 #if 0
 	if(Is32BPP())
 		*( (tjs_uint32*)GetScanLineForWrite(y) + x) = value; // 32bpp
@@ -200,10 +201,10 @@ bool iTVPBaseBitmap::SetPointMain(tjs_int x, tjs_int y, tjs_uint32 color) {
     if(x < 0 || y < 0 || x >= (tjs_int)GetWidth() || y >= (tjs_int)GetHeight())
         TVPThrowExceptionMessage(TVPOutOfRectangle);
 
-    tjs_uint32 clr = Bitmap->GetPoint(x, y);
+    tjs_uint32 clr = GetTexture()->GetPoint(x, y);
     clr &= 0xff000000;
     clr += TVP_REVRGB(color) & 0xffffff;
-    Bitmap->SetPoint(x, y, clr);
+    GetTexture()->SetPoint(x, y, clr);
 
     return true;
 }
@@ -217,10 +218,10 @@ bool iTVPBaseBitmap::SetPointMask(tjs_int x, tjs_int y, tjs_int mask) {
     if(x < 0 || y < 0 || x >= (tjs_int)GetWidth() || y >= (tjs_int)GetHeight())
         TVPThrowExceptionMessage(TVPOutOfRectangle);
 
-    tjs_uint32 clr = Bitmap->GetPoint(x, y);
+    tjs_uint32 clr = GetTexture()->GetPoint(x, y);
     clr &= 0x00ffffff;
     clr += (mask & 0xff) << 24;
-    Bitmap->SetPoint(x, y, clr);
+    GetTexture()->SetPoint(x, y, clr);
 
     return true;
 }
@@ -312,6 +313,9 @@ bool iTVPBaseBitmap::Fill(tTVPRect rect, tjs_uint32 value) {
     if(Is32BPP())
         value = TVP_REVRGB(value);
 
+    if(rect.left == 0 && rect.top == 0 && rect.right == (tjs_int)GetWidth() &&
+       rect.bottom == (tjs_int)GetHeight())
+        DropCover(); // nothing of it stays visible
     static iTVPRenderMethod *method =
         TVPGetRenderManager()->GetRenderMethod("FillARGB");
     static int paramid = method->EnumParameterID("color");
@@ -1524,7 +1528,8 @@ bool iTVPBaseBitmap::Blt(tjs_int x, tjs_int y, const iTVPBaseBitmap *ref,
     // Convert source texture if it comes from a different render manager.
     iTVPRenderManager *src_mgr = const_cast<iTVPBaseBitmap*>(
         static_cast<const iTVPBaseBitmap*>(ref))->GetRenderManager();
-    iTVPTexture2D *src_tex_raw = ref->GetTexture();
+    const bool cover = ref->Covered && ref != this && mgr == src_mgr;
+    iTVPTexture2D *src_tex_raw = cover ? ref->Cover.Texture : ref->GetTexture();
     iTVPTexture2D *converted_src = nullptr;
     if (mgr != src_mgr) {
         tjs_uint sw = ref->GetWidth();
@@ -1541,6 +1546,22 @@ bool iTVPBaseBitmap::Blt(tjs_int x, tjs_int y, const iTVPBaseBitmap *ref,
     tRenderTexRectArray::Element src_tex[] = { tRenderTexRectArray::Element(
         src_tex_raw, refrect) };
     iTVPTexture2D *reftex = GetTexture();
+    if(cover) {
+        // the texture outlives this call even if the cover gets dropped
+        tTVPPointD points[3], dst[6], src[6];
+        for(int i = 0; i < 3; i++) {
+            points[i].x = ref->Cover.Points[i].x + rect.left - refrect.left;
+            points[i].y = ref->Cover.Points[i].y + rect.top - refrect.top;
+        }
+        TVPMakeQuad(dst, src, points, ref->Cover.Rect);
+        tRenderTexQuadArray::Element elm[] = { tRenderTexQuadArray::Element(
+            src_tex_raw, src) };
+        mgr->OperateTriangles(rmethod, 2,
+                              GetTextureForRender(rmethod->IsBlendTarget(),
+                                                  &rect),
+                              reftex, rect, dst, tRenderTexQuadArray(elm));
+        return true;
+    }
     mgr->OperateRect(rmethod,
                      GetTextureForRender(rmethod->IsBlendTarget(), &rect),
                      reftex, rect, tRenderTexRectArray(src_tex));
@@ -4038,6 +4059,35 @@ void tTVPBaseBitmap::PartialAffineBlt(PartialAffineBltParam *param)
 #endif
 }
 //---------------------------------------------------------------------------
+void TVPMakeQuad(tTVPPointD *dst, tTVPPointD *src, const tTVPPointD *points,
+                 const tTVPRect &rect) {
+    const double l = rect.left, t = rect.top, r = rect.right, b = rect.bottom;
+    dst[0] = points[0], src[0] = { l, t };
+    dst[1] = dst[3] = points[1], src[1] = src[3] = { r, t };
+    dst[2] = dst[4] = points[2], src[2] = src[4] = { l, b };
+    dst[5] = { points[1].x - points[0].x + points[2].x,
+               points[1].y - points[0].y + points[2].y };
+    src[5] = { r, b };
+}
+//---------------------------------------------------------------------------
+// true if the parallelogram contains the whole area (0, 0) - (w, h)
+static bool IsQuadCovering(const tTVPPointD *p, double w, double h) {
+    const double ux = p[1].x - p[0].x, uy = p[1].y - p[0].y;
+    const double vx = p[2].x - p[0].x, vy = p[2].y - p[0].y;
+    const double det = ux * vy - uy * vx;
+    if(!(std::fabs(det) > 1e-6))
+        return false;
+    for(int i = 0; i < 4; i++) {
+        const double x = ((i & 1) ? w : 0) - p[0].x;
+        const double y = ((i & 2) ? h : 0) - p[0].y;
+        const double s = (x * vy - y * vx) / det;
+        const double t = (ux * y - uy * x) / det;
+        if(!(s >= 0 && s <= 1 && t >= 0 && t <= 1))
+            return false;
+    }
+    return true;
+}
+//---------------------------------------------------------------------------
 bool iTVPBaseBitmap::AffineBlt(tTVPRect destrect, const iTVPBaseBitmap *ref,
                                tTVPRect refrect, const tTVPPointD *points_in,
                                tTVPBBBltMethod method, tjs_int opa,
@@ -4065,6 +4115,19 @@ bool iTVPBaseBitmap::AffineBlt(tTVPRect destrect, const iTVPBaseBitmap *ref,
 
     if(destrect.left >= destrect.right || destrect.top >= destrect.bottom)
         return false; // not drawable
+
+    if(method == bmCopy && opa == 255 && !hda && ref != this && Is32BPP() &&
+       ref->Is32BPP() && destrect.left == 0 && destrect.top == 0 &&
+       destrect.right == (tjs_int)GetWidth() &&
+       destrect.bottom == (tjs_int)GetHeight() &&
+       !TVPIsSoftwareRenderManager() &&
+       IsQuadCovering(points_in, destrect.right, destrect.bottom)) {
+        // nothing of the old picture or the clear color would stay visible
+        SetCover(ref->GetTexture(), refrect, points_in);
+        if(updaterect)
+            *updaterect = destrect;
+        return true;
+    }
 
     if(clear) {
         if(hda)

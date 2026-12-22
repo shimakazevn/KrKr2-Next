@@ -138,6 +138,11 @@ extern tjs_int TVPGetProcessorNum();
 // iTVPBaseBitmap
 //---------------------------------------------------------------------------
 class tTVPNativeBaseBitmap;
+// the two triangles (LT RT LB, RT LB RB) that draw rect to the parallelogram
+// given by its LT, RT and LB corners
+void TVPMakeQuad(tTVPPointD *dst, tTVPPointD *src, const tTVPPointD *points,
+                 const tTVPRect &rect);
+//---------------------------------------------------------------------------
 class iTVPBaseBitmap : public tTVPNativeBaseBitmap {
 public:
     // void operator =(const iTVPBaseBitmap & rhs) { Assign(rhs); }

@@ -480,7 +480,7 @@ tTVPNativeBaseBitmap::tTVPNativeBaseBitmap(const tTVPNativeBaseBitmap &r) {
     TVPInializeFontRasterizers();
     // TVPFontRasterizer->AddRef(); TODO
 
-    Bitmap = r.Bitmap;
+    Bitmap = r.GetTexture();
     if(Bitmap)
         Bitmap->AddRef();
 
@@ -492,12 +492,53 @@ tTVPNativeBaseBitmap::tTVPNativeBaseBitmap(const tTVPNativeBaseBitmap &r) {
 }
 //---------------------------------------------------------------------------
 tTVPNativeBaseBitmap::~tTVPNativeBaseBitmap() {
+    DropCover();
     if(Bitmap)
         Bitmap->Release();
     if(PrerenderedFont)
         PrerenderedFont->Release();
 
     // TVPFontRasterizer->Release(); TODO
+}
+//---------------------------------------------------------------------------
+void tTVPNativeBaseBitmap::SetCover(iTVPTexture2D *tex, const tTVPRect &rect,
+                                    const tTVPPointD *points) {
+    tex->AddRef(); // before DropCover: it may be the same one
+    DropCover();
+    Cover.Texture = tex;
+    Cover.Rect = rect;
+    for(int i = 0; i < 3; i++)
+        Cover.Points[i] = points[i];
+    Covered = true;
+}
+//---------------------------------------------------------------------------
+bool tTVPNativeBaseBitmap::DropCover() const {
+    if(!Covered)
+        return false;
+    Covered = false;
+    Cover.Texture->Release();
+    Cover.Texture = nullptr;
+    return true;
+}
+//---------------------------------------------------------------------------
+void tTVPNativeBaseBitmap::DrawCover() const {
+    // the public face of the bitmap does not change here
+    auto *self = const_cast<tTVPNativeBaseBitmap *>(this);
+    Covered = false;
+    iTVPTexture2D *tex = Cover.Texture;
+    Cover.Texture = nullptr;
+    self->IndependNoCopy();
+    tTVPPointD dst[6], src[6];
+    TVPMakeQuad(dst, src, Cover.Points, Cover.Rect);
+    iTVPRenderManager *mgr = TVPGetRenderManager();
+    tRenderTexQuadArray::Element elm[] = { tRenderTexQuadArray::Element(tex,
+                                                                        src) };
+    mgr->OperateTriangles(mgr->GetRenderMethod(255, false, bmCopy), 2, Bitmap,
+                          nullptr,
+                          tTVPRect(0, 0, (tjs_int)Bitmap->GetWidth(),
+                                   (tjs_int)Bitmap->GetHeight()),
+                          dst, tRenderTexQuadArray(elm));
+    tex->Release();
 }
 //---------------------------------------------------------------------------
 tjs_uint tTVPNativeBaseBitmap::GetWidth() const { return Bitmap->GetWidth(); }
@@ -520,8 +561,10 @@ void tTVPNativeBaseBitmap::SetSize(tjs_uint w, tjs_uint h, bool keepimage) {
     if(Bitmap->GetWidth() != w || Bitmap->GetHeight() != h) {
         // create a new bitmap and copy existing bitmap
         iTVPTexture2D *newbitmap;
+        if(!keepimage)
+            DropCover();
         if(keepimage)
-            newbitmap = GetRenderManager()->CreateTexture2D(w, h, Bitmap);
+            newbitmap = GetRenderManager()->CreateTexture2D(w, h, GetTexture());
         else
             newbitmap = GetRenderManager()->CreateTexture2D(
                 nullptr, 0, w, h, Bitmap->GetFormat());
@@ -557,6 +600,7 @@ void tTVPNativeBaseBitmap::SetSize(tjs_uint w, tjs_uint h, bool keepimage) {
 //---------------------------------------------------------------------------
 void tTVPNativeBaseBitmap::SetSizeAndImageBuffer(tTVPBitmap *bmp) {
     // create a new bitmap and copy existing bitmap
+    DropCover();
     iTVPTexture2D *newbitmap = GetRenderManager()->CreateTexture2D(bmp);
     Bitmap->Release();
     Bitmap = newbitmap;
@@ -588,16 +632,21 @@ bool tTVPNativeBaseBitmap::Is8BPP() const {
     return Bitmap->GetFormat() == TVPTextureFormat::Gray;
 }
 
-bool tTVPNativeBaseBitmap::IsOpaque() const { return Bitmap->IsOpaque(); }
+bool tTVPNativeBaseBitmap::IsOpaque() const {
+    return !Covered && Bitmap->IsOpaque(); // a drawn texture never is
+}
 
 //---------------------------------------------------------------------------
 bool tTVPNativeBaseBitmap::Assign(const tTVPNativeBaseBitmap &rhs) {
-    if(this == &rhs || Bitmap == rhs.Bitmap)
+    if(this == &rhs)
+        return false;
+    iTVPTexture2D *tex = rhs.GetTexture();
+    if(!DropCover() && Bitmap == tex)
         return false;
 
+    tex->AddRef();
     Bitmap->Release();
-    Bitmap = rhs.Bitmap;
-    Bitmap->AddRef();
+    Bitmap = tex;
 
     Font = rhs.Font;
     FontChanged = true; // informs internal font information is invalidated
@@ -607,12 +656,15 @@ bool tTVPNativeBaseBitmap::Assign(const tTVPNativeBaseBitmap &rhs) {
 //---------------------------------------------------------------------------
 bool tTVPNativeBaseBitmap::AssignBitmap(const tTVPNativeBaseBitmap &rhs) {
     // assign only bitmap
-    if(this == &rhs || Bitmap == rhs.Bitmap)
+    if(this == &rhs)
+        return false;
+    iTVPTexture2D *tex = rhs.GetTexture();
+    if(!DropCover() && Bitmap == tex)
         return false;
 
+    tex->AddRef();
     Bitmap->Release();
-    Bitmap = rhs.Bitmap;
-    Bitmap->AddRef();
+    Bitmap = tex;
 
     // font information are not copyed
     FontChanged = true; // informs internal font information is invalidated
@@ -620,12 +672,13 @@ bool tTVPNativeBaseBitmap::AssignBitmap(const tTVPNativeBaseBitmap &rhs) {
     return true;
 }
 bool tTVPNativeBaseBitmap::AssignTexture(iTVPTexture2D *tex) {
-    if(Bitmap == tex)
+    if(!Covered && Bitmap == tex)
         return false;
 
+    tex->AddRef(); // before DropCover, which may hold the last reference
+    DropCover();
     Bitmap->Release();
     Bitmap = tex; // CreateTexture2D(bmp);
-    Bitmap->AddRef();
 
     // font information are not copyed
     FontChanged = true; // informs internal font information is invalidated
@@ -634,7 +687,7 @@ bool tTVPNativeBaseBitmap::AssignTexture(iTVPTexture2D *tex) {
 }
 //---------------------------------------------------------------------------
 const void *tTVPNativeBaseBitmap::GetScanLine(tjs_uint l) const {
-    return Bitmap->GetScanLineForRead(l);
+    return GetTexture()->GetScanLineForRead(l);
 }
 //---------------------------------------------------------------------------
 void *tTVPNativeBaseBitmap::GetScanLineForWrite(tjs_uint l) {
@@ -650,6 +703,8 @@ tjs_int tTVPNativeBaseBitmap::GetPitchBytes() const {
 //---------------------------------------------------------------------------
 void tTVPNativeBaseBitmap::Independ() {
     // sever Bitmap's image sharing
+    if(Covered)
+        DrawCover();
     if(Bitmap->IsIndependent() && !Bitmap->IsStatic())
         return;
     iTVPTexture2D *newb = GetRenderManager()->CreateTexture2D(
@@ -661,6 +716,7 @@ void tTVPNativeBaseBitmap::Independ() {
 //---------------------------------------------------------------------------
 void tTVPNativeBaseBitmap::IndependNoCopy() {
     // indepent the bitmap, but not to copy the original bitmap
+    DropCover();
     if(!Bitmap->IsStatic() && Bitmap->IsIndependent())
         return;
     Recreate();
@@ -672,6 +728,7 @@ void tTVPNativeBaseBitmap::Recreate() {
 }
 //---------------------------------------------------------------------------
 void tTVPNativeBaseBitmap::Recreate(tjs_uint w, tjs_uint h, tjs_uint bpp) {
+    DropCover();
     Bitmap->Release();
     Bitmap = GetRenderManager()->CreateTexture2D(
         nullptr, 0, w, h,
@@ -680,6 +737,8 @@ void tTVPNativeBaseBitmap::Recreate(tjs_uint w, tjs_uint h, tjs_uint bpp) {
 }
 
 bool tTVPNativeBaseBitmap::IsIndependent() const {
+    if(Covered)
+        DrawCover();
     return Bitmap->IsIndependent() && !Bitmap->IsStatic();
 }
 //---------------------------------------------------------------------------

@@ -150,7 +150,11 @@ public:
     [[nodiscard]] bool IsIndependent() const;
 
     /* other utilities */
-    [[nodiscard]] iTVPTexture2D *GetTexture() const { return Bitmap; }
+    [[nodiscard]] iTVPTexture2D *GetTexture() const {
+        if(Covered)
+            DrawCover();
+        return Bitmap;
+    }
     virtual iTVPTexture2D *GetTextureForRender(bool isBlendTarget,
                                                const tTVPRect *rc);
     void CompactGPUCache();
@@ -254,6 +258,25 @@ public:
 protected:
     // tTVPBitmap *Bitmap;
     iTVPTexture2D *Bitmap;
+
+    // A picture that covers this whole bitmap and is not drawn into Bitmap
+    // yet. Games move full screen pictures with one affineCopy per frame, and
+    // composing them needs only the original. As long as Covered is set,
+    // Bitmap holds nothing valid; everybody who needs it goes through
+    // GetTexture(), which draws the picture first.
+    struct tCover {
+        iTVPTexture2D *Texture = nullptr; // referenced while Covered
+        tTVPRect Rect; // source area
+        tTVPPointD Points[3]; // where its corners go: LT, RT, LB
+    };
+    mutable bool Covered = false;
+    mutable tCover Cover;
+
+    void SetCover(iTVPTexture2D *tex, const tTVPRect &rect,
+                  const tTVPPointD *points);
+    // forgets the picture without drawing it; false if there is none
+    bool DropCover() const;
+    void DrawCover() const;
 
 public:
     void operator=(const tTVPNativeBaseBitmap &rhs) { Assign(rhs); }
