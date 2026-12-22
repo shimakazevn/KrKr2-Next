@@ -184,8 +184,14 @@ bool EngineLoop::HandleInputEvent(const EngineInputEvent& event) {
             HandleTextInput(event);
             return true;
         case kEngineInputBack:
-            // Treat "Back" as Escape key press
-            HandleKeyDown(event);
+            // "Back" is a click of the right mouse button, which every screen
+            // of a KAG game takes as cancel. Not all of them know Escape.
+            {
+                EngineInputEvent click = event;
+                click.button = 1;
+                HandlePointerDown(click);
+                HandlePointerUp(click);
+            }
             return true;
         default:
             spdlog::warn("EngineLoop::HandleInputEvent: unknown event type {}",
@@ -205,6 +211,10 @@ void EngineLoop::HandlePointerDown(const EngineInputEvent& event) {
     // Update cached cursor position for Layer.cursorX/cursorY queries
     if (win->GetForm())
         win->GetForm()->UpdateCursorPos(x, y);
+
+    // A mouse always arrives at a place before it is pressed there, and some
+    // menus open on that. A finger does not, so say it.
+    TVPPostInputEvent(new tTVPOnMouseMoveInputEvent(win, x, y, shift));
 
     // Map button index: 0=left, 1=right, 2=middle (matches tTVPMouseButton)
     tTVPMouseButton mb = mbLeft;
@@ -323,11 +333,6 @@ void EngineLoop::HandleKeyDown(const EngineInputEvent& event) {
     if (!win) return;
 
     tjs_uint key = static_cast<tjs_uint>(event.key_code);
-
-    // For BACK button, map to VK_ESCAPE
-    if (event.type == kEngineInputBack) {
-        key = 0x1B; // VK_ESCAPE
-    }
 
     const uint32_t shift = ConvertModifiers(event.modifiers);
 

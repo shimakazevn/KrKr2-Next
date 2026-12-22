@@ -714,6 +714,46 @@ void TVPExecuteStorage(const ttstr &name, tTJSVariant *result,
 #include <fstream>
 #include <tjsByteCodeLoader.h>
 #include "AffineMatrixNative.h"
+
+// The photo mode of Maitetsu was made for a mouse and for Direct3D.
+static void TVPFixPhotoMode(const ttstr &storage) {
+    ttstr name = TVPExtractStorageName(storage);
+    name.ToLowerCase();
+    if(name != TJS_W("lose_extra.tjs"))
+        return;
+    try {
+        TVPExecuteScript(ttstr(TJS_W(
+            "if (typeof global.ExtraStandModePanel != 'undefined' &&"
+            "    typeof global._touch_onEditAreaClick == 'undefined') {"
+            "  global._touch_onEditAreaClick = ExtraStandModePanel.onEditAreaClick;"
+            // choosing a character by a tap reads the screen back from Direct3D
+            "  ExtraStandModePanel.onEditAreaClick = function(x, y) {"
+            "    if (window.isD3D) return (global._touch_onEditAreaClick incontextof this)(...);"
+            "  };"
+            // the scenario switches the right click off here; without a mouse Back must leave
+            "  global._touch_leavePhotoMode = function {"
+            "    if (kag.rightClickEnabled || !kag.inStable || !kag.panelLayer ||"
+            "        typeof kag.panelLayer.onEditAreaClick == 'undefined') return false;"
+            "    kag.process('standmode.ks', '*back');"
+            "    return true;"
+            "  } incontextof global;"
+            "  global._touch_showAction = ExtraStandModePanel.showAction;"
+            "  ExtraStandModePanel.showAction = function {"
+            "    if (kag.rightClickHook.find(global._touch_leavePhotoMode) < 0)"
+            "      kag.rightClickHook.add(global._touch_leavePhotoMode);"
+            "    return (global._touch_showAction incontextof this)(...);"
+            "  };"
+            "  global._touch_onMouseDown = ExtraStandModePanel.onMouseDown;"
+            "  ExtraStandModePanel.onMouseDown = function(x, y, button) {"
+            "    if (button == mbRight && global._touch_leavePhotoMode()) return;"
+            "    return (global._touch_onMouseDown incontextof this)(...);"
+            "  };"
+            "}")));
+    } catch(const eTJS &e) {
+        spdlog::warn("photo mode: not adapted to touch: {}",
+                     e.GetMessage().AsStdString());
+    }
+}
 //---------------------------------------------------------------------------
 static void TVPExecuteStorageBody(const ttstr &name, iTJSDispatch2 *context,
                                   tTJSVariant *result, bool isexpression,
@@ -723,8 +763,10 @@ void TVPExecuteStorage(const ttstr &name, iTJSDispatch2 *context,
                        tTJSVariant *result, bool isexpression,
                        const tjs_char *modestr) {
     TVPExecuteStorageBody(name, context, result, isexpression, modestr);
-    if(!isexpression)
+    if(!isexpression) {
         TVPReplaceAffineMatrixClass(name, context);
+        TVPFixPhotoMode(name);
+    }
 }
 
 static void TVPExecuteStorageBody(const ttstr &name, iTJSDispatch2 *context,

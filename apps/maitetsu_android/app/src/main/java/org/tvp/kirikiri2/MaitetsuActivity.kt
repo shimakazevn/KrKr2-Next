@@ -9,6 +9,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Environment
 import android.os.Process
+import android.os.SystemClock
 import android.provider.DocumentsContract
 import android.provider.Settings
 import android.util.Log
@@ -57,7 +58,7 @@ class MaitetsuActivity : KR2Activity(), SurfaceHolder.Callback, Choreographer.Fr
         }
         if (Build.VERSION.SDK_INT >= 33) {
             onBackInvokedDispatcher.registerOnBackInvokedCallback(
-                OnBackInvokedDispatcher.PRIORITY_DEFAULT) { askToQuit() }
+                OnBackInvokedDispatcher.PRIORITY_DEFAULT) { goBack() }
         }
         surfaceView = SurfaceView(this)
         surfaceView.holder.addCallback(this)
@@ -431,7 +432,14 @@ class MaitetsuActivity : KR2Activity(), SurfaceHolder.Callback, Choreographer.Fr
     }
 
     @Deprecated("Deprecated in Java")
-    override fun onBackPressed() = askToQuit() // up to Android 12
+    override fun onBackPressed() = goBack() // up to Android 12
+
+    /** Back is the game's own "back" (the right mouse button on a PC); it never ends the game. */
+    private fun goBack() {
+        if (running) EngineHost.input(EngineHost.BACK, 0, surfaceView.width / 2f,
+            surfaceView.height / 2f, 0f, 0f, SystemClock.uptimeMillis() * 1000)
+        else askToQuit()
+    }
 
     private fun askToQuit() {
         if (dialog?.isShowing == true) return
