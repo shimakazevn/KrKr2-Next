@@ -268,12 +268,14 @@ protected:
         iTVPTexture2D *Texture = nullptr; // referenced while Covered
         tTVPRect Rect; // source area
         tTVPPointD Points[3]; // where its corners go: LT, RT, LB
+        // Only the colors are replaced, Bitmap still holds the alpha channel.
+        bool KeepAlpha = false;
     };
     mutable bool Covered = false;
     mutable tCover Cover;
 
     void SetCover(iTVPTexture2D *tex, const tTVPRect &rect,
-                  const tTVPPointD *points);
+                  const tTVPPointD *points, bool keepalpha = false);
 
     // Characters drawn to this bitmap that are not in Bitmap yet. Message
     // windows draw every character to the front and the back page in turn, and

@@ -1528,7 +1528,8 @@ bool iTVPBaseBitmap::Blt(tjs_int x, tjs_int y, const iTVPBaseBitmap *ref,
     // Convert source texture if it comes from a different render manager.
     iTVPRenderManager *src_mgr = const_cast<iTVPBaseBitmap*>(
         static_cast<const iTVPBaseBitmap*>(ref))->GetRenderManager();
-    const bool cover = ref->Covered && ref != this && mgr == src_mgr;
+    const bool cover = ref->Covered && !ref->Cover.KeepAlpha && ref != this &&
+        mgr == src_mgr;
     iTVPTexture2D *src_tex_raw = cover ? ref->Cover.Texture : ref->GetTexture();
     iTVPTexture2D *converted_src = nullptr;
     if (mgr != src_mgr) {
@@ -1545,6 +1546,25 @@ bool iTVPBaseBitmap::Blt(tjs_int x, tjs_int y, const iTVPBaseBitmap *ref,
 
     tRenderTexRectArray::Element src_tex[] = { tRenderTexRectArray::Element(
         src_tex_raw, refrect) };
+    if(method == bmCopy && opa == 255 && hda && mgr == src_mgr && ref != this &&
+       !TVPIsSoftwareRenderManager() && rect.left == 0 && rect.top == 0 &&
+       rect.right == bmpw && rect.bottom == bmph) {
+        // Windows are composed of several full screen layers of which each hides
+        // all below it: only the last one gets drawn this way.
+        tTVPPointD points[3] = { { 0.0, 0.0 },
+                                 { (double)bmpw, 0.0 },
+                                 { 0.0, (double)bmph } };
+        tTVPRect from = refrect;
+        if(cover) {
+            for(int i = 0; i < 3; i++) {
+                points[i].x = ref->Cover.Points[i].x - refrect.left;
+                points[i].y = ref->Cover.Points[i].y - refrect.top;
+            }
+            from = ref->Cover.Rect;
+        }
+        SetCover(src_tex_raw, from, points, true);
+        return true;
+    }
     iTVPTexture2D *reftex = GetTexture();
     if(cover) {
         // the texture outlives this call even if the cover gets dropped

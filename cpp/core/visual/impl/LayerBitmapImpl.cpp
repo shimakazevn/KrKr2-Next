@@ -502,9 +502,12 @@ tTVPNativeBaseBitmap::~tTVPNativeBaseBitmap() {
 }
 //---------------------------------------------------------------------------
 void tTVPNativeBaseBitmap::SetCover(iTVPTexture2D *tex, const tTVPRect &rect,
-                                    const tTVPPointD *points) {
+                                    const tTVPPointD *points, bool keepalpha) {
     tex->AddRef(); // before DropDeferred: it may be the same one
+    if(keepalpha && (!Glyphs.empty() || (Covered && !Cover.KeepAlpha)))
+        DrawDeferred(); // its alpha channel is still needed
     DropDeferred();
+    Cover.KeepAlpha = keepalpha;
     Cover.Texture = tex;
     Cover.Rect = rect;
     for(int i = 0; i < 3; i++)
@@ -553,13 +556,17 @@ void tTVPNativeBaseBitmap::DrawDeferred() const {
     Covered = false;
     iTVPTexture2D *tex = Cover.Texture;
     Cover.Texture = nullptr;
-    self->IndependNoCopy();
+    const bool keepalpha = Cover.KeepAlpha;
+    if(keepalpha)
+        self->Independ();
+    else
+        self->IndependNoCopy();
     tTVPPointD dst[6], src[6];
     TVPMakeQuad(dst, src, Cover.Points, Cover.Rect);
     iTVPRenderManager *mgr = TVPGetRenderManager();
     tRenderTexQuadArray::Element elm[] = { tRenderTexQuadArray::Element(tex,
                                                                         src) };
-    mgr->OperateTriangles(mgr->GetRenderMethod(255, false, bmCopy), 2, Bitmap,
+    mgr->OperateTriangles(mgr->GetRenderMethod(255, keepalpha, bmCopy), 2, Bitmap,
                           nullptr,
                           tTVPRect(0, 0, (tjs_int)Bitmap->GetWidth(),
                                    (tjs_int)Bitmap->GetHeight()),
