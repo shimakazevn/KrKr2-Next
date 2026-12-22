@@ -1,0 +1,80 @@
+diff --git a/src/compiler/translator/Compiler.h b/src/compiler/translator/Compiler.h
+--- a/src/compiler/translator/Compiler.h
++++ b/src/compiler/translator/Compiler.h
+@@ -190,6 +190,12 @@
+     AdvancedBlendEquations getAdvancedBlendEquations() const { return mAdvancedBlendEquations; }
+ 
+     bool hasPixelLocalStorageUniforms() const { return !mPixelLocalStorageFormats.empty(); }
++    // Whether |inout| fragment outputs may read the framebuffer.
++    bool usesFramebufferFetchEXT() const
++    {
++        return mShaderVersion >= 300 &&
++               IsExtensionEnabled(mExtensionBehavior, TExtension::EXT_shader_framebuffer_fetch);
++    }
+     const std::vector<ShPixelLocalStorageFormat> &GetPixelLocalStorageFormats() const
+     {
+         return mPixelLocalStorageFormats;
+diff --git a/src/compiler/translator/msl/RewritePipelines.cpp b/src/compiler/translator/msl/RewritePipelines.cpp
+--- a/src/compiler/translator/msl/RewritePipelines.cpp
++++ b/src/compiler/translator/msl/RewritePipelines.cpp
+@@ -31,6 +31,14 @@
+ namespace
+ {
+ 
++// Whether the fragment function takes the current framebuffer contents as an input: for pixel
++// local storage, or for the inout variables of EXT_shader_framebuffer_fetch in ESSL 3.00.
++bool ReadsFramebuffer(const TCompiler &compiler)
++{
++    return compiler.getPixelLocalStorageType() == ShPixelLocalStorageType::FramebufferFetch &&
++           (compiler.hasPixelLocalStorageUniforms() || compiler.usesFramebufferFetchEXT());
++}
++
+ bool IsVariableInvariant(const std::vector<sh::ShaderVariable> &mVars, const ImmutableString &name)
+ {
+     for (const auto &var : mVars)
+@@ -201,8 +209,7 @@
+         }
+ 
+         if (mPipeline.type == Pipeline::Type::FragmentOut &&
+-            mCompiler.hasPixelLocalStorageUniforms() &&
+-            mCompiler.getPixelLocalStorageType() == ShPixelLocalStorageType::FramebufferFetch)
++            ReadsFramebuffer(mCompiler))
+         {
+             auto &fields = *new TFieldList();
+             for (const TField *field : mInfo.pipelineStruct.external->fields())
+@@ -442,9 +449,7 @@
+                 newFunc = &CloneFunctionAndChangeReturnType(mSymbolTable, nullptr, func,
+                                                             *mPipelineStruct.external);
+                 if (mPipeline.type == Pipeline::Type::FragmentOut &&
+-                    mCompiler.hasPixelLocalStorageUniforms() &&
+-                    mCompiler.getPixelLocalStorageType() ==
+-                        ShPixelLocalStorageType::FramebufferFetch)
++                    ReadsFramebuffer(mCompiler))
+                 {
+                     // Add an input argument to main() that contains the current framebuffer
+                     // attachment values, for loading pixel local storage.
+@@ -845,9 +850,7 @@
+                 }
+             }
+             else if (mPipeline.type == Pipeline::Type::FragmentOut &&
+-                     mCompiler.hasPixelLocalStorageUniforms() &&
+-                     mCompiler.getPixelLocalStorageType() ==
+-                         ShPixelLocalStorageType::FramebufferFetch)
++                     ReadsFramebuffer(mCompiler))
+             {
+                 ASSERT(mPipelineMainLocalVar.externalExtra);
+                 auto &lastFragmentOut = *mPipelineMainLocalVar.externalExtra;
+diff --git a/src/libANGLE/renderer/metal/DisplayMtl.mm b/src/libANGLE/renderer/metal/DisplayMtl.mm
+--- a/src/libANGLE/renderer/metal/DisplayMtl.mm
++++ b/src/libANGLE/renderer/metal/DisplayMtl.mm
+@@ -1089,6 +1089,10 @@
+ 
+         mNativeExtensions.shaderPixelLocalStorageANGLE         = true;
+         mNativeExtensions.shaderPixelLocalStorageCoherentANGLE = true;
++
++        // GL_EXT_shader_framebuffer_fetch works the same way. Only for inout variables in
++        // ESSL 3.00: gl_LastFragData is not translated.
++        mNativeExtensions.shaderFramebufferFetchEXT = true;
+     }
+     else
+     {

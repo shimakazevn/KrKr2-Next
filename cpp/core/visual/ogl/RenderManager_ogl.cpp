@@ -100,6 +100,8 @@ static std::unordered_set<std::string> sTVPGLExtensions;
 // some quick check flags
 static bool GL_CHECK_unpack_subimage;
 static bool GL_CHECK_shader_framebuffer_fetch;
+static bool TVPFramebufferFetchESSL3 = false;
+static bool TVPTestFramebufferFetchESSL3();
 
 bool TVPCheckGLExtension(const std::string &extname) {
     return sTVPGLExtensions.find(extname) != sTVPGLExtensions.end();
@@ -217,6 +219,14 @@ static void TVPInitGLExtensionFunc() {
         TVPCheckGLExtension("GL_EXT_shader_framebuffer_fetch") ||
         TVPCheckGLExtension("GL_ARM_shader_framebuffer_fetch") ||
         TVPCheckGLExtension("GL_NV_shader_framebuffer_fetch");
+    // ANGLE on Metal knows framebuffer fetch only in the form of ESSL 3.00.
+    if(const char *renderer = (const char *)glGetString(GL_RENDERER))
+        TVPFramebufferFetchESSL3 = strstr(renderer, "ANGLE Metal") != nullptr;
+    if(GL_CHECK_shader_framebuffer_fetch && TVPFramebufferFetchESSL3 &&
+       !TVPTestFramebufferFetchESSL3())
+        GL_CHECK_shader_framebuffer_fetch = false;
+    spdlog::info("framebuffer fetch: {}{}", GL_CHECK_shader_framebuffer_fetch,
+                 TVPFramebufferFetchESSL3 ? " (ESSL 3.00)" : "");
 
     if(GL::glGetProcAddress) {
 #ifdef _MSC_VER
@@ -2021,16 +2031,35 @@ static GLenum CombineProgram(GLenum vert, GLenum frag) {
     return program;
 }
 
+// Turns the shaders, which are written in ESSL 1.00, into ESSL 3.00.
+static const char *const ESSL3VertexPrefix =
+    "#version 300 es\n"
+    "#define attribute in\n"
+    "#define varying out\n";
+static const char *const ESSL3FetchPrefix =
+    "#version 300 es\n"
+    "#extension GL_EXT_shader_framebuffer_fetch : require\n"
+    "#define varying in\n"
+    "#define texture2D texture\n"
+    "layout(location = 0) inout mediump vec4 TVPTargetColor;\n"
+    "#define gl_FragColor TVPTargetColor\n"
+    "#define gl_LastFragColor TVPTargetColor\n";
+
 class tTVPOGLRenderMethod_Script : public tTVPOGLRenderMethod {
 protected:
     std::string m_strScript;
     int m_nTex;
+    bool m_bESSL3 = false;
 
 public:
     int GetValidTex() { return m_nTex - tar_as_src; }
     bool init(const std::string &body, int nTex, const char *prefix = nullptr) {
         m_nTex = nTex;
         std::ostringstream str;
+        // the only prefix in use enables gl_LastFragColor
+        m_bESSL3 = prefix && TVPFramebufferFetchESSL3;
+        if(m_bESSL3)
+            prefix = ESSL3FetchPrefix;
         if(prefix)
             str << prefix;
         str << "#ifdef GL_ES\n"
@@ -2089,12 +2118,15 @@ public:
 
     static std::vector<GLenum> m_cachedSahder;
     static void ClearCache() { m_cachedSahder.clear(); }
-    static GLenum GetVertShader(unsigned int nTex) {
-        if(nTex >= m_cachedSahder.size()) {
-            m_cachedSahder.resize(nTex + 1);
+    static GLenum GetVertShader(unsigned int nTex, bool essl3 = false) {
+        const unsigned int slot = nTex * 2 + essl3;
+        if(slot >= m_cachedSahder.size()) {
+            m_cachedSahder.resize(slot + 1);
         }
-        if(!m_cachedSahder[nTex]) {
+        if(!m_cachedSahder[slot]) {
             std::ostringstream shader;
+            if(essl3)
+                shader << ESSL3VertexPrefix;
             shader << "#ifdef GL_ES\n"
                       "precision mediump float;\n"
                       "#endif\n";
@@ -2119,16 +2151,16 @@ public:
             shader << vary.str();
             shader << body.str();
             shader << "}";
-            m_cachedSahder[nTex] =
+            m_cachedSahder[slot] =
                 CompileShader(GL_VERTEX_SHADER, shader.str());
         }
-        return m_cachedSahder[nTex];
+        return m_cachedSahder[slot];
     }
 
     void Rebuild() override {
         try {
             program =
-                CombineProgram(GetVertShader(m_nTex),
+                CombineProgram(GetVertShader(m_nTex, m_bESSL3),
                                CompileShader(GL_FRAGMENT_SHADER, m_strScript));
         } catch(eTJSError &e) {
             e.AppendMessage("\n");
@@ -2161,6 +2193,24 @@ public:
     const std::string &GetScript() { return m_strScript; }
 };
 std::vector<GLenum> tTVPOGLRenderMethod_Script::m_cachedSahder;
+
+// Without fetch the engine copies the target instead, which is slower but works.
+static bool TVPTestFramebufferFetchESSL3() {
+    try {
+        tTVPOGLRenderMethod_Script method;
+        method.init("void main() {\n"
+                    "    vec4 s = texture2D(tex0, v_texCoord0);\n"
+                    "    vec4 d = gl_LastFragColor;\n"
+                    "    gl_FragColor = mix(d, s, s.a);\n"
+                    "}",
+                    1, "");
+        return true;
+    } catch(eTJSError &e) {
+        spdlog::warn("framebuffer fetch does not work: {}",
+                     e.GetMessage().AsStdString());
+        return false;
+    }
+}
 
 class tTVPOGLRenderMethod_FillARGB : public tTVPOGLRenderMethod_Script {
     typedef tTVPOGLRenderMethod_Script inherit;
@@ -4963,7 +5013,7 @@ public:
 
         void Rebuild() override {
             program =
-                CombineProgram(GetVertShader(m_nTex),
+                CombineProgram(GetVertShader(m_nTex, m_bESSL3),
                                CompileShader(GL_FRAGMENT_SHADER, m_strScript));
             krkr::gl::UseProgram(program);
             std::string tex("tex");

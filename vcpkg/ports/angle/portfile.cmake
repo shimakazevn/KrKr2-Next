@@ -59,6 +59,7 @@ vcpkg_from_github(
     PATCHES
         001-fix-builder-error.patch
         002-fix-vma-dynamic-vulkan-functions.patch
+        003-metal-framebuffer-fetch.patch
 )
 
 # Generate angle_commit.h
