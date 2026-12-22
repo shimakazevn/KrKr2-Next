@@ -198,9 +198,11 @@ final class GameViewController: UIViewController, UIDocumentPickerDelegate {
         // Not in here: UIKit shows nothing new before this call returns, so a box that the
         // engine opens would stay invisible while the engine waits for its answer.
         RunLoop.main.perform(inModes: [.common]) { [weak self] in
-            guard let self else { return }
-            self.step(now)
-            self.inTick = false
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.step(now)
+                self.inTick = false
+            }
         }
     }
 
