@@ -14,7 +14,6 @@
 #include "FontSystem.h"
 #include <complex>
 
-extern void TVPUninitializeFreeFont();
 extern FontSystem *TVPFontSystem;
 extern std::vector<ttstr> TVPGetFallbackFontNames();
 
@@ -78,7 +77,6 @@ FreeTypeFontRasterizer::FreeTypeFontRasterizer() :
 }
 FreeTypeFontRasterizer::~FreeTypeFontRasterizer() {
     ClearFaces();
-    TVPUninitializeFreeFont();
 }
 void FreeTypeFontRasterizer::AddRef() { RefCount++; }
 //---------------------------------------------------------------------------

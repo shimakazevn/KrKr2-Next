@@ -42,19 +42,11 @@ extern bool TVPEncodeUTF8ToUTF16(ttstr &output, const std::string &source);
 //---------------------------------------------------------------------------
 
 FT_Library FreeTypeLibrary = nullptr; //!< FreeType ライブラリ
-static int FreeTypeRefCount = 0;
+// Shared by every face of every rasterizer and kept until the process ends:
+// FT_Done_FreeType() would also free the faces that are still in use.
 void TVPInitializeFont() {
     if(FreeTypeLibrary == nullptr) {
         FT_Error err = FT_Init_FreeType(&FreeTypeLibrary);
-    }
-    FreeTypeRefCount++;
-}
-void TVPUninitializeFreeFont() {
-    if(FreeTypeRefCount > 0)
-        FreeTypeRefCount--;
-    if(FreeTypeRefCount <= 0 && FreeTypeLibrary) {
-        FT_Done_FreeType(FreeTypeLibrary);
-        FreeTypeLibrary = nullptr;
     }
 }
 
