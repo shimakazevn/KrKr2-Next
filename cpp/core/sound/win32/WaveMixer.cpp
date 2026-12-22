@@ -21,10 +21,16 @@
 #include "TickCount.h"
 #include "WaveImpl.h"
 #include <SDL2/SDL.h>
+extern "C" {
+#include <libavutil/channel_layout.h>
+#include <libswresample/swresample.h>
+}
 #include <algorithm>
 #include <assert.h>
 #include <iomanip>
+#include <cmath>
 #include <math.h>
+#include <memory>
 #include <sstream>
 #include <string.h>
 #include <unordered_set>
@@ -39,19 +45,9 @@ void MixAudioS16CPP(void *dst, const void *src, int samples, int16_t *volume) {
     const int16_t *src16 = (const int16_t *)src;
     while(samples--) {
         for(int i = 0; i < ch; ++i) {
-            int src_sample = *src16++;
-            src_sample = (src_sample * volume[i]) >> 14;
-            int dest_sample = *dst16;
-            if(src_sample > 0 && dest_sample > 0) {
-                dest_sample = src_sample + dest_sample -
-                    ((dest_sample * src_sample + 0x8000) >> 15);
-            } else if(src_sample < 0 && dest_sample < 0) {
-                dest_sample = src_sample + dest_sample +
-                    ((dest_sample * src_sample) >> 15);
-            } else {
-                dest_sample += src_sample;
-            }
-            *dst16++ = dest_sample;
+            // plain sum: anything else distorts sounds that play together
+            int sample = ((*src16++ * volume[i]) >> 14) + *dst16;
+            *dst16++ = std::clamp(sample, -32768, 32767);
         }
     }
 }
@@ -66,21 +62,102 @@ void MixAudioF32CPP(void *dst, const void *src, int samples, int16_t *volume) {
         fvolume[i] = volume[i] * fmaxvolume;
     while(samples--) {
         for(int i = 0; i < ch; ++i) {
-            float src_sample = SDL_SwapFloatLE(*src32++) * fvolume[i];
-            float dest_sample = SDL_SwapFloatLE(*dst32);
-            if(src_sample > 0 && dest_sample > 0) {
-                dest_sample =
-                    src_sample + dest_sample - dest_sample * src_sample;
-            } else if(src_sample < 0 && dest_sample < 0) {
-                dest_sample =
-                    src_sample + dest_sample + dest_sample * src_sample;
-            } else {
-                dest_sample += src_sample;
-            }
-            *(dst32++) = SDL_SwapFloatLE(dest_sample);
+            *dst32++ += *src32++ * fvolume[i];
         }
     }
 }
+
+// Rounds off the peaks of a mix that would clip; quieter samples pass unchanged.
+static void LimitPeaksF32(float *buf, int count) {
+    const float knee = 0.9f;
+    for(int i = 0; i < count; ++i) {
+        float a = std::fabs(buf[i]);
+        if(a > knee) {
+            a = knee + (1.0f - knee) * std::tanh((a - knee) / (1.0f - knee));
+            buf[i] = std::copysign(a, buf[i]);
+        }
+    }
+}
+
+// Converts the sound of one stream to the format of the device. The state is
+// kept between calls: converting each block on its own leaves a gap in the wave
+// at every block border, which is heard as crackle.
+class tTVPStreamConverter {
+    SwrContext *_swr = nullptr;
+    int _in_frame, _out_frame;
+    bool _signed8;
+
+    static bool FormatOf(int sdlformat, AVSampleFormat &fmt) {
+        switch(sdlformat) {
+            case AUDIO_S8:
+                fmt = AV_SAMPLE_FMT_U8; // flipped in Convert
+                return true;
+            case AUDIO_S16LSB:
+                fmt = AV_SAMPLE_FMT_S16;
+                return true;
+            case AUDIO_S32LSB:
+                fmt = AV_SAMPLE_FMT_S32;
+                return true;
+            case AUDIO_F32LSB:
+                fmt = AV_SAMPLE_FMT_FLT;
+                return true;
+            default:
+                return false;
+        }
+    }
+
+public:
+    static tTVPStreamConverter *Create(const SDL_AudioSpec &in,
+                                       const SDL_AudioSpec &out) {
+        AVSampleFormat infmt, outfmt;
+        if(!FormatOf(in.format, infmt) || !FormatOf(out.format, outfmt))
+            return nullptr;
+        SwrContext *swr = swr_alloc_set_opts(
+            nullptr, av_get_default_channel_layout(out.channels), outfmt,
+            out.freq, av_get_default_channel_layout(in.channels), infmt,
+            in.freq, 0, nullptr);
+        if(!swr)
+            return nullptr;
+        // mono at full level on both sides, the default is 3 dB lower
+        static const double mono[] = { 1.0, 1.0 };
+        if((in.channels == 1 && out.channels == 2 &&
+            swr_set_matrix(swr, mono, 1) < 0) ||
+           swr_init(swr) < 0) {
+            swr_free(&swr);
+            return nullptr;
+        }
+        auto *c = new tTVPStreamConverter;
+        c->_swr = swr;
+        c->_in_frame = SDL_AUDIO_BITSIZE(in.format) / 8 * in.channels;
+        c->_out_frame = SDL_AUDIO_BITSIZE(out.format) / 8 * out.channels;
+        c->_signed8 = in.format == AUDIO_S8;
+        return c;
+    }
+
+    ~tTVPStreamConverter() { swr_free(&_swr); }
+
+    void Reset() { swr_init(_swr); }
+
+    std::vector<uint8_t> Convert(const uint8_t *in, unsigned int len) {
+        std::vector<uint8_t> flipped;
+        if(_signed8) {
+            flipped.assign(in, in + len);
+            for(uint8_t &v : flipped)
+                v ^= 0x80;
+            in = flipped.data();
+        }
+        const int frames = len / _in_frame;
+        std::vector<uint8_t> out;
+        const int room = swr_get_out_samples(_swr, frames);
+        if(room <= 0)
+            return out;
+        out.resize(static_cast<size_t>(room) * _out_frame);
+        uint8_t *dst = out.data();
+        const int n = swr_convert(_swr, &dst, room, &in, frames);
+        out.resize(static_cast<size_t>(std::max(n, 0)) * _out_frame);
+        return out;
+    }
+};
 
 typedef void(FAudioMix)(void *dst, const void *src, int samples,
                         int16_t *volume);
@@ -105,8 +182,8 @@ public:
     float _pan = 0;
     const signed int MAX_VOLUME = 16384; // limit in signed 16bit
     int16_t _volume_raw[8];
-    SDL_AudioCVT *_cvt = nullptr;
-    std::vector<uint8_t> _cvtbuf;
+    std::unique_ptr<tTVPStreamConverter> _cvt;
+    std::mutex _cvt_mtx; // taken before _buffer_mtx
     int _frame_size = 0;
     int _out_frame_size = 0;
 
@@ -130,16 +207,11 @@ public:
     tjs_uint _sendedFrontBuffer = 0;
     tjs_uint _sendedSamples = 0, _inCachedSamples = 0;
 
-    tTVPSoundBuffer(int framesize, SDL_AudioCVT *cvt, int out_framesize = 0) :
+    tTVPSoundBuffer(int framesize, tTVPStreamConverter *cvt,
+                    int out_framesize = 0) :
         _frame_size(framesize), _cvt(cvt),
         _out_frame_size(out_framesize > 0 ? out_framesize : framesize) {
         RecalcVolume();
-        if(cvt) {
-            _cvtbuf.resize(
-                /*2352*/ 2400 * 2 * 4 *
-                _cvt->len_mult); // IEEE f.32 stereo 48000kHz
-            _cvt->buf = &_cvtbuf.front();
-        }
     }
 
     ~tTVPSoundBuffer() override;
@@ -156,6 +228,9 @@ public:
     }
 
     void Reset() override {
+        std::lock_guard<std::mutex> cvtlk(_cvt_mtx);
+        if(_cvt)
+            _cvt->Reset();
         std::lock_guard<std::mutex> lk(_buffer_mtx);
         _buffers.clear();
         _inCachedSamples = 0;
@@ -182,26 +257,9 @@ public:
     void AppendBuffer(const void *_inbuf,
                       unsigned int inlen /*, int tag = 0*/) override {
         if(_cvt) {
-            std::vector<uint8_t> buffer;
-            uint8_t *inbuf = (uint8_t *)_inbuf;
-            int buflen = _frame_size * 2352;
-            while((int)inlen > buflen) { // fill 2352 samples to fit 48k/44.1k
-                memcpy(_cvt->buf, inbuf, buflen);
-                _cvt->len = buflen;
-                SDL_ConvertAudio(_cvt);
-                buffer.insert(buffer.end(), _cvt->buf,
-                              _cvt->buf + _cvt->len_cvt);
-                inlen -= buflen;
-                inbuf += buflen;
-            }
-            if(inlen > 0) {
-                int rem = inlen;
-                memcpy(_cvt->buf, inbuf, rem);
-                _cvt->len = rem;
-                SDL_ConvertAudio(_cvt);
-                buffer.insert(buffer.end(), _cvt->buf,
-                              _cvt->buf + _cvt->len_cvt);
-            }
+            std::lock_guard<std::mutex> cvtlk(_cvt_mtx);
+            std::vector<uint8_t> buffer =
+                _cvt->Convert(static_cast<const uint8_t *>(_inbuf), inlen);
             std::lock_guard<std::mutex> lk(_buffer_mtx);
             _inCachedSamples += buffer.size() / _out_frame_size;
             _buffers.emplace_back();
@@ -300,21 +358,15 @@ public:
                     return nullptr;
             }
         }
-        SDL_AudioCVT *cvt = nullptr;
+        tTVPStreamConverter *cvt = nullptr;
         if(spec.freq != _spec.freq || spec.channels != _spec.channels ||
            spec.format != _spec.format) {
-            cvt = new SDL_AudioCVT;
-            int err =
-                SDL_BuildAudioCVT(cvt, spec.format, spec.channels, spec.freq,
-                                  _spec.format, _spec.channels, _spec.freq);
-            if(err == 0) {
-                delete cvt;
-                cvt = nullptr;
-            } else if(err < 0) {
-                SDL_Log("CreateStream: SDL_BuildAudioCVT failed err=%d src=(%dHz,%dch,fmt=%x) dst=(%dHz,%dch,fmt=%x)",
-                        err, spec.freq, spec.channels, spec.format,
-                        _spec.freq, _spec.channels, _spec.format);
-                delete cvt;
+            cvt = tTVPStreamConverter::Create(spec, _spec);
+            if(!cvt) {
+                SDL_Log("CreateStream: no conversion from %dHz,%dch,fmt=%x to "
+                        "%dHz,%dch,fmt=%x",
+                        spec.freq, spec.channels, spec.format, _spec.freq,
+                        _spec.channels, _spec.format);
                 return nullptr;
             }
         }
@@ -338,6 +390,8 @@ public:
         for(tTVPSoundBuffer *s : _streams) {
             s->FillBuffer(buf, len);
         }
+        if(_spec.format == AUDIO_F32LSB)
+            LimitPeaksF32(reinterpret_cast<float *>(buf), len / 4);
     }
 
     int MixAudio(uint8_t *dst, uint8_t *src, int len, int16_t *vol) {
@@ -354,8 +408,6 @@ public:
 tTVPSoundBuffer::~tTVPSoundBuffer() {
     Stop();
     TVPAudioRenderer->ReleaseStream(this);
-    if(_cvt)
-        delete _cvt;
 }
 
 tjs_uint tTVPSoundBuffer::GetLatencySamples() {

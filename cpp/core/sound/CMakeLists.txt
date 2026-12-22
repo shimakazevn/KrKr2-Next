@@ -62,6 +62,10 @@ endif()
 
 find_package(OpenAL CONFIG REQUIRED)
 
+# resampling in WaveMixer.cpp
+find_package(FFMPEG COMPONENTS avutil swresample REQUIRED)
+target_include_directories(${PROJECT_NAME} PRIVATE ${FFMPEG_INCLUDE_DIRS})
+
 target_link_libraries(${PROJECT_NAME} PRIVATE
     Vorbis::vorbis
     Vorbis::vorbisfile
@@ -70,4 +74,5 @@ target_link_libraries(${PROJECT_NAME} PRIVATE
     Opus::opus
     OpusFile::opusfile
     OpenAL::OpenAL
+    ${FFMPEG_LIBRARIES}
 )
