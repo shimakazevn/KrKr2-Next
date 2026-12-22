@@ -168,8 +168,10 @@ final class GameViewController: UIViewController, UIDocumentPickerDelegate {
         guard engine.open(game, width: pixels.width, height: pixels.height) else { return fail() }
         phase = .starting
         let link = CADisplayLink(target: self, selector: #selector(frame))
-        // The animations of the game are made for 60 frames; 120 would only cost power.
-        link.preferredFrameRateRange = CAFrameRateRange(minimum: 30, maximum: 60, preferred: 60)
+        // As fast as the screen goes: 120 with ProMotion (see also Info.plist), else 60.
+        // The animations follow the clock, so they only get smoother.
+        let fastest = Float(max(UIScreen.main.maximumFramesPerSecond, 60))
+        link.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: fastest, preferred: fastest)
         link.isPaused = !active
         link.add(to: .main, forMode: .common)
         self.link = link
