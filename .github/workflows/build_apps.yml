@@ -19,6 +19,14 @@ env:
   VCPKG_COMMIT: d535fa1cc472c533f1d9a70bc3fd91868c03e773
   VCPKG_BINARY_SOURCES: clear;files,${{ github.workspace }}/vcpkg-cache,readwrite
   JOBS: 4
+  # CMakeLists.txt uses ccache when it is installed: unchanged files are not compiled again
+  CCACHE_DIR: ${{ github.workspace }}/ccache
+  CCACHE_MAXSIZE: 600M
+  CCACHE_COMPILERCHECK: content
+  CCACHE_SLOPPINESS: include_file_mtime,include_file_ctime
+  HOMEBREW_NO_AUTO_UPDATE: 1
+  HOMEBREW_NO_INSTALL_CLEANUP: 1
+  HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK: 1
 
 jobs:
   build:
@@ -39,7 +47,12 @@ jobs:
       - name: Install build tools (macOS)
         if: runner.os == 'macOS'
         run: |
-          brew install ninja autoconf automake autoconf-archive libtool bison nasm xcodegen
+          missing=""
+          for f in ninja autoconf automake autoconf-archive libtool bison nasm xcodegen ccache; do
+            brew list --versions "$f" >/dev/null 2>&1 || missing="$missing $f"
+          done
+          echo "to install:$missing"
+          [ -z "$missing" ] || brew install $missing
           echo "$(brew --prefix bison)/bin" >> "$GITHUB_PATH"
           xcodebuild -version
 
@@ -47,7 +60,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update -q
-          sudo apt-get install -yq ninja-build nasm autoconf automake autoconf-archive libtool libltdl-dev \
+          sudo apt-get install -yq ninja-build ccache nasm autoconf automake autoconf-archive libtool libltdl-dev \
             bison flex gperf gettext python3-venv python3-jinja2 pkg-config \
             libx11-dev libxft-dev libxext-dev libxi-dev libxtst-dev libxrandr-dev libxcursor-dev \
             libxinerama-dev libxdamage-dev libxcomposite-dev libxfixes-dev libxkbcommon-dev libxcb1-dev \
@@ -69,6 +82,18 @@ jobs:
           key: vcpkg-${{ matrix.target }}-${{ github.run_id }}
           restore-keys: vcpkg-${{ matrix.target }}-
 
+      - uses: actions/cache/restore@v4
+        with:
+          path: ccache
+          key: ccache-${{ matrix.target }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: ccache-${{ matrix.target }}-
+
+      - name: Note which libraries are there
+        run: |
+          mkdir -p ccache
+          (cd vcpkg-cache && find . -type f | sort) > "$RUNNER_TEMP/libraries.txt"
+          wc -l < "$RUNNER_TEMP/libraries.txt"; ccache --zero-stats
+
       - name: Build (iOS)
         if: runner.os == 'macOS'
         env: { IOS_APP: maitetsu }
@@ -84,9 +109,23 @@ jobs:
           # the standalone program still wants the removed cocos2d shell
           cmake --build --preset "Linux Release Build" --target engine_api -- -k 0 -j "$JOBS"
 
-      # also after a failure, so that the next run does not build the libraries again
+      - name: Look for new libraries
+        id: libraries
+        if: always()
+        run: |
+          ccache --show-stats || true
+          (cd vcpkg-cache && find . -type f | sort) | cmp -s - "$RUNNER_TEMP/libraries.txt" || echo "new=yes" >> "$GITHUB_OUTPUT"
+
+      # Also after a failure, so that the next run does not build the same again. The
+      # libraries only when there are new ones: GitHub keeps 10 GB in all.
       - uses: actions/cache/save@v4
         if: always()
+        with:
+          path: ccache
+          key: ccache-${{ matrix.target }}-${{ github.run_id }}-${{ github.run_attempt }}
+
+      - uses: actions/cache/save@v4
+        if: always() && steps.libraries.outputs.new == 'yes'
         with:
           path: vcpkg-cache
           key: vcpkg-${{ matrix.target }}-${{ github.run_id }}
