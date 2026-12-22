@@ -369,7 +369,10 @@ public:
         // is synchronized by eglSwapBuffers in TVPForceSwapBuffer.
         // In Pbuffer mode, glFinish() is required because the legacy
         // path uses glReadPixels which needs GPU to be done.
-        if (egl.HasIOSurface() || egl.HasNativeWindow()) {
+        // A window needs neither: eglSwapBuffers follows right away and submits
+        // everything at once.
+        if (egl.HasNativeWindow()) {
+        } else if (egl.HasIOSurface()) {
             glFlush();
         } else {
             glFinish();

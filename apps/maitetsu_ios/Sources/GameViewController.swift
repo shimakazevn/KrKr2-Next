@@ -1,9 +1,18 @@
 import UIKit
 import UniformTypeIdentifiers
 
+/// ANGLE turns this off so that OpenGL could read the screen back. Nobody does here, and iOS
+/// can show frames with less work when they are only drawn to.
+final class ScreenLayer: CAMetalLayer {
+    override var framebufferOnly: Bool {
+        get { super.framebufferOnly }
+        set { super.framebufferOnly = true }
+    }
+}
+
 /// The engine draws into the layer of this view.
 final class GameView: UIView {
-    override class var layerClass: AnyClass { CAMetalLayer.self }
+    override class var layerClass: AnyClass { ScreenLayer.self }
 
     var onTouch: ((engine_input_event_type_t, Int32, CGPoint, CGPoint, TimeInterval) -> Void)?
     private var pointers: [UITouch: Int32] = [:]
@@ -13,6 +22,7 @@ final class GameView: UIView {
         backgroundColor = .black
         isMultipleTouchEnabled = true
         contentScaleFactor = UIScreen.main.nativeScale
+        layer.isOpaque = true
     }
 
     required init?(coder: NSCoder) { fatalError("not used") }

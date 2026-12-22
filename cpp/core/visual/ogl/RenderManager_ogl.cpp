@@ -494,11 +494,11 @@ unsigned int TVPMaxTextureSize;
 static uint64_t _totalVMemSize = 0;
 static unsigned int GetMaxTextureWidth() { return TVPMaxTextureSize; }
 static unsigned int GetMaxTextureHeight() { return TVPMaxTextureSize; }
-static unsigned int power_of_two(unsigned int input, unsigned int value = 32) {
-    while(value < input) {
-        value <<= 1;
-    }
-    return value;
+// Once rounded up to powers of two for old GPUs. A phone's GPU loads and stores
+// the whole texture with every render pass, and a 1280x720 layer took up
+// 2048x1024: more than half of that work was for nothing.
+static unsigned int texture_size(unsigned int input, unsigned int minimum = 32) {
+    return std::max(minimum, (input + 15u) & ~15u);
 }
 
 static void _glBindTexture2D(GLuint t) {
@@ -568,6 +568,53 @@ static void _ResolveClear(GLuint t) {
 // of the old texture were still remembered, drawing to the new texture would be
 // silently lost, leaving whatever its memory held before (e.g. the previous
 // character's outline behind a line of text).
+static void _DeleteTexture(GLuint t);
+
+// Large empty textures are kept for the next one of the same size. Message pages
+// and characters take a new one in nearly every frame, and creating and freeing
+// it makes the system map and clear megabytes of memory each time.
+struct tSpareTexture {
+    GLuint name;
+    unsigned int w, h;
+};
+static std::vector<tSpareTexture> _spareTextures; // oldest first, all RGBA
+static const size_t kMaxSpareTextures = 10;
+static const uint64_t kMaxSpareBytes = 48u << 20;
+
+static bool _KeepSpare(GLuint t, unsigned int w, unsigned int h) {
+    const uint64_t bytes = (uint64_t)w * h * 4;
+    if(bytes < 256 * 256 * 4 || bytes > kMaxSpareBytes / 2 ||
+       _stencilTarget == t)
+        return false;
+    if(_CurrentFBOValid && _CurrentRenderTarget == t)
+        TVPSetRenderTarget(0);
+    _pendingClears.erase(t);
+    _spareTextures.push_back({ t, w, h });
+    uint64_t total = 0;
+    for(const auto &s : _spareTextures)
+        total += (uint64_t)s.w * s.h * 4;
+    while(_spareTextures.size() > kMaxSpareTextures || total > kMaxSpareBytes) {
+        const tSpareTexture s = _spareTextures.front();
+        _spareTextures.erase(_spareTextures.begin());
+        total -= (uint64_t)s.w * s.h * 4;
+        _DeleteTexture(s.name);
+    }
+    return true;
+}
+
+// 0 if there is none. The caller gets it transparent, like a new one.
+static GLuint _TakeSpare(unsigned int w, unsigned int h) {
+    for(size_t i = _spareTextures.size(); i-- > 0;) {
+        if(_spareTextures[i].w != w || _spareTextures[i].h != h)
+            continue;
+        const GLuint t = _spareTextures[i].name;
+        _spareTextures.erase(_spareTextures.begin() + i);
+        _pendingClears[t] = { 0.f, 0.f, 0.f, 0.f };
+        return t;
+    }
+    return 0;
+}
+
 static void _DeleteTexture(GLuint t) {
     if(_CurrentFBOValid && _CurrentRenderTarget == t)
         TVPSetRenderTarget(0);
@@ -967,9 +1014,11 @@ protected:
         _totalVMemSize -= internalW * internalH * getPixelSize();
         if(PixelData)
             delete[] PixelData;
-        if(texture)
+        if(texture && !(Recyclable && _KeepSpare(texture, internalW, internalH)))
             _DeleteTexture(texture);
     }
+
+    bool Recyclable = false; // made by InitEmpty()
 
     int getPixelSize() {
         switch(Format) {
@@ -1040,7 +1089,10 @@ protected:
         if(_scaleW != 1.f || _scaleH != 1.f) {
             RestoreNormalSize();
         }
-        _ResolveClear(texture);
+        if(x == 0 && y == 0 && w >= (int)internalW && h >= (int)internalH)
+            _pendingClears.erase(texture); // nothing of it would remain
+        else
+            _ResolveClear(texture);
         const unsigned char *src = (const unsigned char *)pixel;
         GLenum pixfmt;
         _glBindTexture2D(texture);
@@ -1786,6 +1838,22 @@ public:
 class tTVPOGLTexture2D_mutatble : public tTVPOGLTexture2D {
     bool IsTextureDirty;
 
+    // InternalInit() without pixels, with a kept texture if there is one
+    void InitEmpty(unsigned int intw, unsigned int inth) {
+        if(Format == TVPTextureFormat::RGBA) {
+            Recyclable = true;
+            if(const GLuint spare = _TakeSpare(intw, inth)) {
+                _DeleteTexture(texture); // no more than a name so far
+                texture = spare;
+                internalW = intw;
+                internalH = inth;
+                _totalVMemSize += internalW * internalH * getPixelSize();
+                return;
+            }
+        }
+        InternalInit(nullptr, intw, inth, 0);
+    }
+
 public:
     tTVPOGLTexture2D_mutatble(const void *pixel, int pitch, unsigned int w,
                               unsigned int h, TVPTextureFormat::e format,
@@ -1797,13 +1865,13 @@ public:
         if(!pixel) {
             _scaleW = sw;
             _scaleH = sh;
-            unsigned int intw = power_of_two(w * sw),
-                         inth = power_of_two(h * sh);
+            unsigned int intw = texture_size(w * sw),
+                         inth = texture_size(h * sh);
             if(intw < w)
                 _scaleW = (float)intw / w; // use entire texture if possible
             if(inth < h)
                 _scaleH = (float)inth / h;
-            InternalInit(nullptr, intw, inth, 0);
+            InitEmpty(intw, inth);
             IsTextureDirty = false;
             return;
         }
@@ -1813,25 +1881,25 @@ public:
         int intw = w, inth = h;
         if(pixel)
             intw = pitch / pixsize;
-        intw = power_of_two(intw), inth = power_of_two(inth);
+        intw = texture_size(intw), inth = texture_size(inth);
         if(!pixel || pitch == intw * pixsize) {
             if(inth == h) {
                 InternalInit(pixel, intw, inth, pitch);
                 IsTextureDirty = false;
             } else {
-                InternalInit(nullptr, intw, inth, 0);
+                InitEmpty(intw, inth);
                 IsTextureDirty = false;
                 if(pixel)
                     Update(pixel, Format, pitch, tTVPRect(0, 0, w, h));
             }
         } else if(w == Width) {
-            InternalInit(nullptr, intw, inth, 0);
+            InitEmpty(intw, inth);
             Update(pixel, Format, pitch, tTVPRect(0, 0, pitch / pixsize, h));
         } else if(GL_CHECK_unpack_subimage || pitch == w * pixsize) {
-            InternalInit(nullptr, intw, inth, 0);
+            InitEmpty(intw, inth);
             Update(pixel, Format, pitch, tTVPRect(0, 0, w, h));
         } else {
-            InternalInit(nullptr, intw, inth, 0);
+            InitEmpty(intw, inth);
             PixelData = new unsigned char[internalW * internalH * 4];
             int linesize = w * pixsize, dstpitch = internalW * 4;
             unsigned char *src = (unsigned char *)pixel;
@@ -1896,6 +1964,7 @@ public:
     void SetPoint(int x, int y, tjs_uint32 clr) override {
         if(texture) {
             SyncPixel();
+            _ResolveClear(texture);
             _glBindTexture2D(texture);
             // glBindTexture(GL_TEXTURE_2D, texture);
             glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
@@ -1910,7 +1979,7 @@ public:
                 delete[] PixelData;
                 PixelData = nullptr;
             }
-            InternalInit(nullptr, power_of_two(w), power_of_two(h), 0);
+            InternalInit(nullptr, texture_size(w), texture_size(h), 0);
         }
         Width = w;
         Height = h;
@@ -2505,7 +2574,7 @@ bool tTVPOGLTexture2D::RestoreNormalSize() {
         GLuint newtex;
         glGenTextures(1, &newtex);
         krkr::gl::BindTexture2D(newtex);
-        tjs_int intw = power_of_two(w), inth = power_of_two(h);
+        tjs_int intw = texture_size(w), inth = texture_size(h);
         glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, intw, inth, 0, GL_RGBA,
                      GL_UNSIGNED_BYTE, nullptr);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
@@ -2544,6 +2613,7 @@ bool tTVPOGLTexture2D::RestoreNormalSize() {
         _DeleteTexture(texture);
 
         texture = newtex;
+        Recyclable = false;
         internalW = intw;
         internalH = inth;
         _totalVMemSize += internalW * internalH * getPixelSize();
@@ -2958,7 +3028,12 @@ protected:
         // 4bpp / 4x4 -> 64bit, ratio = 1/8
         // square only
         tjs_uint totalPixel = w * h;
-        tjs_uint pw = power_of_two(w, 16), ph = power_of_two(h, 16);
+        // this format does need powers of two
+        tjs_uint pw = 16, ph = 16;
+        while(pw < w)
+            pw <<= 1;
+        while(ph < h)
+            ph <<= 1;
         tjs_uint texsize = std::max(pw, ph);
         tjs_uint pvrPixels = texsize * texsize;
         if(totalPixel / 8 >= pvrPixels) {
