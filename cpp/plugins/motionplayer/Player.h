@@ -210,6 +210,7 @@ namespace motion {
                     tr.active = false;
                 } else {
                     float a = tr.elapsedFrames / tr.durationFrames;
+                    if(tr.power != 1.0f) a = std::pow(a, tr.power);
                     tr.currentVal = tr.startVal + (tr.targetVal - tr.startVal) * a;
                 }
             }
@@ -1874,28 +1875,31 @@ namespace motion {
             return obj;
         }
 
+        // As emotedriver does it: a selector (arm_type) jumps to the new part and
+        // lets the parts cross-fade for the given time; the mouth jumps; all
+        // others move there, following the easing.
         void setVariable(const ttstr &name, const tTJSVariant &value,
-                         tjs_real timeFrames = 0.0, tjs_real /*easing*/ = 0.0) {
+                         tjs_real timeFrames = 0.0, tjs_real easing = 0.0) {
             std::string key = name.AsStdString();
+            if(value.Type() == tvtInteger || value.Type() == tvtReal) {
+                ensureMetadataLoaded();
+                for(const auto &sel : _modelMetadata->selectors) {
+                    if(sel.label == key) {
+                        select(sel, static_cast<int>(value.AsReal()), timeFrames, easing);
+                        return;
+                    }
+                }
+                const auto &mouths = _modelMetadata->mouthLabels;
+                if(std::find(mouths.begin(), mouths.end(), key) != mouths.end()) timeFrames = 0.0;
+            }
             _variables[key] = value;
 
             if(value.Type() == tvtInteger || value.Type() == tvtReal) {
                 float fval = static_cast<float>(value.AsReal());
-                if(timeFrames <= 0.001) {
-                    _varTransitions[key] = VariableTransition{fval, fval, fval, 0.0f, 0.0f, false};
-                } else {
-                    float cur = 0.0f;
-                    auto itTr = _varTransitions.find(key);
-                    if(itTr != _varTransitions.end()) {
-                        cur = itTr->second.currentVal;
-                    } else {
-                        auto itEff = _effectiveVariables.find(key);
-                        if(itEff != _effectiveVariables.end()) cur = itEff->second;
-                    }
-                    _varTransitions[key] = VariableTransition{
-                        cur, cur, fval, static_cast<float>(timeFrames), 0.0f, true
-                    };
-                }
+                float cur = 0.0f;
+                auto itEff = _effectiveVariables.find(key);
+                if(itEff != _effectiveVariables.end()) cur = itEff->second;
+                startTransition(key, cur, fval, timeFrames, easing);
             }
             recomputeEffectiveVariables();
             if(!_compositedEmoteBitmap) {
@@ -2038,7 +2042,7 @@ namespace motion {
             for(const auto &[k, tr] : _varTransitions) {
                 text(k);
                 for(float v : { tr.currentVal, tr.startVal, tr.targetVal, tr.durationFrames,
-                                tr.elapsedFrames, tr.active ? 1.0f : 0.0f }) number(v);
+                                tr.elapsedFrames, tr.active ? 1.0f : 0.0f, tr.power }) number(v);
             }
             count(_activeTimelines.size());
             for(const auto &at : _activeTimelines) {
@@ -2095,6 +2099,7 @@ namespace motion {
                 tr.durationFrames = number();
                 tr.elapsedFrames = number();
                 tr.active = number() != 0.0f;
+                tr.power = number();
                 transitions[key] = tr;
             }
             for(size_t n = count(); ok && n > 0; --n) {
@@ -2453,7 +2458,51 @@ namespace motion {
             float durationFrames = 0.0f;
             float elapsedFrames = 0.0f;
             bool active = false;
+            float power = 1.0f; // of the elapsed share: above 1 speeds up, below slows down
         };
+
+        // initial is the present value of a variable that has no transition yet.
+        void startTransition(const std::string &key, float initial, float target,
+                             tjs_real frames, tjs_real easing) {
+            const auto it = _varTransitions.find(key);
+            if(frames <= 0.001) {
+                _varTransitions[key] = VariableTransition{ target, target, target, 0.0f, 0.0f, false };
+                return;
+            }
+            if(it != _varTransitions.end()) {
+                const auto &tr = it->second;
+                // already on the way there and no later than asked for
+                if(tr.active && tr.targetVal == target &&
+                   tr.durationFrames - tr.elapsedFrames < static_cast<float>(frames)) return;
+                initial = tr.currentVal;
+            }
+            VariableTransition tr{ initial, initial, target, static_cast<float>(frames), 0.0f, true };
+            if(easing > 0.0) tr.power = static_cast<float>(1.0 + easing);
+            else if(easing < 0.0) tr.power = static_cast<float>(1.0 / (1.0 - easing));
+            _varTransitions[key] = tr;
+        }
+
+        void select(const EmoteSelectorDef &sel, int index, tjs_real frames, tjs_real easing) {
+            const auto before = _varTransitions.find(sel.label);
+            const int old = before != _varTransitions.end() ? static_cast<int>(before->second.currentVal) : 0;
+            _variables[sel.label] = tTJSVariant(static_cast<tjs_real>(index));
+            startTransition(sel.label, 0.0f, static_cast<float>(index), 0.0, 0.0);
+            for(int i = 0; i < static_cast<int>(sel.options.size()); ++i) {
+                const auto &opt = sel.options[i];
+                if(opt.label.empty()) continue;
+                const float target = i == index ? opt.on : opt.off;
+                float cur = i == old ? opt.on : opt.off;
+                const auto it = _varTransitions.find(opt.label);
+                if(it != _varTransitions.end()) cur = it->second.currentVal;
+                // a part that is halfway already needs only half the time
+                const float range = std::abs(opt.on - opt.off);
+                const tjs_real share = range > 0.0f ? std::abs(cur - target) / range : 0.0;
+                startTransition(opt.label, cur, target, frames * share, easing);
+            }
+            recomputeEffectiveVariables();
+            _poseDirty = true;
+            _hasPendingVarUpdate = false;
+        }
 
         const EmoteTimelineDef *findTimelineDef(const std::string &label) const {
             for(const auto &tl : _modelMetadata->timelines) {
@@ -2497,6 +2546,15 @@ namespace motion {
                 _effectiveVariables[k] = tr.currentVal;
             }
 
+            // selectors that a timeline drives, with the options it drives itself
+            std::set<std::string> byTimeline;
+            const auto isSelector = [&](const std::string &label) {
+                for(const auto &sel : _modelMetadata->selectors) {
+                    if(sel.label == label) return true;
+                }
+                return false;
+            };
+
             auto applyTimelinePass = [&](bool diffPass) {
                 for(const auto &at : _activeTimelines) {
                     const auto *def = findTimelineDef(at.label);
@@ -2521,7 +2579,11 @@ namespace motion {
                         auto it = _effectiveVariables.find(track.varId);
                         if(it != _effectiveVariables.end()) cur = it->second;
 
-                        if(isAbsoluteTrack) {
+                        byTimeline.insert(track.varId);
+                        if(isSelector(track.varId)) {
+                            // never a part in between
+                            _effectiveVariables[track.varId] = at.blendRatio >= 0.5f ? val : cur;
+                        } else if(isAbsoluteTrack) {
                             _effectiveVariables[track.varId] = cur * (1.0f - at.blendRatio) + val * at.blendRatio;
                         } else {
                             _effectiveVariables[track.varId] = cur + val * at.blendRatio;
@@ -2532,6 +2594,15 @@ namespace motion {
 
             applyTimelinePass(false);
             applyTimelinePass(true);
+            for(const auto &sel : _modelMetadata->selectors) {
+                if(!byTimeline.count(sel.label)) continue;
+                const int index = static_cast<int>(std::lround(_effectiveVariables[sel.label]));
+                for(int i = 0; i < static_cast<int>(sel.options.size()); ++i) {
+                    const auto &opt = sel.options[i];
+                    if(!opt.label.empty() && !byTimeline.count(opt.label))
+                        _effectiveVariables[opt.label] = i == index ? opt.on : opt.off;
+                }
+            }
 
             if(_isEmoteModel) {
                 if(_modelMetadata->eyeControl.enabled && _blinkState != 0) {
@@ -2555,7 +2626,7 @@ namespace motion {
             }
         }
 
-        static constexpr size_t kStateVersion = 1;
+        static constexpr size_t kStateVersion = 2;
         inline static bool _useD3D = false;
         inline static bool _enableD3D = false;
 

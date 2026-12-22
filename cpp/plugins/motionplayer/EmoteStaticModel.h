@@ -62,7 +62,21 @@ namespace motion {
         float blinkIntervalMax = 400.0f;
     };
 
+    // metadata.selectorControl: one variable (arm_type) that picks which of
+    // several parts is visible. The parts cross-fade, the variable jumps.
+    struct EmoteSelectorDef {
+        struct Option {
+            std::string label;
+            float on = 0.0f;
+            float off = 1.0f;
+        };
+        std::string label;
+        std::vector<Option> options;
+    };
+
     struct EmoteModelMetadata {
+        std::vector<EmoteSelectorDef> selectors;
+        std::vector<std::string> mouthLabels; // changed at once, never by sliding
         std::vector<EmoteTimelineDef> timelines;
         std::unordered_map<std::string, std::vector<EmoteVariableFrameItem>> variableFrames;
         std::vector<std::string> variableKeys;
@@ -302,6 +316,36 @@ namespace motion {
                         meta.variableFrames[*vLbl] = std::move(items);
                     }
                 }
+                if(auto scList = getList(*md, "selectorControl")) {
+                    for(const auto &item : *scList) {
+                        auto dict = asDict(item);
+                        if(!dict || getNumber(*dict, "enabled", 1.0f) == 0.0f) continue;
+                        auto label = getString(*dict, "label");
+                        auto options = getList(*dict, "optionList");
+                        if(!label || label->empty() || !options) continue;
+                        const auto same = [&](const EmoteSelectorDef &s) { return s.label == *label; };
+                        if(std::any_of(meta.selectors.begin(), meta.selectors.end(), same)) continue;
+                        EmoteSelectorDef sel;
+                        sel.label = *label;
+                        for(const auto &opt : *options) {
+                            auto od = asDict(opt);
+                            auto ol = od ? getString(*od, "label") : nullptr;
+                            // an option without a name still counts as a position
+                            if(!od || !ol) sel.options.emplace_back();
+                            else sel.options.push_back({ *ol, getNumber(*od, "onValue", 0.0f),
+                                                         getNumber(*od, "offValue", 1.0f) });
+                        }
+                        meta.selectors.push_back(std::move(sel));
+                    }
+                }
+                if(auto mcList = getList(*md, "mouthControl")) {
+                    for(const auto &item : *mcList) {
+                        auto dict = asDict(item);
+                        auto label = dict ? getString(*dict, "label") : nullptr;
+                        if(label && !label->empty()) meta.mouthLabels.push_back(*label);
+                    }
+                }
+
                 if(!meta.eyeControl.enabled) {
                     if(auto ecList = getList(*md, "eyeControl")) {
                         for(size_t i = 0; i < ecList->size(); ++i) {
@@ -824,7 +868,8 @@ namespace motion {
                 const int idx = std::max(0, std::min(sel.count - 1,
                     static_cast<int>(std::lround(isExplicit ? it->second : 0.0f))));
                 for(const auto &opt : sel.options) {
-                    if(!isExplicit && _effVars.find(opt.label) != _effVars.end()) continue;
+                    // set by the player while the parts cross-fade
+                    if(_effVars.find(opt.label) != _effVars.end()) continue;
                     _effVars[opt.label] = opt.index == idx ? opt.on : opt.off;
                 }
             }
