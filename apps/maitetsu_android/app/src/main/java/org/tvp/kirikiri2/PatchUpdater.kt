@@ -34,6 +34,7 @@ class PatchUpdater(private val folder: File, private val packaged: Slice?) {
      * put there on purpose and stays.
      */
     fun settle(places: List<File>) {
+        if (foreign()) return
         val inPackage = packaged?.let { versionOf(it) } ?: 0
         val own = if (installed.isFile) versionOf(installed) else 0
         val found = places.flatMap { it.listFiles { f -> f.isFile && MANUAL.matches(f.name) }.orEmpty().toList() }
@@ -47,11 +48,17 @@ class PatchUpdater(private val folder: File, private val packaged: Slice?) {
         }
     }
 
+    /**
+     * Whether the installed patch is not one of ours, such as the patch of a PC game
+     * in a folder shared with an emulator. Such a file must never be replaced.
+     */
+    private fun foreign() = installed.isFile && versionOf(installed) == 0
+
     /** The version the game would use now; 0 when it is unknown. */
     fun current(): Int = if (installed.isFile) versionOf(installed) else packaged?.let { versionOf(it) } ?: 0
 
     /** The published patch when it is newer than the current one. */
-    fun findUpdate(): Release? = try {
+    fun findUpdate(): Release? = if (foreign()) null else try {
         val text = connect(BuildConfig.PATCH_URL + "patch3.json", 0).use { http ->
             if (http.code != 200) throw IOException("HTTP ${http.code}")
             http.stream.readBytes(65536).toString(Charsets.UTF_8)
@@ -107,6 +114,7 @@ class PatchUpdater(private val folder: File, private val packaged: Slice?) {
     }
 
     private fun install(from: File) {
+        if (foreign()) throw IOException("$installed is not ours")
         if (from.renameTo(installed)) return
         // Another volume.
         val copy = File(folder, "$NAME.new")
