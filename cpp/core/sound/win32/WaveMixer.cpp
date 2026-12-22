@@ -317,6 +317,10 @@ public:
     }
 
     void InitMixer() {
+#ifdef __APPLE__
+        // else SDL has iOS mix the game with other apps and lower their volume
+        SDL_SetHint(SDL_HINT_AUDIO_CATEGORY, "playback");
+#endif
         if(SDL_Init(SDL_INIT_AUDIO) < 0) { // for format converter
             SDL_Log("Fail to initialize audio.");
             return;

@@ -1,3 +1,4 @@
+import AVFoundation
 import UIKit
 import UniformTypeIdentifiers
 
@@ -225,6 +226,8 @@ final class GameViewController: UIViewController, UIDocumentPickerDelegate {
             case .running:
                 guard engine.attach(gameView.layer, width: pixels.width, height: pixels.height) else { return fail() }
                 phase = .running
+                let audio = AVAudioSession.sharedInstance()
+                Log.write("audio: \(audio.sampleRate) Hz, buffer \(audio.ioBufferDuration * 1000) ms, options \(audio.categoryOptions.rawValue)")
                 spinner.stopAnimating()
                 engine.resume()
             }

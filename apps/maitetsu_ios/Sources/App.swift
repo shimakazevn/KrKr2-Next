@@ -9,6 +9,9 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
         let session = AVAudioSession.sharedInstance()
         do {
             try session.setCategory(.playback)
+            // Music and voices need no quick answer, and the system's audio service
+            // works far less with long buffers.
+            try session.setPreferredIOBufferDuration(2048.0 / 48000.0)
             try session.setActive(true)
         } catch {
             Log.write("audio session: \(error)")
