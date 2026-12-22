@@ -749,10 +749,22 @@ static tjs_error EmotePlayer_getPlayingTimelineInfoList(tTJSVariant *r, tjs_int,
 }
 
 static tjs_error EmotePlayer_serialize(tTJSVariant *r, tjs_int, tTJSVariant **,
-                                       iTJSDispatch2 *) {
-    // return an empty octet so the clone path's unserialize() works
-    static const tjs_uint8 empty_data[] = { 0 };
-    if(r) *r = tTJSVariant(empty_data, 0);
+                                       iTJSDispatch2 *objthis) {
+    if(!r) return TJS_S_OK;
+    auto *player = GetPlayerInstance(objthis);
+    const std::string state = player ? player->serializeState() : std::string();
+    *r = tTJSVariant(reinterpret_cast<const tjs_uint8 *>(state.data()),
+                     static_cast<tjs_uint>(state.size()));
+    return TJS_S_OK;
+}
+
+static tjs_error EmotePlayer_unserialize(tTJSVariant *, tjs_int count, tTJSVariant **p,
+                                         iTJSDispatch2 *objthis) {
+    auto *player = GetPlayerInstance(objthis);
+    if(!player || count < 1 || p[0]->Type() != tvtOctet) return TJS_S_OK;
+    if(const tTJSVariantOctet *octet = p[0]->AsOctetNoAddRef()) {
+        player->unserializeState(reinterpret_cast<const char *>(octet->GetData()), octet->GetLength());
+    }
     return TJS_S_OK;
 }
 
@@ -815,7 +827,7 @@ NCB_REGISTER_SUBCLASS_DELAY(EmotePlayer) {
     NCB_METHOD_RAW_CALLBACK(startWind, EmotePlayer_noop, 0);
     NCB_METHOD_RAW_CALLBACK(stopWind, EmotePlayer_noop, 0);
     NCB_METHOD_RAW_CALLBACK(serialize, EmotePlayer_serialize, 0);
-    NCB_METHOD_RAW_CALLBACK(unserialize, EmotePlayer_noop, 0);
+    NCB_METHOD_RAW_CALLBACK(unserialize, EmotePlayer_unserialize, 0);
     NCB_METHOD_RAW_CALLBACK(stopTimeline, Player_stopTimeline, 0);
     NCB_METHOD_RAW_CALLBACK(setTimeline, Player_setTimeline, 0);
     NCB_METHOD_RAW_CALLBACK(playTheLoopTimeline, Player_playTimeline, 0);

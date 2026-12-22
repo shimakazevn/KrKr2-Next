@@ -2014,6 +2014,117 @@ namespace motion {
             return res;
         }
 
+        // The pose and everything that moves it. Scripts carry it over to a new
+        // player of the same character: for the other page with each line, and
+        // when the zoom needs textures of another size.
+        std::string serializeState() const {
+            std::string out;
+            const auto number = [&](float v) { out.append(reinterpret_cast<const char *>(&v), sizeof v); };
+            const auto count = [&](size_t v) { number(static_cast<float>(v)); };
+            const auto text = [&](const std::string &v) {
+                count(v.size());
+                out += v;
+            };
+            count(kStateVersion);
+            size_t numeric = 0;
+            for(const auto &[k, v] : _variables) numeric += v.Type() == tvtInteger || v.Type() == tvtReal;
+            count(numeric);
+            for(const auto &[k, v] : _variables) {
+                if(v.Type() != tvtInteger && v.Type() != tvtReal) continue;
+                text(k);
+                number(static_cast<float>(v.AsReal()));
+            }
+            count(_varTransitions.size());
+            for(const auto &[k, tr] : _varTransitions) {
+                text(k);
+                for(float v : { tr.currentVal, tr.startVal, tr.targetVal, tr.durationFrames,
+                                tr.elapsedFrames, tr.active ? 1.0f : 0.0f }) number(v);
+            }
+            count(_activeTimelines.size());
+            for(const auto &at : _activeTimelines) {
+                text(at.label);
+                for(float v : { static_cast<float>(at.flags), at.currentFrame, at.blendRatio, at.startBlend,
+                                at.targetBlend, at.blendDuration, at.blendElapsed,
+                                at.playing ? 1.0f : 0.0f, at.stopAtBlendEnd ? 1.0f : 0.0f }) number(v);
+            }
+            for(float v : { static_cast<float>(_blinkState), _blinkCursor, _blinkWaitFrames, _blinkHoldTimer }) number(v);
+            return out;
+        }
+
+        void unserializeState(const char *data, size_t size) {
+            size_t pos = 0;
+            bool ok = true;
+            const auto number = [&]() -> float {
+                float v = 0.0f;
+                if(!ok || size - pos < sizeof v) {
+                    ok = false;
+                    return 0.0f;
+                }
+                std::memcpy(&v, data + pos, sizeof v);
+                pos += sizeof v;
+                return v;
+            };
+            const auto count = [&]() -> size_t {
+                const float v = number();
+                if(!(v >= 0.0f && v <= static_cast<float>(size))) ok = false; // each item takes some bytes
+                return ok ? static_cast<size_t>(v) : 0;
+            };
+            const auto text = [&]() -> std::string {
+                const size_t n = count();
+                if(!ok || size - pos < n) {
+                    ok = false;
+                    return {};
+                }
+                pos += n;
+                return std::string(data + pos - n, n);
+            };
+            if(count() != kStateVersion || !ok) return;
+            decltype(_variables) variables;
+            decltype(_varTransitions) transitions;
+            decltype(_activeTimelines) timelines;
+            for(size_t n = count(); ok && n > 0; --n) {
+                const auto key = text();
+                variables[key] = tTJSVariant(static_cast<tjs_real>(number()));
+            }
+            for(size_t n = count(); ok && n > 0; --n) {
+                const auto key = text();
+                VariableTransition tr{};
+                tr.currentVal = number();
+                tr.startVal = number();
+                tr.targetVal = number();
+                tr.durationFrames = number();
+                tr.elapsedFrames = number();
+                tr.active = number() != 0.0f;
+                transitions[key] = tr;
+            }
+            for(size_t n = count(); ok && n > 0; --n) {
+                ActiveTimeline at;
+                at.label = text();
+                at.flags = static_cast<int>(number());
+                at.currentFrame = number();
+                at.blendRatio = number();
+                at.startBlend = number();
+                at.targetBlend = number();
+                at.blendDuration = number();
+                at.blendElapsed = number();
+                at.playing = number() != 0.0f;
+                at.stopAtBlendEnd = number() != 0.0f;
+                timelines.push_back(std::move(at));
+            }
+            const float blink[4] = { number(), number(), number(), number() };
+            if(!ok) return;
+            _variables = std::move(variables);
+            _varTransitions = std::move(transitions);
+            _activeTimelines = std::move(timelines);
+            _blinkState = static_cast<int>(blink[0]);
+            _blinkCursor = blink[1];
+            _blinkWaitFrames = blink[2];
+            _blinkHoldTimer = blink[3];
+            recomputeEffectiveVariables();
+            _hasPendingVarUpdate = false;
+            _poseDirty = true;
+        }
+
         void playTimeline(const ttstr &label, tjs_int flags = 0) {
             ensureMetadataLoaded();
             std::string lbl = label.AsStdString();
@@ -2444,6 +2555,7 @@ namespace motion {
             }
         }
 
+        static constexpr size_t kStateVersion = 1;
         inline static bool _useD3D = false;
         inline static bool _enableD3D = false;
 
