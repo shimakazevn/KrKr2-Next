@@ -3,6 +3,7 @@
 #include "tvpgl.h"
 #include "MsgIntf.h"
 #include "tjsUtils.h"
+#include "RenderManager.h"
 #include <complex>
 
 //---------------------------------------------------------------------------
@@ -78,11 +79,15 @@ tTVPCharacterData::tTVPCharacterData(const tTVPCharacterData &ref) {
 }
 
 tTVPCharacterData::~tTVPCharacterData() {
+    if(Texture)
+        Texture->Release();
     if(Data)
         TJSAlignedDealloc(Data);
 }
 
 void tTVPCharacterData::Alloc(tjs_int size) {
+    if(Texture)
+        Texture->Release(), Texture = nullptr;
     if(Data)
         TJSAlignedDealloc(Data), Data = nullptr;
     Data = (tjs_uint8 *)TJSAlignedAlloc(size, 4);

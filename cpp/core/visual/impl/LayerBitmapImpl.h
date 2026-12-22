@@ -151,8 +151,8 @@ public:
 
     /* other utilities */
     [[nodiscard]] iTVPTexture2D *GetTexture() const {
-        if(Covered)
-            DrawCover();
+        if(Covered || !Glyphs.empty())
+            DrawDeferred();
         return Bitmap;
     }
     virtual iTVPTexture2D *GetTextureForRender(bool isBlendTarget,
@@ -274,9 +274,25 @@ protected:
 
     void SetCover(iTVPTexture2D *tex, const tTVPRect &rect,
                   const tTVPPointD *points);
-    // forgets the picture without drawing it; false if there is none
-    bool DropCover() const;
-    void DrawCover() const;
+
+    // Characters drawn to this bitmap that are not in Bitmap yet. Message
+    // windows draw every character to the front and the back page in turn, and
+    // changing the render target for each one is slow on phones.
+    struct tGlyphDraw {
+        class tTVPCharacterData *Data; // referenced
+        class iTVPRenderMethod *Method;
+        int OpaId, ColorId;
+        tjs_int Opa;
+        tjs_uint32 Color;
+        tTVPRect Src, Dest;
+    };
+    mutable std::vector<tGlyphDraw> Glyphs;
+
+    // Covered and Glyphs are never set both.
+    // forgets what is not drawn yet; false if there was nothing
+    bool DropDeferred() const;
+    void DrawDeferred() const;
+    void IndependForText();
 
 public:
     void operator=(const tTVPNativeBaseBitmap &rhs) { Assign(rhs); }

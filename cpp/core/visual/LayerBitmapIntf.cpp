@@ -315,7 +315,7 @@ bool iTVPBaseBitmap::Fill(tTVPRect rect, tjs_uint32 value) {
 
     if(rect.left == 0 && rect.top == 0 && rect.right == (tjs_int)GetWidth() &&
        rect.bottom == (tjs_int)GetHeight())
-        DropCover(); // nothing of it stays visible
+        DropDeferred(); // nothing of it stays visible
     static iTVPRenderMethod *method =
         TVPGetRenderManager()->GetRenderMethod("FillARGB");
     static int paramid = method->EnumParameterID("color");

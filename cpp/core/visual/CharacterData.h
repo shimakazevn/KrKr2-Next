@@ -18,6 +18,8 @@ struct tGlyphMetrics {
 /**
  * １グリフを表すクラス
  */
+class iTVPTexture2D;
+
 class tTVPCharacterData {
     // character data holder for caching
 private:
@@ -53,6 +55,11 @@ public:
     void Alloc(tjs_int size);
 
     [[nodiscard]] tjs_uint8 *GetData() const { return Data; }
+
+    // The glyph on the GPU, made at its first drawing. A text shows the same
+    // glyphs over and over, and replacing the picture in one shared texture
+    // between two draws makes the driver end the render pass each time.
+    iTVPTexture2D *Texture = nullptr;
 
     void AddRef() { RefCount++; }
     void Release() {

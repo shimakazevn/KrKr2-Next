@@ -492,7 +492,7 @@ tTVPNativeBaseBitmap::tTVPNativeBaseBitmap(const tTVPNativeBaseBitmap &r) {
 }
 //---------------------------------------------------------------------------
 tTVPNativeBaseBitmap::~tTVPNativeBaseBitmap() {
-    DropCover();
+    DropDeferred();
     if(Bitmap)
         Bitmap->Release();
     if(PrerenderedFont)
@@ -503,8 +503,8 @@ tTVPNativeBaseBitmap::~tTVPNativeBaseBitmap() {
 //---------------------------------------------------------------------------
 void tTVPNativeBaseBitmap::SetCover(iTVPTexture2D *tex, const tTVPRect &rect,
                                     const tTVPPointD *points) {
-    tex->AddRef(); // before DropCover: it may be the same one
-    DropCover();
+    tex->AddRef(); // before DropDeferred: it may be the same one
+    DropDeferred();
     Cover.Texture = tex;
     Cover.Rect = rect;
     for(int i = 0; i < 3; i++)
@@ -512,7 +512,13 @@ void tTVPNativeBaseBitmap::SetCover(iTVPTexture2D *tex, const tTVPRect &rect,
     Covered = true;
 }
 //---------------------------------------------------------------------------
-bool tTVPNativeBaseBitmap::DropCover() const {
+bool tTVPNativeBaseBitmap::DropDeferred() const {
+    if(!Glyphs.empty()) {
+        for(auto &g : Glyphs)
+            g.Data->Release();
+        Glyphs.clear();
+        return true;
+    }
     if(!Covered)
         return false;
     Covered = false;
@@ -521,9 +527,29 @@ bool tTVPNativeBaseBitmap::DropCover() const {
     return true;
 }
 //---------------------------------------------------------------------------
-void tTVPNativeBaseBitmap::DrawCover() const {
+void tTVPNativeBaseBitmap::DrawDeferred() const {
     // the public face of the bitmap does not change here
     auto *self = const_cast<tTVPNativeBaseBitmap *>(this);
+    if(!Glyphs.empty()) {
+        std::vector<tGlyphDraw> glyphs;
+        glyphs.swap(Glyphs); // from here on GetTexture() returns directly
+        iTVPRenderManager *mgr = TVPGetRenderManager();
+        for(auto &g : glyphs) {
+            g.Method->SetParameterOpa(g.OpaId, g.Opa);
+            g.Method->SetParameterColor4B(g.ColorId, g.Color);
+            tRenderTexRectArray::Element elm[] = {
+                tRenderTexRectArray::Element(g.Data->Texture, g.Src)
+            };
+            mgr->OperateRect(g.Method,
+                             self->GetTextureForRender(
+                                 g.Method->IsBlendTarget(), &g.Dest),
+                             nullptr, g.Dest, tRenderTexRectArray(elm));
+            g.Data->Release();
+        }
+        glyphs.clear();
+        glyphs.swap(Glyphs); // keep the memory for the next text
+        return;
+    }
     Covered = false;
     iTVPTexture2D *tex = Cover.Texture;
     Cover.Texture = nullptr;
@@ -562,7 +588,7 @@ void tTVPNativeBaseBitmap::SetSize(tjs_uint w, tjs_uint h, bool keepimage) {
         // create a new bitmap and copy existing bitmap
         iTVPTexture2D *newbitmap;
         if(!keepimage)
-            DropCover();
+            DropDeferred();
         if(keepimage)
             newbitmap = GetRenderManager()->CreateTexture2D(w, h, GetTexture());
         else
@@ -600,7 +626,7 @@ void tTVPNativeBaseBitmap::SetSize(tjs_uint w, tjs_uint h, bool keepimage) {
 //---------------------------------------------------------------------------
 void tTVPNativeBaseBitmap::SetSizeAndImageBuffer(tTVPBitmap *bmp) {
     // create a new bitmap and copy existing bitmap
-    DropCover();
+    DropDeferred();
     iTVPTexture2D *newbitmap = GetRenderManager()->CreateTexture2D(bmp);
     Bitmap->Release();
     Bitmap = newbitmap;
@@ -641,7 +667,7 @@ bool tTVPNativeBaseBitmap::Assign(const tTVPNativeBaseBitmap &rhs) {
     if(this == &rhs)
         return false;
     iTVPTexture2D *tex = rhs.GetTexture();
-    if(!DropCover() && Bitmap == tex)
+    if(!DropDeferred() && Bitmap == tex)
         return false;
 
     tex->AddRef();
@@ -659,7 +685,7 @@ bool tTVPNativeBaseBitmap::AssignBitmap(const tTVPNativeBaseBitmap &rhs) {
     if(this == &rhs)
         return false;
     iTVPTexture2D *tex = rhs.GetTexture();
-    if(!DropCover() && Bitmap == tex)
+    if(!DropDeferred() && Bitmap == tex)
         return false;
 
     tex->AddRef();
@@ -675,8 +701,8 @@ bool tTVPNativeBaseBitmap::AssignTexture(iTVPTexture2D *tex) {
     if(!Covered && Bitmap == tex)
         return false;
 
-    tex->AddRef(); // before DropCover, which may hold the last reference
-    DropCover();
+    tex->AddRef(); // before DropDeferred, which may hold the last reference
+    DropDeferred();
     Bitmap->Release();
     Bitmap = tex; // CreateTexture2D(bmp);
 
@@ -703,8 +729,8 @@ tjs_int tTVPNativeBaseBitmap::GetPitchBytes() const {
 //---------------------------------------------------------------------------
 void tTVPNativeBaseBitmap::Independ() {
     // sever Bitmap's image sharing
-    if(Covered)
-        DrawCover();
+    if(Covered || !Glyphs.empty())
+        DrawDeferred();
     if(Bitmap->IsIndependent() && !Bitmap->IsStatic())
         return;
     iTVPTexture2D *newb = GetRenderManager()->CreateTexture2D(
@@ -714,9 +740,15 @@ void tTVPNativeBaseBitmap::Independ() {
     FontChanged = true; // informs internal font information is invalidated
 }
 //---------------------------------------------------------------------------
+void tTVPNativeBaseBitmap::IndependForText() {
+    // Waiting glyphs mean that nobody has got the texture since the last text.
+    if(Glyphs.empty())
+        Independ();
+}
+//---------------------------------------------------------------------------
 void tTVPNativeBaseBitmap::IndependNoCopy() {
     // indepent the bitmap, but not to copy the original bitmap
-    DropCover();
+    DropDeferred();
     if(!Bitmap->IsStatic() && Bitmap->IsIndependent())
         return;
     Recreate();
@@ -728,7 +760,7 @@ void tTVPNativeBaseBitmap::Recreate() {
 }
 //---------------------------------------------------------------------------
 void tTVPNativeBaseBitmap::Recreate(tjs_uint w, tjs_uint h, tjs_uint bpp) {
-    DropCover();
+    DropDeferred();
     Bitmap->Release();
     Bitmap = GetRenderManager()->CreateTexture2D(
         nullptr, 0, w, h,
@@ -737,8 +769,8 @@ void tTVPNativeBaseBitmap::Recreate(tjs_uint w, tjs_uint h, tjs_uint bpp) {
 }
 
 bool tTVPNativeBaseBitmap::IsIndependent() const {
-    if(Covered)
-        DrawCover();
+    if(Covered || !Glyphs.empty())
+        DrawDeferred();
     return Bitmap->IsIndependent() && !Bitmap->IsStatic();
 }
 //---------------------------------------------------------------------------
@@ -830,7 +862,6 @@ struct tTVPDrawTextData {
     tTVPBBBltMethod bltmode;
 };
 
-static iTVPTexture2D *_CharacterTexture = nullptr;
 
 bool tTVPNativeBaseBitmap::InternalBlendText(tTVPCharacterData *data,
                                              tTVPDrawTextData *dtdata,
@@ -840,9 +871,6 @@ bool tTVPNativeBaseBitmap::InternalBlendText(tTVPCharacterData *data,
     // blend to the bitmap
     tjs_int pitch = data->Pitch;
     // tjs_uint8 *sl = (tjs_uint8*)GetScanLineForWrite(drect.top);
-    tjs_int h = drect.bottom - drect.top;
-    tjs_int w = drect.right - drect.left;
-    tjs_uint8 *bp = data->GetData() + pitch * srect.top;
 
     iTVPRenderMethod *method = nullptr;
     int opa_id, clr_id;
@@ -855,7 +883,6 @@ bool tTVPNativeBaseBitmap::InternalBlendText(tTVPCharacterData *data,
     opa_id = _opa_id;                                                          \
     clr_id = _clr_id;
 
-    iTVPTexture2D *pTexSrc;
     if(dtdata->bltmode == bmAlphaOnAlpha) {
         if(dtdata->opa > 0) {
             GEMTHOD_OPA_CLR(ApplyColorMap_d);
@@ -870,50 +897,19 @@ bool tTVPNativeBaseBitmap::InternalBlendText(tTVPCharacterData *data,
     }
 
     // blend to the texture
-    if(!_CharacterTexture) {
-        _CharacterTexture = GetRenderManager()->CreateTexture2D(
-            nullptr, pitch, w, h, TVPTextureFormat::Gray);
-    } else if(_CharacterTexture->GetInternalWidth() < w ||
-              _CharacterTexture->GetInternalHeight() < h) {
-        _CharacterTexture->Release();
-        _CharacterTexture = GetRenderManager()->CreateTexture2D(
-            nullptr, pitch, w, h, TVPTextureFormat::Gray);
+    if(!data->Texture) {
+        const tjs_int gw = data->BlackBoxX, gh = data->BlackBoxY;
+        data->Texture = GetRenderManager()->CreateTexture2D(
+            nullptr, pitch, gw, gh, TVPTextureFormat::Gray);
+        data->Texture->Update(data->GetData(), TVPTextureFormat::Gray, pitch,
+                              tTVPRect(0, 0, gw, gh));
     }
-    _CharacterTexture->Update(bp, TVPTextureFormat::Gray, pitch,
-                              tTVPRect(0, 0, w, h));
 
-    method->SetParameterOpa(opa_id, dtdata->opa);
-    method->SetParameterColor4B(clr_id, color);
-
-    pTexSrc = _CharacterTexture;
-#if 0
-    if (pShader->isBlendEnabled() || !IsIndependent()) {
-		iTVPTexture2D *origTex = GetTexture();
-		iTVPTexture2D *tex = GetTextureForRender();
-        TVPRenderTexture2(pShader,
-            tex, drect,
-            origTex, drect,
-            _CharacterTexture, texRect(0, 0, w, h));
-    } else { // optimize for independent texture
-		iTVPTexture2D *tmptex = TVPCreateTextureForRender(drect.get_width(), drect.get_height());
-		iTVPTexture2D *tex = GetTexture();
-        texRect rc(drect);
-        rc.x = 0; rc.y = 0;
-        TVPCopyTexture(
-            tmptex, rc,
-            tex, drect);
-        TVPRenderTexture2(pShader,
-            tex, drect,
-            tmptex, rc,
-            _CharacterTexture, texRect(0, 0, w, h));
-        tmptex->Release();
-    }
-#endif
-    tRenderTexRectArray::Element src_tex[] = { tRenderTexRectArray::Element(
-        pTexSrc, tTVPRect(0, 0, w, h)) };
-    TVPGetRenderManager()->OperateRect(
-        method, GetTextureForRender(method->IsBlendTarget(), &drect), nullptr,
-        drect, tRenderTexRectArray(src_tex));
+    data->AddRef();
+    Glyphs.push_back({ data, method, opa_id, clr_id, dtdata->opa, color, srect,
+                       drect });
+    if(Glyphs.size() >= 4096 || TVPIsSoftwareRenderManager())
+        DrawDeferred();
     return true;
 }
 
@@ -1149,7 +1145,7 @@ void tTVPNativeBaseBitmap::DrawTextSingle(
     if(opa == 0)
         return; // nothing to do
 
-    Independ();
+    IndependForText();
 
     ApplyFont();
 
@@ -1320,7 +1316,7 @@ void tTVPNativeBaseBitmap::DrawTextMultiple(
     if(opa == 0)
         return; // nothing to do
 
-    Independ();
+    IndependForText();
 
     ApplyFont();
 
