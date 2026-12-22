@@ -270,6 +270,52 @@ namespace PSB {
         return std::move(dictionary);
     }
 
+    // A scenario file holds about half a million values, of which a scene reads
+    // a few thousand, so its lists and dictionaries are built when first read.
+    class PSBFile::LazyParser : public PSBLazySource {
+    public:
+        LazyParser(const PSBFile &file, const void *data, tjs_uint size) :
+            _stream(nullptr, size) {
+            memcpy(_stream.GetInternalBuffer(), data, size);
+            _parser._header = file._header;
+            _parser.names = file.names;
+            _parser.stringOffsets = file.stringOffsets;
+        }
+
+        static std::shared_ptr<IPSBValue>
+        root(const std::shared_ptr<LazyParser> &self) {
+            self->_parser._lazySource = self;
+            self->_stream.SetPosition(self->_parser._header.offsetEntries);
+            return self->_parser.unpack(&self->_stream);
+        }
+
+        void fill(PSBDictionary &dict, std::uint32_t pos) override {
+            read(pos, [&] {
+                dict.take(*(_parser._header.version != 1
+                                ? _parser.loadObjects(&_stream)
+                                : _parser.loadObjectsV1(&_stream)));
+            });
+        }
+
+        void fill(PSBList &list, std::uint32_t pos) override {
+            read(pos, [&] { list.take(*_parser.loadList(&_stream)); });
+        }
+
+    private:
+        template <typename F>
+        void read(std::uint32_t pos, F &&f) {
+            try {
+                _stream.SetPosition(pos);
+                f();
+            } catch(const std::exception &e) {
+                LOGGER->error("Bad PSB data at position {}: {}", pos, e.what());
+            }
+        }
+
+        PSBFile _parser{};
+        tTVPMemoryStream _stream;
+    };
+
     std::shared_ptr<PSB::IPSBValue>
     PSBFile::unpack(TJS::tTJSBinaryStream *stream, bool lazyLoad) {
 
@@ -367,8 +413,18 @@ namespace PSB {
                 return res;
             }
             case PSB::PSBObjType::List:
+                if(auto source = _lazySource.lock()) {
+                    return std::make_shared<PSBList>(
+                        std::move(source),
+                        static_cast<std::uint32_t>(stream->GetPosition()));
+                }
                 return loadList(stream, lazyLoad);
             case PSB::PSBObjType::Objects:
+                if(auto source = _lazySource.lock()) {
+                    return std::make_shared<PSBDictionary>(
+                        std::move(source),
+                        static_cast<std::uint32_t>(stream->GetPosition()));
+                }
                 return _header.version != 1 ? loadObjects(stream, lazyLoad)
                                             : loadObjectsV1(stream, lazyLoad);
             default:
@@ -900,7 +956,15 @@ namespace PSB {
         }
         // Load Entries
         stream.SetPosition(_header.offsetEntries);
-        auto obj = unpack(&stream);
+        const std::string fileName = filePath.AsStdString();
+        const bool lazy = chunkLengths.value.empty() &&
+            extraChunkLengths.value.empty() && fileName.size() > 4 &&
+            fileName.compare(fileName.size() - 4, 4, ".scn") == 0;
+        auto obj = lazy
+            ? LazyParser::root(std::make_shared<LazyParser>(
+                  *this, stream.GetInternalBuffer(),
+                  static_cast<tjs_uint>(stream.GetSize())))
+            : unpack(&stream);
         if(!obj) {
             LOGGER->error("Can not parse objects");
         }

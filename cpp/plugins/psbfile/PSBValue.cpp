@@ -231,7 +231,7 @@ namespace PSB {
 
     tTJSVariant PSBDictionary::toTJSVal() const {
         iTJSDispatch2 *dsp = TJSCreateDictionaryObject();
-        for(const auto &[k, v] : this->_map) {
+        for(const auto &[k, v] : map()) {
             tTJSVariant tmp = v->toTJSVal();
             dsp->PropSet(TJS_MEMBERENSURE, ttstr{ k }.c_str(), nullptr, &tmp,
                          dsp);
@@ -243,7 +243,7 @@ namespace PSB {
 
     tTJSVariant PSBList::toTJSVal() const {
         iTJSDispatch2 *array = TJSCreateArrayObject();
-        for(const auto &v : this->_vec) {
+        for(const auto &v : vec()) {
             tTJSVariant tmp = v->toTJSVal();
             tTJSVariant *args[] = { &tmp };
             static tjs_uint addHint = 0;

@@ -368,17 +368,35 @@ namespace PSB {
         }
     };
 
+    class PSBDictionary;
+    class PSBList;
+
+    // Where a container that is only built when it is first read gets its
+    // members from. Not thread-safe: used for scenario files, which only the
+    // script thread reads.
+    class PSBLazySource {
+    public:
+        virtual ~PSBLazySource() = default;
+        virtual void fill(PSBDictionary &dict, std::uint32_t pos) = 0;
+        virtual void fill(PSBList &list, std::uint32_t pos) = 0;
+    };
+
     class PSBDictionary : public IPSBCollection {
         using Map = std::unordered_map<K, V>;
 
     public:
         explicit PSBDictionary() = default;
         explicit PSBDictionary(int capacity) : _map(capacity) {}
+        PSBDictionary(std::shared_ptr<PSBLazySource> source,
+                      std::uint32_t pos) :
+            _source(std::move(source)), _sourcePos(pos) {}
+
+        void take(PSBDictionary &other) { _map = std::move(other._map); }
 
         template <typename T>
         bool tryGetPsbValue(const K &key, T *&val) {
-            auto it = _map.find(key);
-            if(it != _map.end()) {
+            auto it = map().find(key);
+            if(it != map().end()) {
                 val = dynamic_cast<T *>(it->second);
                 return val != nullptr;
             }
@@ -387,15 +405,15 @@ namespace PSB {
         }
 
         std::string toString() override {
-            return fmt::format("Dictionary[{}]", _map.size());
+            return fmt::format("Dictionary[{}]", map().size());
         }
 
-        void emplace(const K &key, const V &val) { _map.emplace(key, val); }
+        void emplace(const K &key, const V &val) { map().emplace(key, val); }
 
-        [[nodiscard]] auto begin() const { return _map.begin(); }
-        [[nodiscard]] auto end() const { return _map.end(); }
-        [[nodiscard]] auto find(const K &key) const { return _map.find(key); }
-        [[nodiscard]] size_t size() const { return _map.size(); }
+        [[nodiscard]] auto begin() const { return map().begin(); }
+        [[nodiscard]] auto end() const { return map().end(); }
+        [[nodiscard]] auto find(const K &key) const { return map().find(key); }
+        [[nodiscard]] size_t size() const { return map().size(); }
 
         [[nodiscard]] V operator[](int index) override { return get(index); }
         [[nodiscard]] V operator[](const K &key) override { return get(key); }
@@ -412,15 +430,15 @@ namespace PSB {
 
         void unionWith(const PSBDictionary &dic) {
             for(const auto &[key, val] : dic) {
-                if(_map.find(key) != _map.end()) {
+                if(map().find(key) != map().end()) {
                     auto *childDic =
-                        dynamic_cast<PSBDictionary *>(_map[key].get());
+                        dynamic_cast<PSBDictionary *>(map()[key].get());
                     auto *otherDic = dynamic_cast<PSBDictionary *>(val.get());
                     if(childDic && otherDic) {
                         childDic->unionWith(*otherDic);
                     }
                 } else {
-                    _map.emplace(key, val);
+                    map().emplace(key, val);
                 }
             }
         }
@@ -429,16 +447,27 @@ namespace PSB {
 
     private:
         [[nodiscard]] V get(const K &key) const {
-            auto it = _map.find(key);
-            return it != _map.end() ? it->second : nullptr;
+            auto it = map().find(key);
+            return it != map().end() ? it->second : nullptr;
         }
 
         [[nodiscard]] V get(int index) const {
             return operator[](fmt::format("{}", index));
         }
 
+        Map &map() const {
+            if(_source) {
+                const auto source = std::move(_source);
+                _source.reset();
+                source->fill(const_cast<PSBDictionary &>(*this), _sourcePos);
+            }
+            return _map;
+        }
+
     private:
-        Map _map{};
+        mutable Map _map{};
+        mutable std::shared_ptr<PSBLazySource> _source{};
+        std::uint32_t _sourcePos{};
         // IPSBCollection *parent = nullptr;
     };
 
@@ -451,16 +480,20 @@ namespace PSB {
         std::uint8_t entryLength{ 4 };
 
         explicit PSBList(size_t capacity) { _vec.reserve(capacity); }
+        PSBList(std::shared_ptr<PSBLazySource> source, std::uint32_t pos) :
+            _source(std::move(source)), _sourcePos(pos) {}
+
+        void take(PSBList &other) { _vec = std::move(other._vec); }
 
         [[nodiscard]] tTJSVariant toTJSVal() const override;
 
         std::string toString() override {
-            return fmt::format("List[{}]", _vec.size());
+            return fmt::format("List[{}]", vec().size());
         }
 
-        void push_back(const V &val) { _vec.push_back(val); }
-        [[nodiscard]] auto begin() const { return _vec.begin(); }
-        [[nodiscard]] auto end() const { return _vec.end(); }
+        void push_back(const V &val) { vec().push_back(val); }
+        [[nodiscard]] auto begin() const { return vec().begin(); }
+        [[nodiscard]] auto end() const { return vec().end(); }
 
         [[nodiscard]] V operator[](int index) override { return get(index); }
         [[nodiscard]] V operator[](const K &key) override { return get(key); }
@@ -475,7 +508,7 @@ namespace PSB {
             return PSBObjType::List;
         }
 
-        [[nodiscard]] size_t size() const { return _vec.size(); }
+        [[nodiscard]] size_t size() const { return vec().size(); }
 
         static std::vector<std::uint32_t>
         loadIntoList(int n, TJS::tTJSBinaryStream *stream) {
@@ -518,9 +551,20 @@ namespace PSB {
             return nullptr;
         }
 
-        [[nodiscard]] V get(int index) const { return _vec[index]; }
+        [[nodiscard]] V get(int index) const { return vec()[index]; }
+
+        Vec &vec() const {
+            if(_source) {
+                const auto source = std::move(_source);
+                _source.reset();
+                source->fill(const_cast<PSBList &>(*this), _sourcePos);
+            }
+            return _vec;
+        }
 
     private:
-        Vec _vec{};
+        mutable Vec _vec{};
+        mutable std::shared_ptr<PSBLazySource> _source{};
+        std::uint32_t _sourcePos{};
     };
 } // namespace PSB

@@ -94,6 +94,10 @@ namespace PSB {
         PSBType getType() const { return _type; }
 
     private:
+        class LazyParser;
+        // set only in the parser behind lazily built containers
+        std::weak_ptr<PSBLazySource> _lazySource{};
+
         int _seed = 0;
         PSBHeader _header{};
         std::shared_ptr<IPSBValue> _root{};
