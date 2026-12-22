@@ -223,7 +223,9 @@ static bool _TVPCreateFolders(const ttstr &folder) {
     if(!TVPCreateFolders(parent))
         return false;
 
-    return !std::filesystem::create_directory(folder.AsStdString().c_str());
+    std::error_code error;
+    std::filesystem::create_directory(folder.AsStdString(), error);
+    return !error;
 }
 
 int TVPShowSimpleInputBox(ttstr &text, const ttstr &caption,

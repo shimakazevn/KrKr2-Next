@@ -148,6 +148,10 @@ struct engine_handle_s {
   } memory_options;
 };
 
+#if defined(__ANDROID__) || (defined(__APPLE__) && TARGET_OS_IPHONE)
+#define KRKR_FRAME_STATISTICS 1
+#endif
+
 namespace {
 
 #if defined(__ANDROID__)
@@ -156,6 +160,14 @@ void AndroidInfoLog(const char* fmt, ...) {
   va_start(args, fmt);
   __android_log_vprint(ANDROID_LOG_INFO, "krkr2", fmt, args);
   va_end(args);
+}
+#elif defined(KRKR_FRAME_STATISTICS)
+void AndroidInfoLog(const char* fmt, ...) {
+  va_list args;
+  va_start(args, fmt);
+  vfprintf(stdout, fmt, args);
+  va_end(args);
+  fputc('\n', stdout);
 }
 #else
 inline void AndroidInfoLog(const char*, ...) {
@@ -1377,7 +1389,7 @@ static engine_result_t EngineTickImpl(engine_handle_s* impl,
     }
   }
 
-#if defined(__ANDROID__)
+#if defined(KRKR_FRAME_STATISTICS)
   // Frame statistics for the periodic log line below.
   struct TickStats {
     using Clock = std::chrono::steady_clock;
@@ -1404,7 +1416,7 @@ static engine_result_t EngineTickImpl(engine_handle_s* impl,
     ::Application->Run();
   }
   ::TVPDrawSceneOnce(0);
-#if defined(__ANDROID__)
+#if defined(KRKR_FRAME_STATISTICS)
   {
     const double ms = std::chrono::duration<double, std::milli>(
                           TickStats::Clock::now() - tick_begin).count();
@@ -1413,12 +1425,14 @@ static engine_result_t EngineTickImpl(engine_handle_s* impl,
     ++tick_stats.count;
     if (ms > 33.4) ++tick_stats.slow;
 
+#if defined(__ANDROID__)
     // Finishing well before the next frame is due leaves time for Flutter and
     // the system to put the frame on the screen.
     static thread_local krkr::PerformanceHint performance_hint;
     const int64_t frame_ns = 1000 * static_cast<int64_t>(
         impl->fps.limit > 0 ? impl->fps.interval_us : 16667);
     performance_hint.Report(frame_ns * 7 / 10, static_cast<int64_t>(ms * 1e6));
+#endif
   }
 #endif
 
@@ -1486,7 +1500,7 @@ static engine_result_t EngineTickImpl(engine_handle_s* impl,
 
   ClearHandleErrorLocked(impl);
   SetThreadError(nullptr);
-#if defined(__ANDROID__)
+#if defined(KRKR_FRAME_STATISTICS)
   if (impl->tick_count % 120 == 0) {
     AndroidInfoLog("engine_tick: tick=%llu rendered=%d serial=%llu native_window=%d iosurface=%d frame_ready=%d "
                    "fps=%.1f busy_avg=%.1fms busy_max=%.1fms slow_frames=%d passes=%.1f",

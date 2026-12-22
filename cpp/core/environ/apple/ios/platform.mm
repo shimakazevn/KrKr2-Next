@@ -71,7 +71,9 @@ static bool _TVPCreateFolders(const ttstr &folder) {
     if(!TVPCreateFolders(parent))
         return false;
 
-    return !std::filesystem::create_directory(folder.AsStdString().c_str());
+    std::error_code error;
+    std::filesystem::create_directory(folder.AsStdString(), error);
+    return !error;
 }
 
 bool TVPCreateFolders(const ttstr &folder) {
@@ -334,7 +336,7 @@ int TVPShowSimpleInputBox(ttstr &text, const ttstr &caption,
     std::string utf8Prompt = prompt.AsStdString();
     std::string utf8Default = text.AsStdString();
 
-    dispatch_async(dispatch_get_main_queue(), ^{
+    void (^showAlert)(void) = ^{
         UIAlertController *alert = [UIAlertController
             alertControllerWithTitle:[NSString stringWithUTF8String:utf8Caption.c_str()]
             message:[NSString stringWithUTF8String:utf8Prompt.c_str()]
@@ -379,9 +381,19 @@ int TVPShowSimpleInputBox(ttstr &text, const ttstr &caption,
         } else {
             dispatch_semaphore_signal(sem);
         }
-    });
+    };
 
-    dispatch_semaphore_wait(sem, DISPATCH_TIME_FOREVER);
+    if ([NSThread isMainThread]) {
+        // Waiting for the semaphore alone would block the alert itself.
+        showAlert();
+        while (dispatch_semaphore_wait(sem, DISPATCH_TIME_NOW) != 0) {
+            [[NSRunLoop currentRunLoop] runMode:NSDefaultRunLoopMode
+                                     beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.05]];
+        }
+    } else {
+        dispatch_async(dispatch_get_main_queue(), showAlert);
+        dispatch_semaphore_wait(sem, DISPATCH_TIME_FOREVER);
+    }
 
     if (inputText) {
         text = ttstr([inputText UTF8String]);
@@ -459,12 +471,20 @@ void TVPForceSwapBuffer() {
 
 bool TVPWriteDataToFile(const ttstr &filepath, const void *data,
                         unsigned int len) {
-    FILE *handle = fopen(filepath.AsStdString().c_str(), "wb");
-    if(handle) {
-        bool ret = fwrite(data, 1, len, handle) == len;
-        fclose(handle);
-        return ret;
-    }
+    // iOS may end the app at any moment: the old file stays until the new one
+    // is complete.
+    const std::string filename = filepath.AsStdString();
+    const std::string tempname = filename + ".tmp";
+    FILE *handle = fopen(tempname.c_str(), "wb");
+    if(!handle)
+        return false;
+    bool ok = fwrite(data, 1, len, handle) == len;
+    ok = fflush(handle) == 0 && ok;
+    ok = fsync(fileno(handle)) == 0 && ok;
+    ok = fclose(handle) == 0 && ok;
+    if(ok && rename(tempname.c_str(), filename.c_str()) == 0)
+        return true;
+    remove(tempname.c_str());
     return false;
 }
 
