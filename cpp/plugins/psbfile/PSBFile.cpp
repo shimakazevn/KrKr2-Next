@@ -85,6 +85,7 @@ namespace PSB {
         extraResources.clear();
 
         _root.reset();
+        _structure.reset();
         _header = PSBHeader{};
         _type = PSBType::PSB;
     }
@@ -553,6 +554,11 @@ namespace PSB {
             fileDataMmap = false;
             fileData = raw.release();
             memcpy(sign, fileData, 4);
+        }
+
+        if(_keepStructure) {
+            _structure = motion::core::PsbObject::structure(
+                fileData, readSize, static_cast<std::uint32_t>(_seed));
         }
 
         // Legacy safety net: some E-mote exporters prepend a small

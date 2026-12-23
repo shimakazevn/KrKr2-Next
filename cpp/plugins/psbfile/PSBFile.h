@@ -6,6 +6,7 @@
 #include "PSB.h"
 #include "PSBHeader.h"
 #include "PSBValue.h"
+#include "../motionplayer/core/PsbObject.h"
 
 namespace PSB {
 
@@ -93,11 +94,20 @@ namespace PSB {
 
         PSBType getType() const { return _type; }
 
+        // Models: also keep the file as emoteplayer.dll reads it, without pictures.
+        void setKeepStructure(bool keep) { _keepStructure = keep; }
+        [[nodiscard]] const std::shared_ptr<const motion::core::PsbObject> &
+        getStructure() const {
+            return _structure;
+        }
+
     private:
         class LazyParser;
         // set only in the parser behind lazily built containers
         std::weak_ptr<PSBLazySource> _lazySource{};
 
+        bool _keepStructure = false;
+        std::shared_ptr<const motion::core::PsbObject> _structure;
         int _seed = 0;
         PSBHeader _header{};
         std::shared_ptr<IPSBValue> _root{};

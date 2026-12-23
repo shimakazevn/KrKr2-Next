@@ -7,7 +7,11 @@
 #include <set>
 #include <unordered_map>
 #include <algorithm>
+#include <functional>
+#include <memory>
 #include <cmath>
+#include <cstdio>
+#include <map>
 #include <cstring>
 #include <ctime>
 #include <sstream>
@@ -27,8 +31,11 @@
 #include "EmoteMesh.h"
 #include "EmoteProfile.h"
 #include "EmoteSharedData.h"
-#include "EmoteStaticModel.h"
 #include "SeparateLayerAdaptor.h"
+#include "core/EmoteEffects.h"
+#include "core/EmotePlayerCore.h"
+#include "core/EmotePose.h"
+#include "core/EmoteCut.h"
 #include "ncbind.hpp"
 
 #ifdef __ANDROID__
@@ -56,7 +63,7 @@ namespace motion {
         }
     };
 
-    class Player {
+    class Player : private core::EmoteHost {
         static std::shared_ptr<spdlog::logger> _logger() {
             return spdlog::get("plugin");
         }
@@ -64,7 +71,7 @@ namespace motion {
     public:
         Player() = default;
         explicit Player(ResourceManager rm) : _resourceManager(std::move(rm)) {}
-        ~Player() { cleanupTempLayer(); }
+        ~Player() override { cleanupTempLayer(); }
 
         Player(const Player &) = delete;
         Player &operator=(const Player &) = delete;
@@ -89,18 +96,12 @@ namespace motion {
                 _isEmoteModel = false;
                 _poseDirty = true;
                 _animAccumMs = 0.0f;
-                _emoteModelFiles.clear();
-                _modelMetadata = noMetadata();
-                _activeTimelines.clear();
-                _varTransitions.clear();
-                _effectiveVariables.clear();
+                closeModel();
                 _lastBuiltVariables.clear();
                 _poseGeneration = 0;
                 _lastDrawnTarget = nullptr;
                 _pendingClear = false;
                 _compBoundsValid = false;
-                resetBlinkState();
-                _hasPendingVarUpdate = false;
                 _failedFallbackKey.clear();
                 _psbImages.clear();
                 cleanupTempLayer();
@@ -119,6 +120,7 @@ namespace motion {
         void setMotion(const ttstr &v) {
             if(_motion != v) {
                 _motion = v;
+                _motionStarted = false;
                 _poseDirty = true;
             }
         }
@@ -152,6 +154,7 @@ namespace motion {
                 }
             }
             ensureMetadataLoaded();
+            _motionStarted = false;
             _psbImagesCached = false;
             _composited = false;
             _poseDirty = true;
@@ -160,8 +163,6 @@ namespace motion {
             _lastDrawnTarget = nullptr;
             _pendingClear = false;
             _psbCacheRetries = 0;
-            resetBlinkState();
-            _hasPendingVarUpdate = false;
             _failedFallbackKey.clear();
             cleanupTempLayer();
             buildButtonBounds(_loadedStorage);
@@ -188,149 +189,16 @@ namespace motion {
                 _playing = false;
                 _allplaying = false;
             }
-            if(!_isEmoteModel && _modelMetadata->timelines.empty()) return;
+            if(!_isEmoteModel) return;
 
-            float dtFrames = (delta > 0.0)
-                ? static_cast<float>(delta) * (60.0f / 1000.0f) * static_cast<float>(_speed)
-                : 0.0f;
-            if(dtFrames <= 0.0f) {
-                recomputeEffectiveVariables();
-                return;
-            }
-
-            bool hasActiveMotion = false;
-            bool varTransitionStepped = false;
-            for(auto &[k, tr] : _varTransitions) {
-                if(!tr.active) continue;
-                varTransitionStepped = true;
-                hasActiveMotion = true;
-                tr.elapsedFrames += dtFrames;
-                if(tr.durationFrames <= 0.001f || tr.elapsedFrames >= tr.durationFrames) {
-                    tr.currentVal = tr.targetVal;
-                    tr.active = false;
-                } else {
-                    float a = tr.elapsedFrames / tr.durationFrames;
-                    if(tr.power != 1.0f) a = std::pow(a, tr.power);
-                    tr.currentVal = tr.startVal + (tr.targetVal - tr.startVal) * a;
-                }
-            }
-
-            for(size_t i = 0; i < _activeTimelines.size();) {
-                auto &at = _activeTimelines[i];
-                const auto *def = findTimelineDef(at.label);
-                if(!def) {
-                    _activeTimelines.erase(_activeTimelines.begin() + static_cast<ptrdiff_t>(i));
-                    _poseDirty = true;
-                    continue;
-                }
-                if(at.blendDuration > 0.001f) {
-                    hasActiveMotion = true;
-                    at.blendElapsed += dtFrames;
-                    if(at.blendElapsed >= at.blendDuration) {
-                        at.blendRatio = at.targetBlend;
-                        at.blendDuration = 0.0f;
-                        if(at.stopAtBlendEnd && at.blendRatio <= 0.001f) {
-                            _activeTimelines.erase(_activeTimelines.begin() + static_cast<ptrdiff_t>(i));
-                            _poseDirty = true;
-                            continue;
-                        }
-                    } else {
-                        float a = at.blendElapsed / at.blendDuration;
-                        at.blendRatio = at.startBlend + (at.targetBlend - at.startBlend) * a;
-                    }
-                }
-                if(at.playing) {
-                    hasActiveMotion = true;
-                    at.currentFrame += dtFrames;
-                    if(def->loopEnd > 0.0f) {
-                        float loopStart = std::max(0.0f, def->loopBegin);
-                        float loopLen = def->loopEnd - loopStart;
-                        if(at.currentFrame >= def->loopEnd && loopLen > 0.001f) {
-                            at.currentFrame = loopStart + std::fmod(at.currentFrame - loopStart, loopLen);
-                        }
-                    } else if(def->lastTime >= 0.0f && at.currentFrame >= def->lastTime) {
-                        at.currentFrame = def->lastTime;
-                        at.playing = false;
-                    }
-                }
-                ++i;
-            }
-
-            if(_isEmoteModel) {
-                if(_modelMetadata->eyeControl.enabled) {
-                    const auto &ec = _modelMetadata->eyeControl;
-                    const float span = ec.endFrame - ec.beginFrame;
-                    if(span > 0.001f && ec.blinkFrameCount > 0.001f) {
-                        // Exact emotedriver.dll sub-stepping (max 1.1 frames per substep, 0x1000b54a)
-                        // and AVEPEyeControl state machine (0x1002d7c0..0x1002dce7):
-                        // 0: wait interval -> 1 (0x0a): close @ 2.5*dt/blinkFrameCount
-                        // -> 2 (0x0b): hold @ blinkFrameCount/5 -> 3 (0x0c): open @ 2.5*dt/blinkFrameCount -> 0.
-                        float rem = dtFrames;
-                        while(rem > 0.0f) {
-                            float step = std::min(1.1f, rem);
-                            rem -= step;
-                            if(_blinkState == 0) {
-                                if(static_cast<int>(_blinkCursor) == static_cast<int>(ec.beginFrame)) {
-                                    _blinkWaitFrames -= step;
-                                    if(_blinkWaitFrames <= 0.0f) {
-                                        _blinkState = 1;
-                                    }
-                                }
-                            } else if(_blinkState == 1) {
-                                _blinkCursor += (step * 2.5f / ec.blinkFrameCount) * span;
-                                if(_blinkCursor >= ec.endFrame) {
-                                    _blinkCursor = ec.endFrame;
-                                    _blinkHoldTimer = ec.blinkFrameCount / 5.0f;
-                                    _blinkState = 2;
-                                }
-                            } else if(_blinkState == 2) {
-                                _blinkHoldTimer -= step;
-                                if(_blinkHoldTimer <= 0.0f) {
-                                    float r = nextBlinkRand01();
-                                    _blinkWaitFrames = ec.blinkIntervalMin + r * (ec.blinkIntervalMax - ec.blinkIntervalMin);
-                                    _blinkState = 3;
-                                }
-                            } else if(_blinkState == 3) {
-                                _blinkCursor -= (step * 2.5f / ec.blinkFrameCount) * span;
-                                if(_blinkCursor <= ec.beginFrame) {
-                                    _blinkCursor = ec.beginFrame;
-                                    _blinkState = 0;
-                                }
-                            }
-                        }
-                        if(_blinkState != 0) {
-                            hasActiveMotion = true;
-                        }
-                    }
-                }
-            }
-
-            recomputeEffectiveVariables();
-            if(hasActiveMotion || _hasPendingVarUpdate) {
-                _animAccumMs += static_cast<float>(delta);
-                const bool isBlinkingNow = (_isEmoteModel && _modelMetadata->eyeControl.enabled && _blinkState != 0);
-                const float rebuildIntervalMs = (isBlinkingNow || !_activeTimelines.empty() || varTransitionStepped) ? 15.0f : 33.0f;
-                if(_animAccumMs >= rebuildIntervalMs) {
-                    bool changed = _hasPendingVarUpdate ||
-                                   (_compositedEmoteBitmap == nullptr) ||
-                                   (_effectiveVariables.size() != _lastBuiltVariables.size());
-                    if(!changed) {
-                        const float diffThresh = isBlinkingNow ? 0.005f : 0.02f;
-                        for(const auto &kv : _effectiveVariables) {
-                            auto it = _lastBuiltVariables.find(kv.first);
-                            if(it == _lastBuiltVariables.end() ||
-                               std::abs(it->second - kv.second) >= diffThresh) {
-                                changed = true;
-                                break;
-                            }
-                        }
-                    }
-                    if(changed) {
-                        _poseDirty = true;
-                    }
-                    _hasPendingVarUpdate = false;
-                    _animAccumMs = 0.0f;
-                }
+            _core.progress(delta > 0.0 ? delta * _speed : 0.0);
+            trace(delta);
+            _animAccumMs += static_cast<float>(std::max<tjs_real>(delta, 0.0));
+            // A new picture for every frame of the screen, but only when it would look
+            // different. What swings moves the picture by a fraction of its value.
+            if(!_poseDirty && _animAccumMs >= 15.0f) {
+                _animAccumMs = 0.0f;
+                _poseDirty = !_compositedEmoteBitmap || posesDiffer();
             }
         }
         void clear(iTJSDispatch2 *target, tjs_int color) {
@@ -401,22 +269,24 @@ namespace motion {
             int height = 0;
             int opacity = 255;
             bool isBackground = false;
-            // E-mote static sprite: source rect within the atlas texture
+            // E-mote: the rectangle in the texture
             int sx = 0;
             int sy = 0;
-            bool isEmote = false;
-            float modelX = 0;
-            float modelY = 0;
-            float originX = 0;
-            float originY = 0;
-            float angle = 0.0f;
-            bool isMask = false;
-            int stencilType = 0;
-            bool trimmed = false;
-            bool isTrimMask = false;
-            int meshDiv = 20;
-            int meshBegin = 0; // range of _meshSteps
-            int meshCount = 0;
+            bool shown = false; // or only the shape of a clip
+            int clip = -1;      // of _pose.clips
+            int blend = core::kBlendNormal;
+            float blendParam = 0.0f;
+        };
+
+        // Where the pixels of the target lie in the model: mosaics are made of those.
+        struct EffectGrid {
+            int width = 0, height = 0;           // of the target
+            double scaleX = 1.0, scaleY = 1.0;   // target pixels per unit
+            double left = 0.0, top = 0.0;        // the first pixel of the target
+            bool operator==(const EffectGrid &o) const {
+                return width == o.width && height == o.height && scaleX == o.scaleX && scaleY == o.scaleY &&
+                    left == o.left && top == o.top;
+            }
         };
 
         static std::vector<std::string> splitCompositeStorage(const ttstr &raw) {
@@ -454,27 +324,143 @@ namespace motion {
             return parts;
         }
 
-        // Phase-1 static E-mote renderer: parses this player's E-mote
-        // model PSBs (body + head + hat + face parts), collects the neutral
-        bool hasTextureAtlasInFile(PSB::PSBFile *psb) const {
-            if(!psb) return false;
-            auto rootConst = psb->getObjects();
-            if(!rootConst) return false;
-            auto srcDict = EmoteStaticModel::getDict(*rootConst, "source");
-            if(!srcDict) return false;
-            for(const auto &[k, val] : *srcDict) {
-                auto ad = std::dynamic_pointer_cast<PSB::PSBDictionary>(val);
-                if(!ad) continue;
-                auto td = EmoteStaticModel::getDict(*ad, "texture");
-                if(td) return true;
+        static std::shared_ptr<PSB::PSBDictionary> dictionary(const PSB::PSBDictionary &from, const std::string &key) {
+            const auto it = from.find(key);
+            return it != from.end() ? std::dynamic_pointer_cast<PSB::PSBDictionary>(it->second) : nullptr;
+        }
+        static std::string text(const PSB::PSBDictionary &from, const char *key) {
+            const auto it = from.find(key);
+            const auto v = it != from.end() ? std::dynamic_pointer_cast<PSB::PSBString>(it->second) : nullptr;
+            return v ? v->value : std::string();
+        }
+        static int whole(const PSB::PSBDictionary &from, const char *key) {
+            const auto it = from.find(key);
+            const auto v = it != from.end() ? std::dynamic_pointer_cast<PSB::PSBNumber>(it->second) : nullptr;
+            return v ? static_cast<int>(v->getFloatValue()) : 0;
+        }
+
+        // Once a second: what plays and which variables have moved since (with EmoteProfile only).
+        void trace(double delta) {
+            if(!EmoteProfile::enabled()) return;
+            for(const auto &[name, value] : _modelVariables) {
+                const auto it = _traced.try_emplace(name, value, value).first;
+                it->second.first = std::min(it->second.first, value);
+                it->second.second = std::max(it->second.second, value);
+            }
+            _traceMs += delta;
+            ++_traceCount;
+            if(_traceMs < 1000.0) return;
+            std::string text;
+            char number[64];
+            for(const auto &t : _core.playingTimelines()) {
+                std::snprintf(number, sizeof(number), ":%d:%.2f ", t.flags, t.blendRatio);
+                text += t.label + number;
+            }
+            text += "| moved:";
+            for(const auto &[name, range] : _traced) {
+                if(range.second - range.first < 0.01f) continue;
+                std::snprintf(number, sizeof(number), "=%.2f..%.2f", range.first, range.second);
+                text += " " + name + number;
+            }
+            char head[96];
+            std::snprintf(head, sizeof(head), " ms=%.0f calls=%d built=%u animating=%d | ", _traceMs, _traceCount,
+                          static_cast<unsigned>(_poseGeneration), _core.animating() ? 1 : 0);
+            text = "trace " + _loadedStorage.AsStdString() + head + text;
+#ifdef __ANDROID__
+            // logcat cuts a line after about 4000 bytes
+            for(size_t at = 0; at < text.size(); at += 3500)
+                __android_log_print(ANDROID_LOG_INFO, "krkr2-emote", "%s%s", at ? "trace+ " : "", text.substr(at, 3500).c_str());
+#endif
+            _traced.clear();
+            _traceMs = 0.0;
+            _traceCount = 0;
+        }
+
+        bool posesDiffer() const {
+            if(_modelVariables.size() != _lastBuiltVariables.size()) return true;
+            for(const auto &[name, value] : _modelVariables) {
+                const auto it = _lastBuiltVariables.find(name);
+                if(it == _lastBuiltVariables.end()) return true;
+                const bool swings = name.rfind("hair_", 0) == 0 || name.rfind("bust_", 0) == 0 ||
+                    name.rfind("quake_", 0) == 0;
+                if(std::abs(it->second - value) >= (swings ? 0.05f : 0.005f)) return true;
             }
             return false;
+        }
+
+        // ---- core::EmoteHost: the model as the variables, timelines and pendulums see it
+
+        void setVariable(const std::string &name, double value) override {
+            const auto it = _modelVariables.try_emplace(name, 0.0).first;
+            if(it->second == value) return;
+            it->second = value;
+            if(_model) _model->setVariable(name, value);
+            _modelMoved = true;
+        }
+        void setRootCoord(double x, double y) override {
+            _coordX = x;
+            _coordY = y;
+        }
+        void setRootScale(double scale) override {
+            if(scale > 0.001) _emoteRenderScale = static_cast<float>(scale);
+        }
+        void setRootAngle(double degrees) override {
+            _emoteRotateRad = static_cast<float>(degrees * 3.141592653589793 / 180.0);
+        }
+        void setRootFlipX(bool flip) override { _flipX = flip; }
+        void setRootColor(uint32_t color) override { _tint = color; }
+        void setCamera(double, double, double, double, double, double) override {}
+        void advance(double frames) override {
+            startMotion();
+            if(!_model || !(_modelMoved || _model->clocked())) return;
+            EmoteProfile::Scope prof(EmoteProfile::Collect);
+            _modelMoved = false;
+            _model->frameProgress(frames);
+        }
+        // 0x1006d030. The model itself stands at its origin; where the script puts it counts here.
+        bool pointOf(const std::string &layer, double &x, double &y) override {
+            const auto *n = _model ? _model->findDeep(layer) : nullptr;
+            if(!n || n->type != core::MotionPlayer::Shape || n->shape != 0) return false;
+            const double lx = (_flipX ? -n->point[0] : n->point[0]) * _emoteRenderScale;
+            const double ly = (_flipY ? -n->point[1] : n->point[1]) * _emoteRenderScale;
+            const double c = std::cos(static_cast<double>(_emoteRotateRad)), s = std::sin(static_cast<double>(_emoteRotateRad));
+            x = _coordX + lx * c - ly * s;
+            y = _coordY + lx * s + ly * c;
+            return true;
+        }
+        bool hasVariable(const std::string &) const override { return false; }
+        double variable(const std::string &name) const override { return _model ? _model->variable(name) : 0.0; }
+        bool variableRange(const std::string &, core::EmoteRange &) const override { return false; }
+
+        // The motion of the script; when no file has it, the one that the file names itself.
+        void startMotion() {
+            if(_motionStarted || !_model) return;
+            _motionStarted = _modelMoved = true;
+            _model->chara = _chara.AsStdString();
+            _model->play(_motion.AsStdString(), core::MotionPlayer::Force);
+            if(_model->playing()) return;
+            for(auto f = _emoteModelFiles.rbegin(); f != _emoteModelFiles.rend(); ++f) {
+                const auto base = f->second->getStructure()->root()["metadata"]["base"];
+                if(!base) continue;
+                _model->chara = base.text("chara");
+                _model->play(base.text("motion"), core::MotionPlayer::Force);
+                return;
+            }
+        }
+
+        void closeModel() {
+            _model.reset(); // it reads the files
+            _library.clear();
+            _pose = {};
+            _emoteModelFiles.clear();
+            _modelVariables.clear();
+            _motionStarted = false;
         }
 
         void ensureMetadataLoaded() {
             if(_metadataLoaded) return;
 
-            _emoteModelFiles.clear();
+            closeModel();
             if(!_loadedStorage.IsEmpty()) {
                 for(const auto &seg : splitCompositeStorage(_loadedStorage)) {
                     ttstr ttSeg(seg.c_str());
@@ -495,34 +481,23 @@ namespace motion {
 
             if(_emoteModelFiles.empty()) return;
 
-            bool anyAtlas = false;
-            std::shared_ptr<PSB::PSBFile> primaryPsb;
-            std::string primaryKey;
-            std::shared_ptr<PSB::PSBFile> fallbackPsb;
-            std::string fallbackKey;
-            for(const auto &[k, f] : _emoteModelFiles) {
-                if(!f) continue;
-                if(!fallbackPsb) {
-                    fallbackPsb = f;
-                    fallbackKey = k;
-                }
-                if(hasTextureAtlasInFile(f.get())) {
-                    anyAtlas = true;
-                    if(!primaryPsb) {
-                        primaryPsb = f;
-                        primaryKey = k;
-                    }
-                }
+            // a model: textures and motions, in one file or in several
+            bool textures = false, motions = false;
+            _emoteModelFiles.erase(std::remove_if(_emoteModelFiles.begin(), _emoteModelFiles.end(),
+                                                  [](const auto &f) { return !f.second || !f.second->getStructure(); }),
+                                   _emoteModelFiles.end());
+            for(const auto &[name, file] : _emoteModelFiles) {
+                const auto root = file->getStructure()->root();
+                const auto groups = root["source"];
+                for(size_t i = 0; i < groups.size() && !textures; ++i)
+                    textures = groups.entry(i).second["texture"].type() == core::PsbValue::Dict;
+                motions = motions || root["object"].size() > 0;
+                _library.add(name, file->getStructure());
             }
-            if(!primaryPsb) {
-                primaryPsb = fallbackPsb;
-                primaryKey = fallbackKey;
-            }
-
-            _isEmoteModel = anyAtlas && primaryPsb && _emoteModel.parse(primaryPsb.get(), primaryKey);
-            _modelMetadata = EmoteSharedData::metadata(_emoteModelFiles);
+            _isEmoteModel = textures && motions;
             _metadataLoaded = true;
-            resetBlinkState();
+            if(_isEmoteModel) _model = std::make_unique<core::MotionPlayer>(_library);
+            _core.initPhysics(EmoteSharedData::metadata(_emoteModelFiles));
         }
 
         // CPU fallback used only with the software render manager.
@@ -605,52 +580,36 @@ namespace motion {
             dst->Blt(boxL, boxT, _meshWarpScratchBmp, scratchRect, bmAlphaOnAlpha, opacity, true);
         }
 
-        // Off-screen pass for one eye: pupils are drawn into content, multiplied
-        // by the sclera's alpha (mask) and then placed on the composite.
-        struct EyePass {
-            tTVPRect box;  // area on the composite
-            tTVPRect clip; // same area at the origin of the eye bitmaps
-            double minX = 1e9, minY = 1e9, maxX = -1e9, maxY = -1e9;
-            int lastContent = -1;
-            bool active = false;
-            tTVPBaseBitmap **mask = nullptr;
-            tTVPBaseBitmap **content = nullptr;
+        // The picture of the masks of some clips.
+        struct CutShape {
+            std::unique_ptr<tTVPBaseBitmap> bitmap;
+            std::vector<double> state; // what it was drawn with
         };
 
-        static void clearEyeBitmap(tTVPBaseBitmap *&bmp, const tTVPRect &rect) {
-            if(!bmp || static_cast<int>(bmp->GetWidth()) < rect.right ||
-               static_cast<int>(bmp->GetHeight()) < rect.bottom) {
-                const int w = std::max<int>(rect.right, bmp ? bmp->GetWidth() : 96);
-                const int h = std::max<int>(rect.bottom, bmp ? bmp->GetHeight() : 96);
-                delete bmp;
-                bmp = nullptr;
-                bmp = new tTVPBaseBitmap(w, h, 32);
+        // At least as large as rect, and empty there.
+        static void clearBitmap(std::unique_ptr<tTVPBaseBitmap> &bmp, const tTVPRect &rect) {
+            const int w = std::max<int>({ 96, rect.right, bmp ? static_cast<int>(bmp->GetWidth()) : 0 });
+            const int h = std::max<int>({ 96, rect.bottom, bmp ? static_cast<int>(bmp->GetHeight()) : 0 });
+            if(!bmp || static_cast<int>(bmp->GetWidth()) < rect.right || static_cast<int>(bmp->GetHeight()) < rect.bottom) {
+                bmp.reset();
+                bmp = std::make_unique<tTVPBaseBitmap>(w, h, 32);
             }
             bmp->Fill(rect, 0);
         }
 
-        static void multiplyByMask(tTVPBaseBitmap *content, tTVPBaseBitmap *mask, const tTVPRect &rect) {
+        static void multiplyByMask(tTVPBaseBitmap *content, tTVPBaseBitmap *mask, const tTVPRect &rect, bool outside) {
             if(EmoteGpuCompositor::available()) {
-                EmoteGpuCompositor::multiplyByAlpha(content, rect, mask);
+                EmoteGpuCompositor::multiplyByAlpha(content, rect, mask, outside);
                 return;
             }
             for(int y = 0; y < rect.bottom; ++y) {
                 auto *cRow = reinterpret_cast<uint32_t *>(content->GetScanLineForWrite(y));
                 const auto *mRow = reinterpret_cast<const uint32_t *>(mask->GetScanLine(y));
                 for(int x = 0; x < rect.right; ++x) {
-                    const uint32_t a = ((cRow[x] >> 24) * (mRow[x] >> 24) + 127u) / 255u;
+                    const uint32_t m = outside ? 255u - (mRow[x] >> 24) : mRow[x] >> 24;
+                    const uint32_t a = ((cRow[x] >> 24) * m + 127u) / 255u;
                     cRow[x] = (a << 24) | (cRow[x] & 0x00FFFFFFu);
                 }
-            }
-        }
-
-        void placeEyeContent(const EyePass &ep, const tTVPRect &compClip) {
-            if(EmoteGpuCompositor::available()) {
-                EmoteGpuCompositor::copyOver(_compositedEmoteBitmap, compClip, ep.box.left, ep.box.top,
-                                             *ep.content, ep.clip);
-            } else {
-                _compositedEmoteBitmap->Blt(ep.box.left, ep.box.top, *ep.content, ep.clip,
-                                            bmAlphaOnAlpha, 255);
             }
         }
 
@@ -689,80 +648,90 @@ namespace motion {
         static bool sameLook(const std::vector<PSBImageEntry> &a, const std::vector<PSBImageEntry> &b) {
             return a.size() == b.size() &&
                 std::equal(a.begin(), a.end(), b.begin(), [](const PSBImageEntry &x, const PSBImageEntry &y) {
-                    return x.atlas == y.atlas && x.opacity == y.opacity && x.isMask == y.isMask &&
-                        x.stencilType == y.stencilType && x.trimmed == y.trimmed && x.isTrimMask == y.isTrimMask;
+                    return x.atlas == y.atlas && x.opacity == y.opacity && x.shown == y.shown && x.clip == y.clip &&
+                        x.blend == y.blend && x.blendParam == y.blendParam;
                 });
         }
 
         void compositeSprites() {
-            if(_psbImages.empty()) {
+            const size_t count = _psbImages.size();
+            const bool sameSprites = _spriteMeshes.size() == count;
+            _spriteMeshes.resize(count);
+
+            // 1. Geometry and exact (post-deformation) bounds.
+            bool changed = !sameSprites || !_compositedEmoteBitmap || !_compBoundsValid ||
+                !sameLook(_psbImages, _compositedImages) || !(_pose.clips == _compositedClips);
+            for(size_t i = 0; i < count; ++i) {
+                const auto &img = _psbImages[i];
+                if(!img.atlas) continue;
+                if(_spriteMeshes[i].update(_pose.pieces[i], { img.sx, img.sy, img.width, img.height })) changed = true;
+            }
+            const bool effects = std::any_of(_psbImages.begin(), _psbImages.end(), [](const PSBImageEntry &i) {
+                return i.shown && i.blend != core::kBlendNormal;
+            });
+            if(effects && !(_effectGrid == _compositedGrid)) changed = true;
+            _hasEffects = effects;
+            if(!changed) return; // the bitmap already shows this pose
+            _compositedGrid = _effectGrid;
+            _compositedImages = _psbImages;
+            _compositedClips = _pose.clips;
+
+            struct Bounds {
+                double left = 1e9, top = 1e9, right = -1e9, bottom = -1e9;
+                void add(const EmoteMesh &m) {
+                    left = std::min(left, m.minX);
+                    top = std::min(top, m.minY);
+                    right = std::max(right, m.maxX);
+                    bottom = std::max(bottom, m.maxY);
+                }
+                bool empty() const { return left >= right || top >= bottom; }
+            };
+            const auto there = [&](size_t i) { return _psbImages[i].atlas && !_spriteMeshes[i].empty(); };
+            std::vector<Bounds> shapes(_pose.clips.size());
+            for(size_t c = 0; c < shapes.size(); ++c) {
+                for(int m : _pose.clips[c].masks) {
+                    if(there(m)) shapes[c].add(_spriteMeshes[m]);
+                }
+            }
+            // Boxes on the composite, whose origin is not known before the bounds.
+            const auto onComposite = [&](const Bounds &b) {
+                if(b.empty()) return core::EmoteBox{};
+                const double lim = 1e6;
+                return core::EmoteBox{ static_cast<int>(std::floor(std::max(-lim, b.left - _modelMinX))) - 1,
+                                       static_cast<int>(std::floor(std::max(-lim, b.top - _modelMinY))) - 1,
+                                       static_cast<int>(std::ceil(std::min(lim, b.right - _modelMinX))) + 1,
+                                       static_cast<int>(std::ceil(std::min(lim, b.bottom - _modelMinY))) + 1 };
+            };
+            Bounds all;
+            std::vector<int> clipOf(count);
+            std::vector<char> shown(count);
+            for(size_t i = 0; i < count; ++i) {
+                clipOf[i] = _psbImages[i].clip;
+                shown[i] = _psbImages[i].shown && there(i);
+                for(int c = clipOf[i]; c >= 0; c = _pose.clips[c].parent) {
+                    if(!_pose.clips[c].outside && shapes[c].empty()) shown[i] = false;
+                }
+                if(shown[i]) all.add(_spriteMeshes[i]);
+            }
+            const auto firstShown = static_cast<size_t>(std::find(shown.begin(), shown.end(), 1) - shown.begin());
+            if(firstShown == count || all.empty()) {
                 // Nothing visible in this pose: do not keep showing the last one.
                 if(_compositedEmoteBitmap) {
                     _compositedEmoteBitmap->Fill(tTVPRect(0, 0, _compositedEmoteBitmap->GetWidth(),
                                                           _compositedEmoteBitmap->GetHeight()), 0);
                 }
-                _compositedImages.clear();
                 ++_poseGeneration;
                 return;
             }
-
-            const size_t count = _psbImages.size();
-            const bool sameSprites = _spriteMeshes.size() == count;
-            _spriteMeshes.resize(count);
-            EyePass eyes[2]; // 0 = left (stencilType 5), 1 = right (stencilType 6)
-            eyes[0].mask = &_eyeMaskBmpL;
-            eyes[0].content = &_eyeStencilBmpL;
-            eyes[1].mask = &_eyeMaskBmpR;
-            eyes[1].content = &_eyeStencilBmpR;
-
-            int trimMask = -1, lastTrimmed = -1;
-
-            // 1. Geometry and exact (post-deformation) bounds.
-            double minX = 1e9, minY = 1e9, maxX = -1e9, maxY = -1e9;
-            bool changed = !sameSprites || !_compositedEmoteBitmap || !_compBoundsValid ||
-                !sameLook(_psbImages, _compositedImages);
-            for(size_t i = 0; i < count; ++i) {
-                const auto &img = _psbImages[i];
-                EmoteMesh &mesh = _spriteMeshes[i];
-                EmoteMesh::Input in;
-                in.x = img.modelX;
-                in.y = img.modelY;
-                in.originX = img.originX;
-                in.originY = img.originY;
-                in.angle = img.angle;
-                in.sx = img.sx;
-                in.sy = img.sy;
-                in.width = img.width;
-                in.height = img.height;
-                in.meshDiv = img.meshDiv;
-                if(mesh.update(in, _meshSteps.data() + img.meshBegin, img.meshCount)) changed = true;
-                if(img.isTrimMask) {
-                    trimMask = static_cast<int>(i);
-                    continue;
-                }
-                if(img.trimmed) lastTrimmed = static_cast<int>(i);
-                const double l = mesh.minX, t = mesh.minY, r = mesh.maxX, b = mesh.maxY;
-                minX = std::min(minX, l);
-                minY = std::min(minY, t);
-                maxX = std::max(maxX, r);
-                maxY = std::max(maxY, b);
-
-                EyePass &ep = eyes[img.stencilType == 6 ? 1 : 0];
-                if(img.isMask) {
-                    ep.minX = std::min(ep.minX, l);
-                    ep.minY = std::min(ep.minY, t);
-                    ep.maxX = std::max(ep.maxX, r);
-                    ep.maxY = std::max(ep.maxY, b);
-                } else if(img.stencilType == 5 || img.stencilType == 6) {
-                    ep.lastContent = static_cast<int>(i);
-                }
-            }
-            if(!changed) return; // the bitmap already shows this pose
-            _compositedImages = _psbImages;
-            ensureCompositeBitmap(static_cast<float>(minX), static_cast<float>(minY),
-                                  static_cast<float>(maxX), static_cast<float>(maxY));
-            const tTVPRect compClip(0, 0, _compositedEmoteBitmap->GetWidth(),
-                                    _compositedEmoteBitmap->GetHeight());
+            ensureCompositeBitmap(static_cast<float>(all.left), static_cast<float>(all.top),
+                                  static_cast<float>(all.right), static_cast<float>(all.bottom));
+            const core::EmoteBox area{ 0, 0, static_cast<int>(_compositedEmoteBitmap->GetWidth()),
+                                       static_cast<int>(_compositedEmoteBitmap->GetHeight()) };
+            const tTVPRect compClip = rectOf(area);
+            std::vector<core::EmoteBox> boxes;
+            for(const auto &b : shapes) boxes.push_back(onComposite(b));
+            const core::EmoteCutter cutter(_pose.clips, std::move(boxes));
+            std::vector<core::EmoteCut> cuts = cutter.split(clipOf, shown, area);
 
             // Neighbours from the same atlas go to the GPU in one draw call.
             tTVPBaseBitmap *batchDst = nullptr, *batchAtlas = nullptr;
@@ -775,12 +744,16 @@ namespace motion {
                 batchDst = nullptr;
                 _scratchTris.clear();
             };
-            auto drawSprite = [&](size_t i, tTVPBaseBitmap *dst, const tTVPRect &clip, int offX, int offY) {
+            // box: what may be drawn to, on the composite. at: where dst lies on it.
+            auto drawSprite = [&](size_t i, tTVPBaseBitmap *dst, const core::EmoteBox &box, const core::EmoteBox &at,
+                                  int opacity) {
                 const auto &img = _psbImages[i];
-                if(img.opacity <= 0 || !img.atlas) return;
+                if(opacity <= 0 || !there(i)) return;
                 const bool gpu = EmoteGpuCompositor::available();
-                if(!gpu || batchDst != dst || batchAtlas != img.atlas || batchOpacity != img.opacity) flush();
-                const double ox = _modelMinX + offX, oy = _modelMinY + offY;
+                const tTVPRect clip(box.left - at.left, box.top - at.top, box.right - at.left, box.bottom - at.top);
+                if(!gpu || batchDst != dst || batchAtlas != img.atlas || batchOpacity != opacity || !(batchClip == clip))
+                    flush();
+                const double ox = _modelMinX + at.left, oy = _modelMinY + at.top;
                 const EmoteTriangles &tris = _spriteMeshes[i].tris;
                 const size_t begin = _scratchTris.dst.size();
                 _scratchTris.src.insert(_scratchTris.src.end(), tris.src.begin(), tris.src.end());
@@ -793,9 +766,9 @@ namespace motion {
                     batchDst = dst;
                     batchAtlas = img.atlas;
                     batchClip = clip;
-                    batchOpacity = img.opacity;
+                    batchOpacity = opacity;
                 } else {
-                    drawTrianglesSoftware(dst, clip, img.atlas, img, _scratchTris, img.opacity);
+                    drawTrianglesSoftware(dst, clip, img.atlas, img, _scratchTris, opacity);
                     _scratchTris.clear();
                 }
             };
@@ -803,211 +776,384 @@ namespace motion {
             // Every change of the bitmap being drawn to starts a new render pass on
             // the GPU, which is expensive on phones. Each bitmap is therefore
             // cleared and completely drawn before going on to the next one.
+            _usedShapes = _usedCutBitmaps = 0;
 
-            // 2. Eyes: mask (sclera alpha), then the pupils cut out by the mask.
-            for(auto &ep : eyes) {
-                if(ep.lastContent < 0 || ep.maxX <= ep.minX) continue;
-                const tTVPRect wanted(static_cast<int>(std::floor(ep.minX - _modelMinX)) - 1,
-                                      static_cast<int>(std::floor(ep.minY - _modelMinY)) - 1,
-                                      static_cast<int>(std::ceil(ep.maxX - _modelMinX)) + 1,
-                                      static_cast<int>(std::ceil(ep.maxY - _modelMinY)) + 1);
-                if(!TVPIntersectRect(&ep.box, wanted, compClip)) continue;
-                ep.active = true;
-                ep.clip = tTVPRect(0, 0, ep.box.get_width(), ep.box.get_height());
-                auto drawEyeSprites = [&](tTVPBaseBitmap *dst, bool masks) {
-                    for(size_t i = 0; i < count; ++i) {
-                        const auto &img = _psbImages[i];
-                        if(&eyes[img.stencilType == 6 ? 1 : 0] != &ep || img.isMask != masks) continue;
-                        if(!masks && img.stencilType != 5 && img.stencilType != 6) continue;
-                        drawSprite(i, dst, ep.clip, ep.box.left, ep.box.top);
-                    }
-                    flush();
-                };
-                clearEyeBitmap(*ep.mask, ep.clip);
-                drawEyeSprites(*ep.mask, true);
-                clearEyeBitmap(*ep.content, ep.clip);
-                drawEyeSprites(*ep.content, false);
-                multiplyByMask(*ep.content, *ep.mask, ep.clip);
-            }
-
-            // The trimming frame hardly ever moves, so its bitmap is kept.
-            const bool trim = trimMask >= 0 && lastTrimmed >= 0;
-            if(trim) {
-                std::vector<double> state{ _modelMinX, _modelMinY, static_cast<double>(compClip.right),
-                                           static_cast<double>(compClip.bottom) };
-                for(const auto &list : { _spriteMeshes[trimMask].tris.dst, _spriteMeshes[trimMask].tris.src }) {
-                    for(const auto &p : list) {
-                        state.push_back(p.x);
-                        state.push_back(p.y);
+            // The shape of these clips, the bitmap being the box. Kept as long as it is the same.
+            auto shapeOf = [&](const std::vector<int> &clips, const core::EmoteBox &box) {
+                if(_usedShapes == _cutShapes.size()) _cutShapes.emplace_back();
+                CutShape &shape = _cutShapes[_usedShapes++];
+                std::vector<double> state{ _modelMinX, _modelMinY, static_cast<double>(box.left), static_cast<double>(box.top),
+                                           static_cast<double>(box.right), static_cast<double>(box.bottom) };
+                for(int c : clips) {
+                    for(int m : _pose.clips[c].masks) {
+                        if(there(m)) state.push_back(static_cast<double>(_spriteMeshes[m].revision));
                     }
                 }
-                if(!_trimMaskBmp || state != _trimMaskState) {
-                    clearEyeBitmap(_trimMaskBmp, compClip);
-                    drawSprite(trimMask, _trimMaskBmp, compClip, 0, 0);
-                    flush();
-                    _trimMaskState = std::move(state);
+                if(shape.bitmap && shape.state == state) return shape.bitmap.get();
+                clearBitmap(shape.bitmap, rectOf({ 0, 0, box.right - box.left, box.bottom - box.top }));
+                for(int c : clips) {
+                    for(int m : _pose.clips[c].masks) drawSprite(m, shape.bitmap.get(), box, box, 255);
                 }
+                flush();
+                shape.state = std::move(state);
+                return shape.bitmap.get();
+            };
+
+            // 2. What shapes cut, from the innermost outwards.
+            std::map<const core::EmoteCut *, tTVPBaseBitmap *> contents;
+            auto place = [&](const core::EmoteCut &cut, tTVPBaseBitmap *dst, const core::EmoteBox &at) {
+                const auto it = contents.find(&cut);
+                if(it == contents.end()) return;
+                flush();
+                const tTVPRect from = rectOf({ 0, 0, cut.box.right - cut.box.left, cut.box.bottom - cut.box.top });
+                const int x = cut.box.left - at.left, y = cut.box.top - at.top;
+                if(EmoteGpuCompositor::available())
+                    EmoteGpuCompositor::copyOver(dst, rectOf({ 0, 0, at.right - at.left, at.bottom - at.top }), x, y, it->second, from);
+                else
+                    dst->Blt(x, y, it->second, from, bmAlphaOnAlpha, 255);
+            };
+            std::function<void(const core::EmoteCut &, size_t)> prepare = [&](const core::EmoteCut &cut, size_t level) {
+                if(cut.box.empty()) return;
+                for(const auto &c : cut.inner) prepare(c, level + 1);
+                tTVPBaseBitmap *shape = shapeOf(cut.clips, cut.box);
+                if(_usedCutBitmaps == _cutBitmaps.size()) _cutBitmaps.emplace_back();
+                auto &content = _cutBitmaps[_usedCutBitmaps++];
+                const tTVPRect whole = rectOf({ 0, 0, cut.box.right - cut.box.left, cut.box.bottom - cut.box.top });
+                clearBitmap(content, whole);
+                for(size_t i = cut.first; i <= cut.last; ++i) {
+                    if(const auto *c = cutAt(cut.inner, i)) {
+                        if(i == c->first) place(*c, content.get(), cut.box);
+                    } else if(shown[i]) {
+                        const auto box = cut.clips.size() > 1 ? cut.box.in(cutter.box(cutter.path(clipOf[i])[level])) : cut.box;
+                        drawSprite(i, content.get(), box, cut.box, _psbImages[i].opacity);
+                    }
+                }
+                flush();
+                multiplyByMask(content.get(), shape, whole, _pose.clips[cut.clips[0]].outside);
+                contents[&cut] = content.get();
+            };
+            // The first of all can be drawn to the composite itself and be cut there: portraits.
+            // So must what effects belong to, since they change what they lie on.
+            const auto direct = [&](const core::EmoteCut &cut) {
+                if(cut.clips.size() != 1 || _pose.clips[cut.clips[0]].outside) return false;
+                if(cut.first == firstShown) return true;
+                for(size_t i = cut.first; i <= cut.last; ++i) {
+                    if(shown[i] && _psbImages[i].blend != core::kBlendNormal && _psbImages[i].blend != core::kBlendPixelate)
+                        return true;
+                }
+                return false;
+            };
+            std::vector<tTVPBaseBitmap *> directShapes(cuts.size(), nullptr);
+            for(size_t k = 0; k < cuts.size(); ++k) {
+                if(!direct(cuts[k])) {
+                    prepare(cuts[k], 0);
+                    continue;
+                }
+                for(const auto &c : cuts[k].inner) prepare(c, 1);
+                directShapes[k] = shapeOf(cuts[k].clips, area);
             }
 
-            // 3. Everything in Z order; each eye is placed at its topmost stenciled sprite.
+            // 3. Everything in its order.
             _compositedEmoteBitmap->Fill(compClip, 0);
             for(size_t i = 0; i < count; ++i) {
-                const auto &img = _psbImages[i];
-                if(img.isTrimMask) continue;
-                const EyePass &ep = eyes[img.stencilType == 6 ? 1 : 0];
-                const bool stenciled = !img.isMask && (img.stencilType == 5 || img.stencilType == 6);
-                if(stenciled && ep.active) {
-                    if(static_cast<int>(i) == ep.lastContent) {
+                const auto *cut = cutAt(cuts, i);
+                const size_t k = cut ? static_cast<size_t>(cut - cuts.data()) : 0;
+                const auto *part = cut && directShapes[k] ? cutAt(cut->inner, i) : cut;
+                if(part) {
+                    if(i == part->first) place(*part, _compositedEmoteBitmap, area);
+                } else if(shown[i]) {
+                    const auto &img = _psbImages[i];
+                    if(img.blend == core::kBlendNormal) {
+                        drawSprite(i, _compositedEmoteBitmap, area, area, img.opacity);
+                    } else if(img.blend != core::kBlendPixelate) {
                         flush();
-                        placeEyeContent(ep, compClip);
+                        drawEffect(img, _spriteMeshes[i].tris, compClip);
                     }
-                } else {
-                    drawSprite(i, _compositedEmoteBitmap, compClip, 0, 0);
                 }
-                // What is drawn later (the ornament around a portrait) stays whole.
-                if(trim && static_cast<int>(i) == lastTrimmed) {
+                if(cut && directShapes[k] && i == cut->last) {
                     flush();
-                    multiplyByMask(_compositedEmoteBitmap, _trimMaskBmp, compClip);
+                    multiplyByMask(_compositedEmoteBitmap, directShapes[k], compClip, false);
                 }
             }
             flush();
+            // The coarse picture shows what all other layers have drawn.
+            for(size_t i = 0; effects && i < count; ++i) {
+                if(shown[i] && _psbImages[i].blend == core::kBlendPixelate)
+                    drawEffect(_psbImages[i], _spriteMeshes[i].tris, compClip);
+            }
             ++_poseGeneration;
         }
 
-        void rebuildEmoteCompositeBitmap() {
-            if(!_isEmoteModel || _emoteModelFiles.empty()) return;
+        static tTVPRect rectOf(const core::EmoteBox &b) { return tTVPRect(b.left, b.top, b.right, b.bottom); }
+        static const core::EmoteCut *cutAt(const std::vector<core::EmoteCut> &cuts, size_t sprite) {
+            for(const auto &c : cuts) {
+                if(c.holds(sprite)) return &c;
+            }
+            return nullptr;
+        }
 
+        // A layer that changes what lies below it. Only the picture of the model itself is
+        // known here; what is behind the model stays as it is.
+        void drawEffect(const PSBImageEntry &img, const EmoteTriangles &modelTris, const tTVPRect &compClip) {
+            if(img.opacity <= 0 || !img.atlas) return;
+            EmoteTriangles tris = modelTris;
+            double minX = 1e9, minY = 1e9, maxX = -1e9, maxY = -1e9;
+            for(auto &p : tris.dst) {
+                p.x -= _modelMinX;
+                p.y -= _modelMinY;
+                minX = std::min(minX, p.x);
+                minY = std::min(minY, p.y);
+                maxX = std::max(maxX, p.x);
+                maxY = std::max(maxY, p.y);
+            }
+            tTVPRect box(static_cast<int>(std::floor(minX)), static_cast<int>(std::floor(minY)),
+                         static_cast<int>(std::ceil(maxX)), static_cast<int>(std::ceil(maxY)));
+            if(!TVPIntersectRect(&box, box, compClip)) return;
+
+            const bool gpu = EmoteGpuCompositor::available();
+            const bool replaces = img.blend == core::kBlendPixelate || img.blend == core::kBlendMosaic ||
+                img.blend == core::kBlendBlur;
+            if(replaces) {
+                if(!_effectBmp || _effectBmp->GetWidth() != _compositedEmoteBitmap->GetWidth() ||
+                   _effectBmp->GetHeight() != _compositedEmoteBitmap->GetHeight()) {
+                    delete _effectBmp;
+                    _effectBmp = nullptr;
+                    _effectBmp = new tTVPBaseBitmap(_compositedEmoteBitmap->GetWidth(),
+                                                    _compositedEmoteBitmap->GetHeight(), 32);
+                }
+                const EffectGrid &g = _effectGrid;
+                if(img.blend == core::kBlendBlur) {
+                    const int radius = core::emoteBlurRadius(g.width, g.height, img.blendParam);
+                    if(radius <= 0) return;
+                    blurInto(_effectBmp, box, radius / std::abs(g.scaleX), radius / std::abs(g.scaleY));
+                } else {
+                    double cw, ch;
+                    if(img.blend == core::kBlendMosaic) cw = ch = core::emoteMosaicCell(g.width, g.height, img.blendParam);
+                    else core::emotePixelateCell(g.width, g.height, pixelateDivision, cw, ch);
+                    cellsInto(_effectBmp, box, compClip, g.left - _modelMinX, g.top - _modelMinY,
+                              std::max(1.0, cw / std::abs(g.scaleX)), std::max(1.0, ch / std::abs(g.scaleY)));
+                }
+            }
+            if(gpu) {
+                if(replaces)
+                    EmoteGpuCompositor::replaceBelow(_compositedEmoteBitmap, box, img.atlas, tris, _effectBmp, img.opacity);
+                else
+                    EmoteGpuCompositor::blendColours(_compositedEmoteBitmap, box, img.atlas, tris, img.opacity, img.blend);
+            } else {
+                effectSoftware(img, tris, box, replaces);
+            }
+        }
+
+        // Fills box with cells of cw x ch, whose corners lie at (left, top) plus multiples of
+        // that. Each cell has the colour in its middle, as in the original.
+        void cellsInto(tTVPBaseBitmap *out, const tTVPRect &box, const tTVPRect &compClip, double left, double top,
+                       double cw, double ch) {
+            const int x0 = static_cast<int>(std::floor((box.left - left) / cw));
+            const int x1 = static_cast<int>(std::ceil((box.right - left) / cw));
+            const int y0 = static_cast<int>(std::floor((box.top - top) / ch));
+            const int y1 = static_cast<int>(std::ceil((box.bottom - top) / ch));
+            const auto middle = [](double v, int size) {
+                return std::floor(std::max(0.0, std::min(size - 1.0, v))) + 0.5;
+            };
+            EmoteTriangles cells;
+            for(int y = y0; y < y1; ++y) {
+                for(int x = x0; x < x1; ++x) {
+                    const double l = left + x * cw, t = top + y * ch;
+                    const double u = l + cw * 0.5, v = t + ch * 0.5;
+                    const bool inside = u >= 0.0 && v >= 0.0 && u < compClip.right && v < compClip.bottom;
+                    if(EmoteGpuCompositor::available()) {
+                        const tTVPPointD d[4] = { { l, t }, { l + cw, t }, { l, t + ch }, { l + cw, t + ch } };
+                        const tTVPPointD m{ middle(u, compClip.right), middle(v, compClip.bottom) };
+                        const tTVPPointD c[4] = { m, m, m, m };
+                        cells.addQuad(d, c);
+                        continue;
+                    }
+                    const uint32_t colour = !inside ? 0u
+                        : reinterpret_cast<const uint32_t *>(
+                              _compositedEmoteBitmap->GetScanLine(static_cast<tjs_uint>(v)))[static_cast<int>(u)];
+                    tTVPRect rc(static_cast<int>(std::ceil(l - 0.5)), static_cast<int>(std::ceil(t - 0.5)),
+                                static_cast<int>(std::ceil(l + cw - 0.5)), static_cast<int>(std::ceil(t + ch - 0.5)));
+                    if(TVPIntersectRect(&rc, rc, box)) out->Fill(rc, colour);
+                }
+            }
+            if(EmoteGpuCompositor::available())
+                EmoteGpuCompositor::copyTriangles(out, box, _compositedEmoteBitmap, cells);
+        }
+
+        // The mean of the square of pixels up to rx, ry away: first along the rows, then
+        // along the columns.
+        void blurInto(tTVPBaseBitmap *out, const tTVPRect &box, double rx, double ry) {
+            const int width = _compositedEmoteBitmap->GetWidth(), height = _compositedEmoteBitmap->GetHeight();
+            const int taps = std::min(7, 2 * static_cast<int>(std::ceil(std::max(rx, ry))) + 1);
+            const auto shift = [&](int i, double r) { return taps > 1 ? r * (2.0 * i / (taps - 1) - 1.0) : 0.0; };
+            tTVPRect tall(box.left, box.top - static_cast<int>(std::ceil(ry)) - 1, box.right,
+                          box.bottom + static_cast<int>(std::ceil(ry)) + 1);
+            if(!TVPIntersectRect(&tall, tall, tTVPRect(0, 0, width, height))) return;
+            if(EmoteGpuCompositor::available()) {
+                tTVPBaseBitmap rows(width, height, 32);
+                std::vector<tTVPPointD> across, along;
+                for(int i = 0; i < taps; ++i) {
+                    across.push_back({ shift(i, rx), 0.0 });
+                    along.push_back({ 0.0, shift(i, ry) });
+                }
+                EmoteGpuCompositor::average(&rows, tall, _compositedEmoteBitmap, across);
+                EmoteGpuCompositor::average(out, box, &rows, along);
+                return;
+            }
+            const int w = tall.get_width(), h = tall.get_height();
+            std::vector<float> rows(static_cast<size_t>(w) * h * 4, 0.0f);
+            for(int y = 0; y < h; ++y) {
+                const auto *row = reinterpret_cast<const uint8_t *>(_compositedEmoteBitmap->GetScanLine(tall.top + y));
+                for(int x = 0; x < w; ++x) {
+                    for(int i = 0; i < taps; ++i) {
+                        const int from = std::clamp(static_cast<int>(std::lround(tall.left + x + shift(i, rx))), 0, width - 1);
+                        for(int c = 0; c < 4; ++c) rows[(static_cast<size_t>(y) * w + x) * 4 + c] += row[from * 4 + c];
+                    }
+                }
+            }
+            for(int y = box.top; y < box.bottom; ++y) {
+                auto *row = reinterpret_cast<uint8_t *>(out->GetScanLineForWrite(y)) + box.left * 4;
+                for(int x = 0; x < w * 4; ++x) {
+                    float sum = 0.0f;
+                    for(int i = 0; i < taps; ++i) {
+                        const int from = std::clamp(static_cast<int>(std::lround(y - tall.top + shift(i, ry))), 0, h - 1);
+                        sum += rows[static_cast<size_t>(from) * w * 4 + x];
+                    }
+                    row[x] = static_cast<uint8_t>(sum / static_cast<float>(taps * taps) + 0.5f);
+                }
+            }
+        }
+
+        // drawEffect() with the software render manager, whose bitmaps have straight alpha.
+        void effectSoftware(const PSBImageEntry &img, const EmoteTriangles &tris, const tTVPRect &box, bool replaces) {
+            tTVPBaseBitmap shape(box.get_width(), box.get_height(), 32);
+            shape.Fill(tTVPRect(0, 0, box.get_width(), box.get_height()), 0);
+            EmoteTriangles moved = tris;
+            for(auto &p : moved.dst) {
+                p.x -= box.left;
+                p.y -= box.top;
+            }
+            drawTrianglesSoftware(&shape, tTVPRect(0, 0, box.get_width(), box.get_height()), img.atlas, img, moved,
+                                  img.opacity);
+            for(int y = 0; y < box.get_height(); ++y) {
+                const auto *s = reinterpret_cast<const uint8_t *>(shape.GetScanLine(y));
+                const auto *o = replaces ? reinterpret_cast<const uint8_t *>(_effectBmp->GetScanLine(box.top + y)) +
+                        box.left * 4 : nullptr;
+                auto *d = reinterpret_cast<uint8_t *>(_compositedEmoteBitmap->GetScanLineForWrite(box.top + y)) +
+                    box.left * 4;
+                for(int x = 0; x < box.get_width(); ++x, s += 4, d += 4, o += replaces ? 4 : 0) {
+                    const float a = s[3] / 255.0f;
+                    if(a <= 0.0f) continue;
+                    const float grey = core::emoteGray(d[2] / 255.0f, d[1] / 255.0f, d[0] / 255.0f);
+                    for(int c = 0; c < (replaces ? 4 : 3); ++c) {
+                        const float below = d[c] / 255.0f, own = s[c] / 255.0f;
+                        const float to = replaces ? o[c] / 255.0f
+                            : img.blend == core::kBlendGray ? grey * own : core::emoteBlend(img.blend, below, own);
+                        d[c] = static_cast<uint8_t>(std::clamp(below + (to - below) * a, 0.0f, 1.0f) * 255.0f + 0.5f);
+                    }
+                }
+            }
+        }
+
+        // The texture of a group of pictures ("tex", "tex#000", ...). It stays with the player.
+        tTVPBaseBitmap *textureOf(const std::string &fileName, const std::string &group) {
+            const std::string key = fileName + "/" + group;
+            const auto known = _nativeAtlases.find(key);
+            if(known != _nativeAtlases.end()) return known->second.get();
+            const auto file = std::find_if(_emoteModelFiles.begin(), _emoteModelFiles.end(),
+                                           [&](const auto &f) { return f.first == fileName; });
+            const auto root = file != _emoteModelFiles.end() ? file->second->getObjects() : nullptr;
+            const auto source = root ? dictionary(*root, "source") : nullptr;
+            const auto entry = source ? dictionary(*source, group) : nullptr;
+            const auto texture = entry ? dictionary(*entry, "texture") : nullptr;
+            if(!texture) return nullptr;
+
+            std::shared_ptr<PSB::PSBResource> res;
+            if(const auto it = texture->find("pixel"); it != texture->end())
+                res = std::dynamic_pointer_cast<PSB::PSBResource>(it->second);
+            if(!res) {
+                const std::string id = text(*texture, "pixel");
+                if(id.rfind("#resource#", 0) == 0) {
+                    const int index = std::atoi(id.c_str() + 10);
+                    if(index >= 0 && index < static_cast<int>(file->second->resources.size()))
+                        res = file->second->resources[index];
+                }
+            }
+            const int width = whole(*texture, "width"), height = whole(*texture, "height");
+            if(!res || res->data.empty() || width <= 0 || height <= 0) return nullptr;
+            if(auto shared = EmoteSharedData::findAtlas(res))
+                return _nativeAtlases.emplace(key, std::move(shared)).first->second.get();
+
+            const size_t bytes = static_cast<size_t>(width) * height * 4;
+            std::vector<uint8_t> decoded;
+            const uint8_t *pixels = nullptr;
+            if(text(*texture, "compress") == "rl") {
+                decoded.resize(bytes);
+                for(size_t align : { 4, 3, 2, 1 }) {
+                    if(!PSB::DecompressRLPixel(res->data, decoded, align)) continue;
+                    pixels = decoded.data();
+                    break;
+                }
+            } else if(res->data.size() >= bytes) {
+                pixels = res->data.data();
+            }
+            if(!pixels) return nullptr;
+            auto bitmap = std::make_shared<tTVPBaseBitmap>(width, height, 32);
+            const bool premultiply = EmoteGpuCompositor::available();
+            for(int y = 0; y < height; ++y) {
+                auto *to = reinterpret_cast<uint8_t *>(bitmap->GetScanLineForWrite(y));
+                const uint8_t *from = pixels + static_cast<size_t>(y) * width * 4;
+                for(int x = 0; x < width; ++x, from += 4, to += 4) {
+                    const unsigned alpha = from[3];
+                    const auto channel = [&](uint8_t v) {
+                        return premultiply ? static_cast<uint8_t>((v * alpha + 127u) / 255u) : v;
+                    };
+                    to[0] = channel(from[2]); // red and blue are the other way round
+                    to[1] = channel(from[1]);
+                    to[2] = channel(from[0]);
+                    to[3] = from[3];
+                }
+            }
+            EmoteSharedData::keepAtlas(res, bitmap);
+            return _nativeAtlases.emplace(key, std::move(bitmap)).first->second.get();
+        }
+
+        void rebuildEmoteCompositeBitmap() {
+            if(!_isEmoteModel || !_model) return;
             {
                 EmoteProfile::Scope prof(EmoteProfile::Collect);
-                _emoteModel.collectSprites(_poseSprites, _meshSteps, _emoteModelFiles,
-                                           _motion.AsStdString(), _effectiveVariables);
+                _model->world().meshDivisionRatio = meshDivisionRatio;
+                _pose.take(*_model);
             }
             EmoteProfile::Scope profComposite(EmoteProfile::Composite);
 
-            _psbImages.clear();
-            float maxSpriteBottom = 0.0f;
-
-            for(const auto &s : _poseSprites) {
-                if(!s.ownerPsb || !s.hasRect) continue;
-
-                auto itNative = _nativeAtlases.find(*s.uniqueKey);
-                if(itNative == _nativeAtlases.end()) {
-                    auto root = std::const_pointer_cast<PSB::PSBDictionary>(s.ownerPsb->getObjects());
-                    if(!root) continue;
-                    auto srcDict = EmoteStaticModel::getDict(*root, "source");
-                    if(!srcDict) continue;
-                    auto atlasDict = EmoteStaticModel::getDict(*srcDict, *s.atlasKey);
-                    if(!atlasDict) continue;
-                    auto texDict = EmoteStaticModel::getDict(*atlasDict, "texture");
-                    if(!texDict) continue;
-
-                    std::shared_ptr<PSB::PSBResource> res =
-                        std::dynamic_pointer_cast<PSB::PSBResource>((*texDict)["pixel"]);
-                    if(!res) {
-                        auto pixelId = EmoteStaticModel::getString(*texDict, "pixel");
-                        if(pixelId && pixelId->rfind("#resource#", 0) == 0) {
-                            int resIdx = atoi(pixelId->c_str() + 10);
-                            if(resIdx >= 0 && resIdx < (int)s.ownerPsb->resources.size()) {
-                                res = s.ownerPsb->resources[resIdx];
-                            }
-                        }
-                    }
-                    if(!res || res->data.empty()) continue;
-
-                    int tw = (int)EmoteStaticModel::getNumber(*texDict, "width", 0);
-                    int th = (int)EmoteStaticModel::getNumber(*texDict, "height", 0);
-                    if(tw <= 0 || th <= 0) continue;
-
-                    if(auto shared = EmoteSharedData::findAtlas(res)) {
-                        itNative = _nativeAtlases.emplace(*s.uniqueKey, std::move(shared)).first;
-                    } else {
-                    PSB::PSBCompressType compType = PSB::PSBCompressType::None;
-                    if(auto cStr = EmoteStaticModel::getString(*texDict, "compress")) {
-                        if(*cStr == "rl") compType = PSB::PSBCompressType::RL;
-                    }
-
-                    auto bmp = std::make_shared<tTVPBaseBitmap>(tw, th, 32);
-                    bool loaded = false;
-                    const bool premultiply = EmoteGpuCompositor::available();
-                    auto copyAndSwapRB = [&](const uint8_t *srcPixels) {
-                        for(int y = 0; y < th; ++y) {
-                            auto *dstRow = reinterpret_cast<uint8_t *>(bmp->GetScanLineForWrite(y));
-                            const uint8_t *srcRow = srcPixels + static_cast<size_t>(y) * tw * 4;
-                            for(int x = 0; x < tw; ++x) {
-                                const uint8_t *px = srcRow + x * 4;
-                                const unsigned alpha = px[3];
-                                auto channel = [&](uint8_t v) -> uint8_t {
-                                    return premultiply ? static_cast<uint8_t>((v * alpha + 127u) / 255u) : v;
-                                };
-                                dstRow[x * 4 + 0] = channel(px[2]); // Kirikiri B = PSB R
-                                dstRow[x * 4 + 1] = channel(px[1]); // Kirikiri G = PSB G
-                                dstRow[x * 4 + 2] = channel(px[0]); // Kirikiri R = PSB B
-                                dstRow[x * 4 + 3] = px[3];
-                            }
-                        }
-                    };
-
-                    if(compType == PSB::PSBCompressType::RL) {
-                        std::vector<uint8_t> decoded(static_cast<size_t>(tw) * th * 4);
-                        bool ok = PSB::DecompressRLPixel(res->data, decoded, 4);
-                        if(!ok) {
-                            for(size_t a : {3, 2, 1}) {
-                                if(PSB::DecompressRLPixel(res->data, decoded, a)) {
-                                    ok = true;
-                                    break;
-                                }
-                            }
-                        }
-                        if(ok) {
-                            copyAndSwapRB(decoded.data());
-                            loaded = true;
-                        }
-                    } else {
-                        if(res->data.size() >= static_cast<size_t>(tw) * th * 4) {
-                            copyAndSwapRB(res->data.data());
-                            loaded = true;
-                        }
-                    }
-
-                    if(loaded) {
-                        itNative = _nativeAtlases.emplace(*s.uniqueKey, bmp).first;
-                        EmoteSharedData::keepAtlas(res, bmp);
-                    } else {
-                        continue;
-                    }
-                    }
-                }
-
-                PSBImageEntry img;
-                img.atlas = itNative->second.get();
-                img.sx = (int)s.left;
-                img.sy = (int)s.top;
-                const tTVPBaseBitmap *atlasBmp = img.atlas;
-                img.width = std::min((int)s.width, static_cast<int>(atlasBmp->GetWidth()) - img.sx);
-                img.height = std::min((int)s.height, static_cast<int>(atlasBmp->GetHeight()) - img.sy);
-                if(img.width <= 0 || img.height <= 0) continue;
-                img.modelX = s.destX;
-                img.modelY = s.destY;
-                img.originX = s.originX;
-                img.originY = s.originY;
-                img.angle = s.angle;
-                img.opacity = std::max(0, std::min(255, (int)(s.opacity * 255.0f)));
-                img.isEmote = true;
-                img.isMask = s.isMask;
-                img.stencilType = s.stencilType;
-                img.trimmed = s.trimmed;
-                img.isTrimMask = s.isTrimMask;
-                img.meshDiv = s.meshDiv;
-                img.meshBegin = s.meshBegin;
-                img.meshCount = s.meshCount;
-                if(!img.isTrimMask) maxSpriteBottom = std::max(maxSpriteBottom, s.destY + (s.height - s.originY));
-                _psbImages.push_back(std::move(img));
+            // One image for every piece of the pose: the clips count them.
+            std::vector<char> isMask(_pose.pieces.size());
+            for(const auto &c : _pose.clips) {
+                for(int m : c.masks) isMask[m] = true;
+            }
+            _psbImages.assign(_pose.pieces.size(), {});
+            for(size_t i = 0; i < _pose.pieces.size(); ++i) {
+                const core::EmotePiece &piece = _pose.pieces[i];
+                PSBImageEntry &img = _psbImages[i];
+                img.opacity = std::min<int>(255, static_cast<int>(piece.opacity));
+                img.shown = img.opacity > 0;
+                img.clip = piece.clip;
+                img.blend = piece.blend();
+                img.blendParam = static_cast<float>(piece.blendParam());
+                if(!img.shown && !isMask[i]) continue;
+                const auto &picture = piece.picture();
+                tTVPBaseBitmap *texture = textureOf(*piece.file, picture.group);
+                if(!texture) continue;
+                img.sx = static_cast<int>(picture.left);
+                img.sy = static_cast<int>(picture.top);
+                img.width = std::min(static_cast<int>(picture.width), static_cast<int>(texture->GetWidth()) - img.sx);
+                img.height = std::min(static_cast<int>(picture.height), static_cast<int>(texture->GetHeight()) - img.sy);
+                if(img.width > 0 && img.height > 0) img.atlas = texture;
             }
 
-            _isFullBodyModel = (maxSpriteBottom > 500.0f);
-
             compositeSprites();
-            _lastBuiltVariables = _effectiveVariables;
+            _lastBuiltVariables = _modelVariables;
             _poseDirty = false;
         }
 
@@ -1020,19 +1166,19 @@ namespace motion {
             ensureMetadataLoaded();
             if(!_isEmoteModel) return false;
 
-            recomputeEffectiveVariables();
+            settle();
             rebuildEmoteCompositeBitmap();
 
             if(logger) {
-                logger->info("tryCacheEmoteModel: {} emote sprites for {} (fullBody={}, timelines={})",
-                             _psbImages.size(), storage.AsStdString(), _isFullBodyModel,
-                             _modelMetadata->timelines.size());
+                logger->info("tryCacheEmoteModel: {} emote sprites for {} (timelines={})",
+                             _psbImages.size(), storage.AsStdString(),
+                             _core.metadata().timelines.size());
             }
 #ifdef __ANDROID__
             __android_log_print(ANDROID_LOG_INFO, "krkr2-emote",
                 "tryCacheEmoteModel: done, %zu sprites for %s (comp=%.0fx%.0f, timelines=%zu)",
                 _psbImages.size(), storage.AsStdString().c_str(), _modelWidth, _modelHeight,
-                _modelMetadata->timelines.size());
+                _core.metadata().timelines.size());
 #endif
             return true;
         }
@@ -1189,17 +1335,43 @@ namespace motion {
             if(layerH <= 0) layerH = 720;
 
             // --- Fast path: Single blit from pre-composited E-mote model ---
+            const double cosR = std::cos(static_cast<double>(_emoteRotateRad));
+            const double sinR = std::sin(static_cast<double>(_emoteRotateRad));
+            const double modelScale = _emoteRenderScale > 0.001f ? _emoteRenderScale : 1.0;
+            // from the model to the target: flip, scale, rotate, move, then the script's matrix
+            const auto mapPt = [&](double lx, double ly) -> tTVPPointD {
+                const double slx = modelScale * (_flipX ? -lx : lx);
+                const double sly = modelScale * (_flipY ? -ly : ly);
+                const double sx = _coordX + slx * cosR - sly * sinR;
+                const double sy = _coordY + slx * sinR + sly * cosR;
+                if(_hasAffineMatrix) {
+                    return tTVPPointD{ _affineTx + _affineA * sx + _affineC * sy,
+                                       _affineTy + _affineB * sx + _affineD * sy };
+                }
+                return tTVPPointD{ layerW * 0.5 + sx, layerH * 0.62 + sy };
+            };
+            if(_isEmoteModel) {
+                const auto o = mapPt(0.0, 0.0), x = mapPt(1.0, 0.0), y = mapPt(0.0, 1.0);
+                EffectGrid grid;
+                grid.width = layerW;
+                grid.height = layerH;
+                const double sx = std::hypot(x.x - o.x, x.y - o.y), sy = std::hypot(y.x - o.x, y.y - o.y);
+                if(sx > 1e-6 && sy > 1e-6) {
+                    grid.scaleX = x.x < o.x ? -sx : sx;
+                    grid.scaleY = y.y < o.y ? -sy : sy;
+                    grid.left = -o.x / grid.scaleX;
+                    grid.top = -o.y / grid.scaleY;
+                }
+                if(!(grid == _effectGrid)) {
+                    _effectGrid = grid;
+                    if(_hasEffects) _poseDirty = true;
+                }
+            }
             if(_isEmoteModel && _poseDirty) {
-                recomputeEffectiveVariables();
+                settle();
                 rebuildEmoteCompositeBitmap();
             }
             if(_compositedEmoteBitmap) {
-                float renderScale = (_emoteRenderScale > 0.001f) ? _emoteRenderScale : 1.0f;
-                float matScaleX = (_hasAffineMatrix && std::abs(_affineA) > 0.001f) ? _affineA : 1.0f;
-                float matScaleY = (_hasAffineMatrix && std::abs(_affineD) > 0.001f) ? _affineD : matScaleX;
-                float totalScaleX = matScaleX * renderScale;
-                float totalScaleY = matScaleY * renderScale;
-
                 const bool isSeparateTarget = (target != realLayer);
                 auto feq = [](double a, double b) { return std::abs(a - b) < 1e-4; };
                 // Only skip redundant redraws when drawing to a persistent SeparateLayerAdaptor target.
@@ -1215,6 +1387,7 @@ namespace motion {
                    feq(_lastCoordY, _coordY) &&
                    feq(_lastScale, _emoteRenderScale) &&
                    feq(_lastRot, _emoteRotateRad) &&
+                   _lastFlipX == _flipX && _lastFlipY == _flipY && _lastTint == _tint &&
                    _lastHasAffine == _hasAffineMatrix &&
                    (!_hasAffineMatrix ||
                     (feq(_lastAffA, _affineA) && feq(_lastAffB, _affineB) &&
@@ -1238,30 +1411,6 @@ namespace motion {
                 }
                 tTVPRect srcRect(0, 0, _compositedEmoteBitmap->GetWidth(), _compositedEmoteBitmap->GetHeight());
 
-                bool hasPlayerRot = std::abs(_emoteRotateRad) > 0.0005f;
-                bool hasRotationOrShear = hasPlayerRot || (_hasAffineMatrix &&
-                    (std::abs(_affineB) > 0.001f || std::abs(_affineC) > 0.001f));
-
-                double cosR = hasPlayerRot ? std::cos(static_cast<double>(_emoteRotateRad)) : 1.0;
-                double sinR = hasPlayerRot ? std::sin(static_cast<double>(_emoteRotateRad)) : 0.0;
-                auto mapPt = [&](double lx, double ly) -> tTVPPointD {
-                    double slx = static_cast<double>(renderScale) * lx;
-                    double sly = static_cast<double>(renderScale) * ly;
-                    double rx = slx * cosR - sly * sinR;
-                    double ry = slx * sinR + sly * cosR;
-                    double sx = _coordX + rx;
-                    double sy = _coordY + ry;
-                    if(_hasAffineMatrix) {
-                        return tTVPPointD{
-                            _affineTx + _affineA * sx + _affineC * sy,
-                            _affineTy + _affineB * sx + _affineD * sy
-                        };
-                    }
-                    return tTVPPointD{
-                        layerW * 0.5 + sx,
-                        layerH * 0.62 + sy
-                    };
-                };
                 if(EmoteGpuCompositor::available()) {
                     // One textured quad with sub-pixel placement. Rounding position and
                     // size separately made characters jitter against the background
@@ -1287,11 +1436,11 @@ namespace motion {
                                    static_cast<int>(std::ceil(std::min(lim, mmy.second))));
                     if(TVPIntersectRect(&dirty, dirty, clipRect) && TVPIntersectRect(&dirty, dirty, image)) {
                         EmoteGpuCompositor::blendToLayer(baseLayer->MainImage, dirty,
-                                                         _compositedEmoteBitmap, quad, 255);
+                                                         _compositedEmoteBitmap, quad, 255, _tint);
                         baseLayer->SetImageModified(true);
                         baseLayer->Update(dirty);
                     }
-                } else if(hasRotationOrShear) {
+                } else {
                     tTVPPointD pts[3] = {
                         mapPt(_modelMinX, _modelMinY),
                         mapPt(_modelMinX + _modelWidth, _modelMinY),
@@ -1300,32 +1449,6 @@ namespace motion {
                     tTVPRect dirty;
                     baseLayer->MainImage->AffineBlt(clipRect, _compositedEmoteBitmap, srcRect, pts,
                                                     bmAlphaOnAlpha, 255, &dirty, true, stFastLinear);
-                    if(dirty.left < dirty.right && dirty.top < dirty.bottom) {
-                        baseLayer->SetImageModified(true);
-                        baseLayer->Update(dirty);
-                    }
-                } else {
-                    double sy = _coordY;
-                    int anchorX = _hasAffineMatrix
-                        ? static_cast<int>(std::lround(_affineTx + _affineA * _coordX + _affineC * sy))
-                        : (layerW / 2 + static_cast<int>(std::lround(_coordX)));
-                    int anchorY = _hasAffineMatrix
-                        ? static_cast<int>(std::lround(_affineTy + _affineB * _coordX + _affineD * sy))
-                        : (static_cast<int>(layerH * 0.62) + static_cast<int>(std::lround(sy)));
-
-                    int destW = std::max(1, static_cast<int>(std::lround(_modelWidth * std::abs(totalScaleX))));
-                    int destH = std::max(1, static_cast<int>(std::lround(_modelHeight * std::abs(totalScaleY))));
-                    int destL = anchorX + static_cast<int>(std::lround(_modelMinX * totalScaleX));
-                    int destT = anchorY + static_cast<int>(std::lround(_modelMinY * totalScaleY));
-
-                    tTVPRect destRect(destL, destT, destL + destW, destT + destH);
-                    baseLayer->MainImage->StretchBlt(clipRect, destRect, _compositedEmoteBitmap, srcRect,
-                                                     bmAlphaOnAlpha, 255, true, stFastLinear);
-
-                    tTVPRect dirty(std::max(clipRect.left, destRect.left),
-                                   std::max(clipRect.top, destRect.top),
-                                   std::min(clipRect.right, destRect.right),
-                                   std::min(clipRect.bottom, destRect.bottom));
                     if(dirty.left < dirty.right && dirty.top < dirty.bottom) {
                         baseLayer->SetImageModified(true);
                         baseLayer->Update(dirty);
@@ -1345,6 +1468,9 @@ namespace motion {
                 _lastCoordY = _coordY;
                 _lastScale = _emoteRenderScale;
                 _lastRot = _emoteRotateRad;
+                _lastFlipX = _flipX;
+                _lastFlipY = _flipY;
+                _lastTint = _tint;
                 _lastHasAffine = _hasAffineMatrix;
                 _lastAffA = _affineA;
                 _lastAffB = _affineB;
@@ -1363,6 +1489,7 @@ namespace motion {
                 baseLayer->Update(clearR);
                 _pendingClear = false;
             }
+            if(_isEmoteModel) return; // nothing of it shows
 
             int anchorX = _hasAffineMatrix ? static_cast<int>(std::lround(_affineTx))
                                            : (layerW / 2 + static_cast<int>(_coordX));
@@ -1377,76 +1504,7 @@ namespace motion {
 
             for(size_t i = 0; i < _psbImages.size(); i++) {
                 const auto &img = _psbImages[i];
-                if(img.isEmote) {
-                    tTVPBaseBitmap *srcBmp = img.atlas;
-                    if(!srcBmp) continue;
-                    int iw = static_cast<int>(srcBmp->GetWidth());
-                    int ih = static_cast<int>(srcBmp->GetHeight());
-                    int opacity = std::min(img.opacity, 255);
-                    if(opacity <= 0) continue;
-
-                    int srcX = img.sx;
-                    int srcY = img.sy;
-                    int srcW = img.width;
-                    int srcH = img.height;
-                    if(srcX + srcW > iw) srcW = iw - srcX;
-                    if(srcY + srcH > ih) srcH = ih - srcY;
-                    if(srcW <= 0 || srcH <= 0) continue;
-
-                    int destL = anchorX + static_cast<int>(std::lround((img.modelX - img.originX) * scaleX));
-                    int destT = anchorY + static_cast<int>(std::lround((img.modelY - img.originY) * scaleY));
-
-                    tTVPRect srcRect(srcX, srcY, srcX + srcW, srcY + srcH);
-                    if(baseLayer) {
-                        if(baseLayer->MainImage) {
-                            tTVPRect srcrectout = srcRect;
-                            tjs_int dx = destL;
-                            tjs_int dy = destT;
-                            tjs_int dr = dx + srcRect.right - srcRect.left;
-                            tjs_int db = dy + srcRect.bottom - srcRect.top;
-                            const tTVPRect &clipRect = baseLayer->GetClip();
-
-                            if(dx < clipRect.left) {
-                                srcrectout.left += (clipRect.left - dx);
-                                dx = clipRect.left;
-                            }
-                            if(dr > clipRect.right) {
-                                srcrectout.right -= (dr - clipRect.right);
-                            }
-                            if(srcrectout.right > srcrectout.left) {
-                                if(dy < clipRect.top) {
-                                    srcrectout.top += (clipRect.top - dy);
-                                    dy = clipRect.top;
-                                }
-                                if(db > clipRect.bottom) {
-                                    srcrectout.bottom -= (db - clipRect.bottom);
-                                }
-                                if(srcrectout.bottom > srcrectout.top) {
-                                    baseLayer->MainImage->Blt(dx, dy, srcBmp, srcrectout, bmAlphaOnAlpha, opacity, baseLayer->GetHoldAlpha());
-                                    tTVPRect ur = srcrectout;
-                                    ur.set_offsets(dx, dy);
-                                    if(!hasDirty) {
-                                        unionDirty = ur;
-                                        hasDirty = true;
-                                    } else {
-                                        unionDirty.left = std::min(unionDirty.left, ur.left);
-                                        unionDirty.top = std::min(unionDirty.top, ur.top);
-                                        unionDirty.right = std::max(unionDirty.right, ur.right);
-                                        unionDirty.bottom = std::max(unionDirty.bottom, ur.bottom);
-                                    }
-                                }
-                            }
-                        } else {
-                            try {
-                                baseLayer->OperateRect(destL, destT, srcBmp, srcRect, omAlpha, opacity);
-                            } catch(...) {}
-                        }
-                    }
-                    continue;
-                }
-                iTJSDispatch2 *temp = img.isEmote
-                    ? getOrCreateAtlasLayer(tempParent, img.path)
-                    : getOrCreateTempLayer(tempParent);
+                iTJSDispatch2 *temp = getOrCreateTempLayer(tempParent);
                 if(!temp || temp->IsValid(0, nullptr, nullptr, temp) != TJS_S_TRUE) {
 #ifdef __ANDROID__
                     __android_log_print(ANDROID_LOG_WARN, "krkr2-emote",
@@ -1455,7 +1513,7 @@ namespace motion {
                     continue;
                 }
 
-                if(!img.isEmote && _tempLayerPath != img.path) {
+                if(_tempLayerPath != img.path) {
                     if(!tryLoadImage(temp, img.path)) continue;
                     _tempLayerPath = img.path;
                 }
@@ -1480,18 +1538,6 @@ namespace motion {
                 int srcY = 0;
                 int srcW = iw;
                 int srcH = ih;
-                if(img.isEmote) {
-                    srcX = img.sx;
-                    srcY = img.sy;
-                    srcW = img.width;
-                    srcH = img.height;
-                    if(srcX + srcW > iw) srcW = iw - srcX;
-                    if(srcY + srcH > ih) srcH = ih - srcY;
-                    if(srcW <= 0 || srcH <= 0) continue;
-                    destL = anchorX + static_cast<int>(std::lround(img.modelX - img.originX));
-                    destT = anchorY + static_cast<int>(std::lround(img.modelY - img.originY));
-                }
-
                 tTJSNI_BaseLayer *srcBaseLayer = nullptr;
                 temp->NativeInstanceSupport(TJS_NIS_GETINSTANCE, tTJSNC_Layer::ClassID,
                                             (iTJSNativeInstance **)&srcBaseLayer);
@@ -1624,56 +1670,6 @@ namespace motion {
             }
         }
 
-        iTJSDispatch2 *getOrCreateAtlasLayer(iTJSDispatch2 *parent, const ttstr &path) {
-            std::string key = path.AsStdString();
-            auto it = _atlasLayers.find(key);
-            if(it != _atlasLayers.end()) {
-                if(it->second && it->second->IsValid(0, nullptr, nullptr, it->second) == TJS_S_TRUE) {
-                    return it->second;
-                }
-                if(it->second) {
-                    try { it->second->Release(); } catch(...) {}
-                }
-                _atlasLayers.erase(it);
-            }
-
-#ifdef __ANDROID__
-            __android_log_print(ANDROID_LOG_INFO, "krkr2-emote",
-                "getOrCreateAtlasLayer: creating layer for %s", key.c_str());
-#endif
-            iTJSDispatch2 *layer = createOffscreenLayer(parent);
-            if(!layer) {
-#ifdef __ANDROID__
-                __android_log_print(ANDROID_LOG_WARN, "krkr2-emote",
-                    "getOrCreateAtlasLayer: createOffscreenLayer FAILED for %s", key.c_str());
-#endif
-                return nullptr;
-            }
-#ifdef __ANDROID__
-            __android_log_print(ANDROID_LOG_INFO, "krkr2-emote",
-                "getOrCreateAtlasLayer: calling tryLoadImage for %s", key.c_str());
-#endif
-            if(!tryLoadImage(layer, path)) {
-#ifdef __ANDROID__
-                __android_log_print(ANDROID_LOG_WARN, "krkr2-emote",
-                    "getOrCreateAtlasLayer: tryLoadImage FAILED for %s", key.c_str());
-#endif
-                if(layer->IsValid(0, nullptr, nullptr, layer) == TJS_S_TRUE) {
-                    try {
-                        layer->FuncCall(0, TJS_W("invalidate"), nullptr, nullptr, 0, nullptr, layer);
-                    } catch(...) {}
-                }
-                layer->Release();
-                return nullptr;
-            }
-#ifdef __ANDROID__
-            __android_log_print(ANDROID_LOG_INFO, "krkr2-emote",
-                "getOrCreateAtlasLayer: loaded successfully for %s", key.c_str());
-#endif
-            _atlasLayers[key] = layer;
-            return layer;
-        }
-
         iTJSDispatch2 *getOrCreateTempLayer(iTJSDispatch2 *parent) {
             if(_tempLayer) {
                 if(_tempLayer->IsValid(0, nullptr, nullptr, _tempLayer) != TJS_S_TRUE) {
@@ -1702,7 +1698,7 @@ namespace motion {
                 delete _compositedEmoteBitmap;
                 _compositedEmoteBitmap = nullptr;
             }
-            freeEyeBitmaps();
+            freeCutBitmaps();
             if(_meshWarpScratchBmp) {
                 delete _meshWarpScratchBmp;
                 _meshWarpScratchBmp = nullptr;
@@ -1721,16 +1717,6 @@ namespace motion {
             }
             _tempLayerPath = TJS_W("");
 
-            for(auto &[k, layer] : _atlasLayers) {
-                if(!layer) continue;
-                if(layer->IsValid(0, nullptr, nullptr, layer) == TJS_S_TRUE) {
-                    try {
-                        layer->FuncCall(0, TJS_W("invalidate"), nullptr, nullptr, 0, nullptr, layer);
-                    } catch(...) {}
-                }
-                layer->Release();
-            }
-            _atlasLayers.clear();
         }
 
     public:
@@ -1745,18 +1731,33 @@ namespace motion {
             _affineTy = static_cast<float>(ty);
             _hasAffineMatrix = true;
         }
+        void setFlip(bool flipX, bool flipY) {
+            _flipX = flipX;
+            _flipY = flipY;
+        }
+        bool getFlipX() const { return _flipX; }
+        bool getFlipY() const { return _flipY; }
+        void setFlipX(bool v) { _flipX = v; }
+        void setFlipY(bool v) { _flipY = v; }
+
+        // Everything that emoteplayer.dll keeps in EmotePlayer itself.
+        core::EmotePlayerCore &emote() {
+            ensureMetadataLoaded();
+            return _core;
+        }
+        void initPhysics() {
+            _metadataLoaded = false;
+            ensureMetadataLoaded();
+            _poseDirty = true;
+        }
+        void poseChanged() { _poseDirty = true; }
         void setCoord(tjs_real x, tjs_real y) {
             _coordX = x;
             _coordY = y;
+            _core.setCoord(x, y);
         }
-        void setScale(float scale) {
-            if(scale > 0.001f) {
-                _emoteRenderScale = scale;
-            }
-        }
-        void setRotate(float rad) {
-            _emoteRotateRad = rad;
-        }
+        double meshDivisionRatio = 1.0;
+        int pixelateDivision = 100;
 
         bool contains(tjs_int x, tjs_int y) const {
             // When called via getLayerGetter → motion.contains, check specific button
@@ -1829,8 +1830,8 @@ namespace motion {
             set(TJS_W("top"), tTJSVariant(static_cast<tjs_real>(top)));
             set(TJS_W("x"), tTJSVariant(static_cast<tjs_real>(left)));
             set(TJS_W("y"), tTJSVariant(static_cast<tjs_real>(top)));
-            set(TJS_W("flipX"), tTJSVariant(false));
-            set(TJS_W("flipY"), tTJSVariant(false));
+            set(TJS_W("flipX"), tTJSVariant(static_cast<tjs_int>(_flipX)));
+            set(TJS_W("flipY"), tTJSVariant(static_cast<tjs_int>(_flipY)));
             set(TJS_W("zoomX"), tTJSVariant(static_cast<tjs_real>(1)));
             set(TJS_W("zoomY"), tTJSVariant(static_cast<tjs_real>(1)));
             set(TJS_W("slantX"), tTJSVariant(static_cast<tjs_real>(0)));
@@ -1873,436 +1874,6 @@ namespace motion {
             }
 
             return obj;
-        }
-
-        // As emotedriver does it: a selector (arm_type) jumps to the new part and
-        // lets the parts cross-fade for the given time; the mouth jumps; all
-        // others move there, following the easing.
-        void setVariable(const ttstr &name, const tTJSVariant &value,
-                         tjs_real timeFrames = 0.0, tjs_real easing = 0.0) {
-            std::string key = name.AsStdString();
-            if(value.Type() == tvtInteger || value.Type() == tvtReal) {
-                ensureMetadataLoaded();
-                for(const auto &sel : _modelMetadata->selectors) {
-                    if(sel.label == key) {
-                        select(sel, static_cast<int>(value.AsReal()), timeFrames, easing);
-                        return;
-                    }
-                }
-                const auto &mouths = _modelMetadata->mouthLabels;
-                if(std::find(mouths.begin(), mouths.end(), key) != mouths.end()) timeFrames = 0.0;
-            }
-            _variables[key] = value;
-
-            if(value.Type() == tvtInteger || value.Type() == tvtReal) {
-                float fval = static_cast<float>(value.AsReal());
-                float cur = 0.0f;
-                auto itEff = _effectiveVariables.find(key);
-                if(itEff != _effectiveVariables.end()) cur = itEff->second;
-                startTransition(key, cur, fval, timeFrames, easing);
-            }
-            recomputeEffectiveVariables();
-            if(!_compositedEmoteBitmap) {
-                _poseDirty = true;
-            } else if(key == "face_talk" || timeFrames > 0.001) {
-                _hasPendingVarUpdate = true;
-            } else {
-                _poseDirty = true;
-                _hasPendingVarUpdate = false;
-            }
-        }
-
-        tTJSVariant getVariable(const ttstr &name) const {
-            std::string key = name.AsStdString();
-            auto itTr = _varTransitions.find(key);
-            if(itTr != _varTransitions.end()) {
-                return tTJSVariant(static_cast<tjs_real>(itTr->second.currentVal));
-            }
-            auto it = _variables.find(key);
-            if(it != _variables.end()) return it->second;
-            return tTJSVariant(static_cast<tjs_real>(0.0));
-        }
-
-        tTJSVariant getVariableKeys() {
-            ensureMetadataLoaded();
-            iTJSDispatch2 *arr = TJSCreateArrayObject();
-            tjs_int idx = 0;
-            for(const auto &k : _modelMetadata->variableKeys) {
-                tTJSVariant v(ttstr(k.c_str()));
-                arr->PropSetByNum(TJS_MEMBERENSURE, idx++, &v, arr);
-            }
-            tTJSVariant res(arr, arr);
-            arr->Release();
-            return res;
-        }
-
-        tTJSVariant getVariableFrameList(const ttstr &varName) {
-            ensureMetadataLoaded();
-            iTJSDispatch2 *arr = TJSCreateArrayObject();
-            auto it = _modelMetadata->variableFrames.find(varName.AsStdString());
-            if(it != _modelMetadata->variableFrames.end()) {
-                tjs_int idx = 0;
-                for(const auto &item : it->second) {
-                    iTJSDispatch2 *dict = TJSCreateDictionaryObject();
-                    if(dict) {
-                        tTJSVariant lblV(ttstr(item.label.c_str()));
-                        tTJSVariant frmV(static_cast<tjs_real>(item.frame));
-                        dict->PropSet(TJS_MEMBERENSURE, TJS_W("label"), nullptr, &lblV, dict);
-                        dict->PropSet(TJS_MEMBERENSURE, TJS_W("frame"), nullptr, &frmV, dict);
-                        tTJSVariant dVar(dict, dict);
-                        arr->PropSetByNum(TJS_MEMBERENSURE, idx++, &dVar, arr);
-                        dict->Release();
-                    }
-                }
-            }
-            tTJSVariant res(arr, arr);
-            arr->Release();
-            return res;
-        }
-
-        tTJSVariant getMainTimelineLabelList() {
-            ensureMetadataLoaded();
-            iTJSDispatch2 *arr = TJSCreateArrayObject();
-            tjs_int idx = 0;
-            for(const auto &tl : _modelMetadata->timelines) {
-                if(!tl.isDiff) {
-                    tTJSVariant v(ttstr(tl.label.c_str()));
-                    arr->PropSetByNum(TJS_MEMBERENSURE, idx++, &v, arr);
-                }
-            }
-            tTJSVariant res(arr, arr);
-            arr->Release();
-            return res;
-        }
-
-        tTJSVariant getDiffTimelineLabelList() {
-            ensureMetadataLoaded();
-            iTJSDispatch2 *arr = TJSCreateArrayObject();
-            tjs_int idx = 0;
-            for(const auto &tl : _modelMetadata->timelines) {
-                if(tl.isDiff) {
-                    tTJSVariant v(ttstr(tl.label.c_str()));
-                    arr->PropSetByNum(TJS_MEMBERENSURE, idx++, &v, arr);
-                }
-            }
-            tTJSVariant res(arr, arr);
-            arr->Release();
-            return res;
-        }
-
-        tTJSVariant getLoopTimelineLabelList() {
-            ensureMetadataLoaded();
-            iTJSDispatch2 *arr = TJSCreateArrayObject();
-            tjs_int idx = 0;
-            for(const auto &tl : _modelMetadata->timelines) {
-                if(tl.loopEnd > 0.0f) {
-                    tTJSVariant v(ttstr(tl.label.c_str()));
-                    arr->PropSetByNum(TJS_MEMBERENSURE, idx++, &v, arr);
-                }
-            }
-            tTJSVariant res(arr, arr);
-            arr->Release();
-            return res;
-        }
-
-        tTJSVariant getTimelineList() {
-            ensureMetadataLoaded();
-            iTJSDispatch2 *arr = TJSCreateArrayObject();
-            tjs_int idx = 0;
-            for(const auto &tl : _modelMetadata->timelines) {
-                tTJSVariant v(ttstr(tl.label.c_str()));
-                arr->PropSetByNum(TJS_MEMBERENSURE, idx++, &v, arr);
-            }
-            tTJSVariant res(arr, arr);
-            arr->Release();
-            return res;
-        }
-
-        // The pose and everything that moves it. Scripts carry it over to a new
-        // player of the same character: for the other page with each line, and
-        // when the zoom needs textures of another size.
-        std::string serializeState() const {
-            std::string out;
-            const auto number = [&](float v) { out.append(reinterpret_cast<const char *>(&v), sizeof v); };
-            const auto count = [&](size_t v) { number(static_cast<float>(v)); };
-            const auto text = [&](const std::string &v) {
-                count(v.size());
-                out += v;
-            };
-            count(kStateVersion);
-            size_t numeric = 0;
-            for(const auto &[k, v] : _variables) numeric += v.Type() == tvtInteger || v.Type() == tvtReal;
-            count(numeric);
-            for(const auto &[k, v] : _variables) {
-                if(v.Type() != tvtInteger && v.Type() != tvtReal) continue;
-                text(k);
-                number(static_cast<float>(v.AsReal()));
-            }
-            count(_varTransitions.size());
-            for(const auto &[k, tr] : _varTransitions) {
-                text(k);
-                for(float v : { tr.currentVal, tr.startVal, tr.targetVal, tr.durationFrames,
-                                tr.elapsedFrames, tr.active ? 1.0f : 0.0f, tr.power }) number(v);
-            }
-            count(_activeTimelines.size());
-            for(const auto &at : _activeTimelines) {
-                text(at.label);
-                for(float v : { static_cast<float>(at.flags), at.currentFrame, at.blendRatio, at.startBlend,
-                                at.targetBlend, at.blendDuration, at.blendElapsed,
-                                at.playing ? 1.0f : 0.0f, at.stopAtBlendEnd ? 1.0f : 0.0f }) number(v);
-            }
-            for(float v : { static_cast<float>(_blinkState), _blinkCursor, _blinkWaitFrames, _blinkHoldTimer }) number(v);
-            return out;
-        }
-
-        void unserializeState(const char *data, size_t size) {
-            size_t pos = 0;
-            bool ok = true;
-            const auto number = [&]() -> float {
-                float v = 0.0f;
-                if(!ok || size - pos < sizeof v) {
-                    ok = false;
-                    return 0.0f;
-                }
-                std::memcpy(&v, data + pos, sizeof v);
-                pos += sizeof v;
-                return v;
-            };
-            const auto count = [&]() -> size_t {
-                const float v = number();
-                if(!(v >= 0.0f && v <= static_cast<float>(size))) ok = false; // each item takes some bytes
-                return ok ? static_cast<size_t>(v) : 0;
-            };
-            const auto text = [&]() -> std::string {
-                const size_t n = count();
-                if(!ok || size - pos < n) {
-                    ok = false;
-                    return {};
-                }
-                pos += n;
-                return std::string(data + pos - n, n);
-            };
-            if(count() != kStateVersion || !ok) return;
-            decltype(_variables) variables;
-            decltype(_varTransitions) transitions;
-            decltype(_activeTimelines) timelines;
-            for(size_t n = count(); ok && n > 0; --n) {
-                const auto key = text();
-                variables[key] = tTJSVariant(static_cast<tjs_real>(number()));
-            }
-            for(size_t n = count(); ok && n > 0; --n) {
-                const auto key = text();
-                VariableTransition tr{};
-                tr.currentVal = number();
-                tr.startVal = number();
-                tr.targetVal = number();
-                tr.durationFrames = number();
-                tr.elapsedFrames = number();
-                tr.active = number() != 0.0f;
-                tr.power = number();
-                transitions[key] = tr;
-            }
-            for(size_t n = count(); ok && n > 0; --n) {
-                ActiveTimeline at;
-                at.label = text();
-                at.flags = static_cast<int>(number());
-                at.currentFrame = number();
-                at.blendRatio = number();
-                at.startBlend = number();
-                at.targetBlend = number();
-                at.blendDuration = number();
-                at.blendElapsed = number();
-                at.playing = number() != 0.0f;
-                at.stopAtBlendEnd = number() != 0.0f;
-                timelines.push_back(std::move(at));
-            }
-            const float blink[4] = { number(), number(), number(), number() };
-            if(!ok) return;
-            _variables = std::move(variables);
-            _varTransitions = std::move(transitions);
-            _activeTimelines = std::move(timelines);
-            _blinkState = static_cast<int>(blink[0]);
-            _blinkCursor = blink[1];
-            _blinkWaitFrames = blink[2];
-            _blinkHoldTimer = blink[3];
-            recomputeEffectiveVariables();
-            _hasPendingVarUpdate = false;
-            _poseDirty = true;
-        }
-
-        void playTimeline(const ttstr &label, tjs_int flags = 0) {
-            ensureMetadataLoaded();
-            std::string lbl = label.AsStdString();
-            if(lbl.empty() || !findTimelineDef(lbl)) return;
-
-            for(auto &at : _activeTimelines) {
-                if(at.label == lbl) {
-                    at.flags = static_cast<int>(flags);
-                    at.currentFrame = 0.0f;
-                    at.blendRatio = 1.0f;
-                    at.startBlend = 1.0f;
-                    at.targetBlend = 1.0f;
-                    at.blendDuration = 0.0f;
-                    at.blendElapsed = 0.0f;
-                    at.playing = true;
-                    at.stopAtBlendEnd = false;
-                    recomputeEffectiveVariables();
-                    _poseDirty = true;
-                    return;
-                }
-            }
-            ActiveTimeline at;
-            at.label = std::move(lbl);
-            at.flags = static_cast<int>(flags);
-            _activeTimelines.push_back(std::move(at));
-            recomputeEffectiveVariables();
-            _poseDirty = true;
-        }
-
-        void stopTimeline(const ttstr &label = ttstr()) {
-            std::string lbl = label.AsStdString();
-            if(lbl.empty()) {
-                _activeTimelines.clear();
-            } else {
-                _activeTimelines.erase(
-                    std::remove_if(_activeTimelines.begin(), _activeTimelines.end(),
-                                   [&](const ActiveTimeline &at) { return at.label == lbl; }),
-                    _activeTimelines.end());
-            }
-            recomputeEffectiveVariables();
-            _poseDirty = true;
-        }
-
-        void fadeOutTimeline(const ttstr &label, tjs_real timeFrames = 0.0, tjs_real /*easing*/ = 0.0) {
-            std::string lbl = label.AsStdString();
-            if(timeFrames <= 0.001) {
-                stopTimeline(label);
-                return;
-            }
-            for(auto &at : _activeTimelines) {
-                if(at.label == lbl) {
-                    at.startBlend = at.blendRatio;
-                    at.targetBlend = 0.0f;
-                    at.blendDuration = static_cast<float>(timeFrames);
-                    at.blendElapsed = 0.0f;
-                    at.stopAtBlendEnd = true;
-                    return;
-                }
-            }
-        }
-
-        void setTimelineBlendRatio(const ttstr &label, tjs_real ratio,
-                                   tjs_real timeFrames = 0.0, tjs_real /*easing*/ = 0.0) {
-            std::string lbl = label.AsStdString();
-            float r = std::max(0.0f, std::min(1.0f, static_cast<float>(ratio)));
-            for(auto &at : _activeTimelines) {
-                if(at.label == lbl) {
-                    if(timeFrames <= 0.001) {
-                        at.blendRatio = r;
-                        at.startBlend = r;
-                        at.targetBlend = r;
-                        at.blendDuration = 0.0f;
-                        at.stopAtBlendEnd = false;
-                        recomputeEffectiveVariables();
-                        _poseDirty = true;
-                    } else {
-                        at.startBlend = at.blendRatio;
-                        at.targetBlend = r;
-                        at.blendDuration = static_cast<float>(timeFrames);
-                        at.blendElapsed = 0.0f;
-                        at.stopAtBlendEnd = false;
-                    }
-                    return;
-                }
-            }
-        }
-
-        tjs_real getTimelineBlendRatio(const ttstr &label) const {
-            std::string lbl = label.AsStdString();
-            for(const auto &at : _activeTimelines) {
-                if(at.label == lbl) return static_cast<tjs_real>(at.blendRatio);
-            }
-            return 0.0;
-        }
-
-        bool isTimelinePlaying(const ttstr &label = ttstr()) const {
-            std::string lbl = label.AsStdString();
-            if(lbl.empty()) {
-                for(const auto &at : _activeTimelines) {
-                    if(at.playing || at.blendDuration > 0.001f) return true;
-                }
-                for(const auto &[k, tr] : _varTransitions) {
-                    if(tr.active) return true;
-                }
-                return false;
-            }
-            for(const auto &at : _activeTimelines) {
-                if(at.label == lbl && (at.playing || at.blendDuration > 0.001f)) return true;
-            }
-            return false;
-        }
-
-        bool getLoopTimeline(const ttstr &label) {
-            ensureMetadataLoaded();
-            const auto *def = findTimelineDef(label.AsStdString());
-            return def && def->loopEnd > 0.0f;
-        }
-
-        bool getAnimating() const {
-            return isTimelinePlaying(ttstr());
-        }
-
-        tTJSVariant getPlayingTimelineInfoList() const {
-            iTJSDispatch2 *arr = TJSCreateArrayObject();
-            tjs_int idx = 0;
-            for(const auto &at : _activeTimelines) {
-                if(!at.playing && at.blendDuration <= 0.001f) continue;
-                iTJSDispatch2 *dict = TJSCreateDictionaryObject();
-                if(dict) {
-                    tTJSVariant lblV(ttstr(at.label.c_str()));
-                    tTJSVariant brV(static_cast<tjs_real>(at.blendRatio));
-                    tTJSVariant flV(static_cast<tjs_int>(at.flags));
-                    dict->PropSet(TJS_MEMBERENSURE, TJS_W("label"), nullptr, &lblV, dict);
-                    dict->PropSet(TJS_MEMBERENSURE, TJS_W("blendRatio"), nullptr, &brV, dict);
-                    dict->PropSet(TJS_MEMBERENSURE, TJS_W("flags"), nullptr, &flV, dict);
-                    tTJSVariant dVar(dict, dict);
-                    arr->PropSetByNum(TJS_MEMBERENSURE, idx++, &dVar, arr);
-                    dict->Release();
-                }
-            }
-            tTJSVariant res(arr, arr);
-            arr->Release();
-            return res;
-        }
-
-        void skip() {
-            for(auto &[k, tr] : _varTransitions) {
-                tr.currentVal = tr.targetVal;
-                tr.active = false;
-            }
-            for(size_t i = 0; i < _activeTimelines.size();) {
-                auto &at = _activeTimelines[i];
-                const auto *def = findTimelineDef(at.label);
-                if(!def) {
-                    _activeTimelines.erase(_activeTimelines.begin() + static_cast<ptrdiff_t>(i));
-                    continue;
-                }
-                if(at.stopAtBlendEnd) {
-                    _activeTimelines.erase(_activeTimelines.begin() + static_cast<ptrdiff_t>(i));
-                    continue;
-                }
-                if(at.blendDuration > 0.001f) {
-                    at.blendRatio = at.targetBlend;
-                    at.blendDuration = 0.0f;
-                }
-                if(def->loopEnd <= 0.0f && def->lastTime >= 0.0f) {
-                    at.currentFrame = def->lastTime;
-                    at.playing = false;
-                }
-                ++i;
-            }
-            recomputeEffectiveVariables();
-            _poseDirty = true;
         }
 
         void buildButtonBounds(const ttstr &storage) {
@@ -2438,195 +2009,12 @@ namespace motion {
             }
         }
 
-        struct ActiveTimeline {
-            std::string label;
-            int flags = 0;
-            float currentFrame = 0.0f;
-            float blendRatio = 1.0f;
-            float startBlend = 1.0f;
-            float targetBlend = 1.0f;
-            float blendDuration = 0.0f;
-            float blendElapsed = 0.0f;
-            bool playing = true;
-            bool stopAtBlendEnd = false;
-        };
-
-        struct VariableTransition {
-            float currentVal = 0.0f;
-            float startVal = 0.0f;
-            float targetVal = 0.0f;
-            float durationFrames = 0.0f;
-            float elapsedFrames = 0.0f;
-            bool active = false;
-            float power = 1.0f; // of the elapsed share: above 1 speeds up, below slows down
-        };
-
-        // initial is the present value of a variable that has no transition yet.
-        void startTransition(const std::string &key, float initial, float target,
-                             tjs_real frames, tjs_real easing) {
-            const auto it = _varTransitions.find(key);
-            if(frames <= 0.001) {
-                _varTransitions[key] = VariableTransition{ target, target, target, 0.0f, 0.0f, false };
-                return;
-            }
-            if(it != _varTransitions.end()) {
-                const auto &tr = it->second;
-                // already on the way there and no later than asked for
-                if(tr.active && tr.targetVal == target &&
-                   tr.durationFrames - tr.elapsedFrames < static_cast<float>(frames)) return;
-                initial = tr.currentVal;
-            }
-            VariableTransition tr{ initial, initial, target, static_cast<float>(frames), 0.0f, true };
-            if(easing > 0.0) tr.power = static_cast<float>(1.0 + easing);
-            else if(easing < 0.0) tr.power = static_cast<float>(1.0 / (1.0 - easing));
-            _varTransitions[key] = tr;
+        // Variables that were set after the last progress() count for the picture, too.
+        void settle() {
+            if(!_isEmoteModel) return;
+            _core.frameProgress(0.0);
         }
 
-        void select(const EmoteSelectorDef &sel, int index, tjs_real frames, tjs_real easing) {
-            const auto before = _varTransitions.find(sel.label);
-            const int old = before != _varTransitions.end() ? static_cast<int>(before->second.currentVal) : 0;
-            _variables[sel.label] = tTJSVariant(static_cast<tjs_real>(index));
-            startTransition(sel.label, 0.0f, static_cast<float>(index), 0.0, 0.0);
-            for(int i = 0; i < static_cast<int>(sel.options.size()); ++i) {
-                const auto &opt = sel.options[i];
-                if(opt.label.empty()) continue;
-                const float target = i == index ? opt.on : opt.off;
-                float cur = i == old ? opt.on : opt.off;
-                const auto it = _varTransitions.find(opt.label);
-                if(it != _varTransitions.end()) cur = it->second.currentVal;
-                // a part that is halfway already needs only half the time
-                const float range = std::abs(opt.on - opt.off);
-                const tjs_real share = range > 0.0f ? std::abs(cur - target) / range : 0.0;
-                startTransition(opt.label, cur, target, frames * share, easing);
-            }
-            recomputeEffectiveVariables();
-            _poseDirty = true;
-            _hasPendingVarUpdate = false;
-        }
-
-        const EmoteTimelineDef *findTimelineDef(const std::string &label) const {
-            for(const auto &tl : _modelMetadata->timelines) {
-                if(tl.label == label) return &tl;
-            }
-            return nullptr;
-        }
-
-        static bool evalTimelineTrack(const EmoteTimelineTrack &track, float frame, float &outVal, float loopEnd = -1.0f) {
-            if(track.keyframes.empty()) return false;
-            const EmoteKeyframe *prev = nullptr;
-            const EmoteKeyframe *next = nullptr;
-            for(const auto &kf : track.keyframes) {
-                if(kf.time <= frame + 0.001f) {
-                    prev = &kf;
-                } else {
-                    next = &kf;
-                    break;
-                }
-            }
-            if(!prev || prev->type == 0) return false;
-            outVal = prev->value;
-            if(next && next->type != 0 && next->time > prev->time + 0.0001f) {
-                float a = std::max(0.0f, std::min(1.0f, (frame - prev->time) / (next->time - prev->time)));
-                outVal = prev->value + (next->value - prev->value) * a;
-            } else if(next && next->type == 0 && loopEnd > prev->time + 0.0001f && track.keyframes.front().type != 0) {
-                float a = std::max(0.0f, std::min(1.0f, (frame - prev->time) / (loopEnd - prev->time)));
-                outVal = prev->value + (track.keyframes.front().value - prev->value) * a;
-            }
-            return true;
-        }
-
-        void recomputeEffectiveVariables() {
-            _effectiveVariables.clear();
-            for(const auto &[k, v] : _variables) {
-                if(v.Type() == tvtInteger || v.Type() == tvtReal) {
-                    _effectiveVariables[k] = static_cast<float>(v.AsReal());
-                }
-            }
-            for(const auto &[k, tr] : _varTransitions) {
-                _effectiveVariables[k] = tr.currentVal;
-            }
-
-            // selectors that a timeline drives, with the options it drives itself
-            std::set<std::string> byTimeline;
-            const auto isSelector = [&](const std::string &label) {
-                for(const auto &sel : _modelMetadata->selectors) {
-                    if(sel.label == label) return true;
-                }
-                return false;
-            };
-
-            auto applyTimelinePass = [&](bool diffPass) {
-                for(const auto &at : _activeTimelines) {
-                    const auto *def = findTimelineDef(at.label);
-                    if(!def || def->isDiff != diffPass) continue;
-                    if(at.blendRatio <= 0.001f) continue;
-
-                    for(const auto &track : def->tracks) {
-                        float val = 0.0f;
-                        if(!evalTimelineTrack(track, at.currentFrame, val, def->loopEnd)) continue;
-
-                        bool isAbsoluteTrack =
-                            (track.varId.rfind("face_eye_open", 0) == 0 ||
-                             track.varId.rfind("face_mouth", 0) == 0 ||
-                             track.varId.rfind("face_eyebrow", 0) == 0 ||
-                             track.varId.rfind("face_cheek", 0) == 0 ||
-                             track.varId.rfind("face_tears", 0) == 0 ||
-                             track.varId.rfind("face_talk", 0) == 0 ||
-                             track.varId.rfind("fade_", 0) == 0 ||
-                             track.varId == "arm_type");
-
-                        float cur = 0.0f;
-                        auto it = _effectiveVariables.find(track.varId);
-                        if(it != _effectiveVariables.end()) cur = it->second;
-
-                        byTimeline.insert(track.varId);
-                        if(isSelector(track.varId)) {
-                            // never a part in between
-                            _effectiveVariables[track.varId] = at.blendRatio >= 0.5f ? val : cur;
-                        } else if(isAbsoluteTrack) {
-                            _effectiveVariables[track.varId] = cur * (1.0f - at.blendRatio) + val * at.blendRatio;
-                        } else {
-                            _effectiveVariables[track.varId] = cur + val * at.blendRatio;
-                        }
-                    }
-                }
-            };
-
-            applyTimelinePass(false);
-            applyTimelinePass(true);
-            for(const auto &sel : _modelMetadata->selectors) {
-                if(!byTimeline.count(sel.label)) continue;
-                const int index = static_cast<int>(std::lround(_effectiveVariables[sel.label]));
-                for(int i = 0; i < static_cast<int>(sel.options.size()); ++i) {
-                    const auto &opt = sel.options[i];
-                    if(!opt.label.empty() && !byTimeline.count(opt.label))
-                        _effectiveVariables[opt.label] = i == index ? opt.on : opt.off;
-                }
-            }
-
-            if(_isEmoteModel) {
-                if(_modelMetadata->eyeControl.enabled && _blinkState != 0) {
-                    const auto &ec = _modelMetadata->eyeControl;
-                    const float span = ec.endFrame - ec.beginFrame;
-                    if(span > 0.001f) {
-                        float curEye = 0.0f;
-                        auto itEye = _effectiveVariables.find(ec.label);
-                        if(itEye != _effectiveVariables.end()) {
-                            curEye = itEye->second;
-                        }
-                        // Exact emotedriver.dll blend (0x1002dc95..0x1002dcf7):
-                        // out = curEye + (blinkCursor - begin) * (end - curEye) / (end - begin)
-                        if(curEye >= ec.beginFrame - 1e-3f && curEye <= ec.endFrame + 1e-3f) {
-                            float clampedCur = std::max(ec.beginFrame, std::min(ec.endFrame, curEye));
-                            _effectiveVariables[ec.label] =
-                                clampedCur + (_blinkCursor - ec.beginFrame) * (ec.endFrame - clampedCur) / span;
-                        }
-                    }
-                }
-            }
-        }
-
-        static constexpr size_t kStateVersion = 2;
         inline static bool _useD3D = false;
         inline static bool _enableD3D = false;
 
@@ -2647,7 +2035,8 @@ namespace motion {
         float _affineTx = 0.0f;
         float _affineTy = 0.0f;
         bool _hasAffineMatrix = false;
-        bool _isFullBodyModel = false;
+        bool _flipX = false;
+        bool _flipY = false;
         ttstr _motion;
         ttstr _chara;
         tjs_int _tickCount = 0;
@@ -2662,75 +2051,27 @@ namespace motion {
         bool _isEmoteModel = false;
         bool _poseDirty = true;
         bool _compBoundsValid = false;
-        bool _hasPendingVarUpdate = false;
         float _animAccumMs = 0.0f;
         int _psbCacheRetries = 0;
-        int _blinkState = 0; // 0=wait, 1=close(0x0a), 2=hold(0x0b), 3=open(0x0c)
-        float _blinkCursor = 0.0f;
-        float _blinkHoldTimer = 0.0f;
-        float _blinkWaitFrames = 120.0f;
-        uint32_t _blinkXorshift[4] = {0x075bcd15u, 0x159a55e5u, 0x1f123bb5u, 0x12345678u};
-
-        // Exact Xorshift128 PRNG matching emotedriver.dll (0x1002db9b..0x1002dc3a).
-        float nextBlinkRand01() {
-            uint32_t t = _blinkXorshift[0] ^ (_blinkXorshift[0] << 11);
-            _blinkXorshift[0] = _blinkXorshift[1];
-            _blinkXorshift[1] = _blinkXorshift[2];
-            _blinkXorshift[2] = _blinkXorshift[3];
-            uint32_t w = _blinkXorshift[3];
-            w = (w ^ (w >> 19)) ^ (t ^ (t >> 8));
-            _blinkXorshift[3] = w;
-            uint32_t fbits = (w & 0x007FFFFFu) | 0x3F800000u;
-            float f = 1.0f;
-            std::memcpy(&f, &fbits, sizeof(f));
-            return f - 1.0f;
-        }
-
-        void resetBlinkState() {
-            static uint32_t s_instanceSeq = 0;
-            _blinkXorshift[0] = 0x075bcd15u;
-            _blinkXorshift[1] = 0x159a55e5u;
-            _blinkXorshift[2] = 0x1f123bb5u;
-            _blinkXorshift[3] = static_cast<uint32_t>(std::time(nullptr)) ^
-                                 static_cast<uint32_t>(reinterpret_cast<uintptr_t>(this)) ^
-                                 (++s_instanceSeq * 2654435761u);
-            if(_blinkXorshift[3] == 0u) _blinkXorshift[3] = 0x12345678u;
-            _blinkState = 0;
-            _blinkHoldTimer = 0.0f;
-            const auto &ec = _modelMetadata->eyeControl;
-            _blinkCursor = ec.enabled ? ec.beginFrame : 0.0f;
-            if(ec.enabled) {
-                float r = nextBlinkRand01();
-                _blinkWaitFrames = ec.blinkIntervalMin + r * (ec.blinkIntervalMax - ec.blinkIntervalMin);
-            } else {
-                _blinkWaitFrames = 120.0f;
-            }
-        }
-
-        void freeEyeBitmaps() {
-            auto delBmp = [](tTVPBaseBitmap *&b) {
-                if(b) {
-                    delete b;
-                    b = nullptr;
-                }
-            };
-            delBmp(_eyeMaskBmpL);
-            delBmp(_eyeMaskBmpR);
-            delBmp(_eyeStencilBmpL);
-            delBmp(_eyeStencilBmpR);
-            delBmp(_trimMaskBmp);
+        void freeCutBitmaps() {
+            _cutShapes.clear();
+            _cutBitmaps.clear();
+            delete _effectBmp;
+            _effectBmp = nullptr;
         }
         std::vector<std::pair<std::string, std::shared_ptr<PSB::PSBFile>>> _emoteModelFiles;
-        EmoteStaticModel _emoteModel;
-        static std::shared_ptr<const EmoteModelMetadata> noMetadata() {
-            static const auto none = std::make_shared<const EmoteModelMetadata>();
-            return none;
-        }
-        std::shared_ptr<const EmoteModelMetadata> _modelMetadata = noMetadata(); // never null
-        std::vector<ActiveTimeline> _activeTimelines;
-        std::unordered_map<std::string, VariableTransition> _varTransitions;
-        std::unordered_map<std::string, float> _effectiveVariables;
-        std::unordered_map<std::string, float> _lastBuiltVariables;
+        core::MotionLibrary _library; // the files of the model
+        std::unique_ptr<core::MotionPlayer> _model;
+        core::EmotePose _pose;        // what _model shows
+        bool _motionStarted = false;  // _model plays _motion
+        bool _modelMoved = false;     // variables were set after the last step of _model
+        core::EmotePlayerCore _core{ *this };
+        std::unordered_map<std::string, double> _modelVariables; // as the model has them now
+        tjs_uint32 _tint = 0xFF808080;
+        std::map<std::string, std::pair<double, double>> _traced;
+        double _traceMs = 0.0;
+        int _traceCount = 0;
+        std::unordered_map<std::string, double> _lastBuiltVariables;
         uint64_t _poseGeneration = 0;
         bool _pendingClear = false;
         tjs_uint32 _pendingClearColor = 0;
@@ -2743,27 +2084,28 @@ namespace motion {
         tjs_real _lastCoordY = 0;
         float _lastScale = 0.0f;
         float _lastRot = 0.0f;
+        bool _lastFlipX = false, _lastFlipY = false;
+        tjs_uint32 _lastTint = 0;
         float _lastAffA = 0.0f, _lastAffB = 0.0f, _lastAffC = 0.0f, _lastAffD = 0.0f, _lastAffTx = 0.0f, _lastAffTy = 0.0f;
         bool _lastHasAffine = false;
         std::vector<PSBImageEntry> _psbImages;
         iTJSDispatch2 *_tempLayer = nullptr;
         ttstr _tempLayerPath;
-        std::unordered_map<std::string, iTJSDispatch2 *> _atlasLayers;
         std::unordered_map<std::string, std::shared_ptr<tTVPBaseBitmap>> _nativeAtlases;
         float _emoteRenderScale = 1.0f;
         float _emoteRotateRad = 0.0f;
         tTVPBaseBitmap *_compositedEmoteBitmap = nullptr;
-        tTVPBaseBitmap *_eyeMaskBmpL = nullptr;
-        tTVPBaseBitmap *_eyeMaskBmpR = nullptr;
-        tTVPBaseBitmap *_eyeStencilBmpL = nullptr;
-        tTVPBaseBitmap *_eyeStencilBmpR = nullptr;
-        tTVPBaseBitmap *_trimMaskBmp = nullptr;
-        std::vector<double> _trimMaskState; // geometry _trimMaskBmp was drawn with
+        std::vector<CutShape> _cutShapes; // both in the order of their use in a picture
+        std::vector<std::unique_ptr<tTVPBaseBitmap>> _cutBitmaps;
+        size_t _usedShapes = 0, _usedCutBitmaps = 0;
+        tTVPBaseBitmap *_effectBmp = nullptr; // what an effect shows instead of the model
+        EffectGrid _effectGrid, _compositedGrid;
+        bool _hasEffects = false;
         tTVPBaseBitmap *_meshWarpScratchBmp = nullptr;
-        std::vector<EmoteStaticModel::Sprite> _poseSprites;
-        std::vector<EmoteStaticModel::MeshDeformStep> _meshSteps;
         std::vector<EmoteMesh> _spriteMeshes; // model-space geometry, parallel to _psbImages
         std::vector<PSBImageEntry> _compositedImages; // what _compositedEmoteBitmap shows
+        std::vector<core::EmoteClip> _compositedClips;
+        std::vector<std::vector<int>> _clipPaths; // of each clip: the clips from the outermost to itself
         EmoteTriangles _scratchTris;
         std::string _failedFallbackKey;
         float _compBoxMinX = 0.0f;
@@ -2781,7 +2123,6 @@ namespace motion {
         };
         std::unordered_map<std::string, ButtonBounds> _buttonBounds;
 
-        std::unordered_map<std::string, tTJSVariant> _variables;
     };
 
 } // namespace motion

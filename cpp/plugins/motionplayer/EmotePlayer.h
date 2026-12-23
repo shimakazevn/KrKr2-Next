@@ -14,8 +14,6 @@ namespace motion {
     public:
         explicit EmotePlayer(ResourceManager rm) : Player(std::move(rm)) {}
 
-        void initPhysics() {}
-
         void setMaskMode(tjs_int mode) { this->_maskMode = static_cast<MaskMode>(mode); }
 
         [[nodiscard]] tjs_int getMaskMode() const { return static_cast<tjs_int>(this->_maskMode); }

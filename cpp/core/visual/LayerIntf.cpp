@@ -6631,7 +6631,7 @@ bool tTJSNI_BaseLayer::DrawWithSingleChild(tTVPDrawable *target,
                                      top->MainImage, toprect, Opacity);
 }
 
-void tTJSNI_BaseLayer::Draw_GPU(tTVPDrawable *target, int x, int y,
+void tTJSNI_BaseLayer::Draw_GPU(tTVPDrawable *target, int x, int y,
                                 const tTVPRect &r, bool visiblecheck) {
     if(visiblecheck && !IsSeen())
         return;

@@ -272,6 +272,7 @@ tTJSVariant motion::ResourceManager::load(ttstr path) const {
         ttstr actualPath = resolveActualPSBStoragePath(path);
         file = std::make_shared<PSB::PSBFile>();
         file->setSeed(_decryptSeed);
+        file->setKeepStructure(true);
         bool loadOk = false;
         try {
             loadOk = file->loadPSBFile(actualPath);

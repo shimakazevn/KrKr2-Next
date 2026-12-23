@@ -2139,7 +2139,7 @@ public:
         if(prefix)
             str << prefix;
         str << "#ifdef GL_ES\n"
-               "precision mediump float;\n"
+               "precision highp float;\n"
                "#endif\n";
         std::ostringstream unif;
         for(int i = 0; i < nTex; ++i) {
@@ -2187,7 +2187,7 @@ public:
                 glUniform3f(id, Value[0], Value[1], Value[2]);
                 break;
             case 4:
-                glUniform4f(id, Value[0], Value[1], Value[2], Value[4]);
+                glUniform4f(id, Value[0], Value[1], Value[2], Value[3]);
                 break;
         }
     }
@@ -2204,7 +2204,7 @@ public:
             if(essl3)
                 shader << ESSL3VertexPrefix;
             shader << "#ifdef GL_ES\n"
-                      "precision mediump float;\n"
+                      "precision highp float;\n"
                       "#endif\n";
             shader << "attribute vec2 a_position;\n";
             std::ostringstream body;

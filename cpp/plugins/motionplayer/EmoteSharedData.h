@@ -13,7 +13,7 @@
 #include <utility>
 #include <vector>
 
-#include "EmoteStaticModel.h"
+#include "core/EmoteMetadataReader.h"
 #include "LayerBitmapIntf.h"
 #include "psbfile/PSBFile.h"
 
@@ -48,7 +48,7 @@ namespace motion {
             }
         }
 
-        static std::shared_ptr<const EmoteModelMetadata> metadata(const Files &files) {
+        static std::shared_ptr<const core::EmoteModelMetadata> metadata(const Files &files) {
             auto &list = metadatas();
             list.remove_if([](const Metadata &m) {
                 return std::any_of(m.files.begin(), m.files.end(),
@@ -63,7 +63,7 @@ namespace motion {
                 return it->data;
             }
             Metadata m;
-            m.data = std::make_shared<const EmoteModelMetadata>(EmoteStaticModel::extractMetadata(files));
+            m.data = std::make_shared<const core::EmoteModelMetadata>(read(files));
             bool complete = true;
             for(const auto &f : files) {
                 complete = complete && f.second;
@@ -78,6 +78,16 @@ namespace motion {
         }
 
     private:
+        // Scripts load the files in this order and give the last metadata to initPhysics().
+        static core::EmoteModelMetadata read(const Files &files) {
+            for(auto f = files.rbegin(); f != files.rend(); ++f) {
+                if(!f->second || !f->second->getStructure()) continue;
+                if(const auto md = f->second->getStructure()->root()["metadata"])
+                    return core::EmoteMetadataReader::read(md);
+            }
+            return {};
+        }
+
         static constexpr size_t kMaxAtlasBytes = 96u << 20;
         static constexpr size_t kMaxMetadata = 16;
 
@@ -87,7 +97,7 @@ namespace motion {
         };
         struct Metadata {
             std::vector<std::weak_ptr<PSB::PSBFile>> files;
-            std::shared_ptr<const EmoteModelMetadata> data;
+            std::shared_ptr<const core::EmoteModelMetadata> data;
         };
 
         // Never destroyed: at exit the graphics context is gone already.
