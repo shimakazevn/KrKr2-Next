@@ -311,8 +311,9 @@ namespace motion::core {
         }
         // Both answer only for a timeline that was played before.
         bool loopTimeline(const std::string &label) const {
-            const Timeline *t = const_cast<EmotePlayerCore *>(this)->loaded(label);
-            return t && t->def->loopBegin >= 0.0;
+            // Until it is played for the first time, the original knows nothing but its name, and 0 for where it loops.
+            const auto it = _timelines.find(label);
+            return it != _timelines.end() && (!it->second.loaded || it->second.def->loopBegin >= 0.0);
         }
         double timelineTotalFrameCount(const std::string &label) const {
             const Timeline *t = const_cast<EmotePlayerCore *>(this)->loaded(label);

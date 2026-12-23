@@ -14,6 +14,7 @@
 #include <vector>
 
 #include "core/EmoteMetadataReader.h"
+#include "core/VariantValue.h"
 #include "LayerBitmapIntf.h"
 #include "psbfile/PSBFile.h"
 
@@ -48,14 +49,15 @@ namespace motion {
             }
         }
 
-        static std::shared_ptr<const core::EmoteModelMetadata> metadata(const Files &files) {
+        // of: the file whose metadata a script has given to initPhysics(), if that is known
+        static std::shared_ptr<const core::EmoteModelMetadata> metadata(const Files &files, const std::shared_ptr<PSB::PSBFile> &of = nullptr) {
             auto &list = metadatas();
             list.remove_if([](const Metadata &m) {
                 return std::any_of(m.files.begin(), m.files.end(),
                                    [](const auto &f) { return f.expired(); });
             });
             for(auto it = list.begin(); it != list.end(); ++it) {
-                if(it->files.size() != files.size() ||
+                if(it->of.lock() != of || it->files.size() != files.size() ||
                    !std::equal(files.begin(), files.end(), it->files.begin(),
                                [](const auto &a, const auto &b) { return a.second == b.lock(); }))
                     continue;
@@ -63,7 +65,8 @@ namespace motion {
                 return it->data;
             }
             Metadata m;
-            m.data = std::make_shared<const core::EmoteModelMetadata>(read(files));
+            m.of = of;
+            m.data = std::make_shared<const core::EmoteModelMetadata>(of ? read({ { std::string(), of } }) : read(files));
             bool complete = true;
             for(const auto &f : files) {
                 complete = complete && f.second;
@@ -82,7 +85,8 @@ namespace motion {
         static core::EmoteModelMetadata read(const Files &files) {
             for(auto f = files.rbegin(); f != files.rend(); ++f) {
                 if(!f->second || !f->second->getStructure()) continue;
-                if(const auto md = f->second->getStructure()->root()["metadata"])
+                const auto md = f->second->getStructure()->root()["metadata"];
+                if(md.type() == core::PsbValue::Dict)
                     return core::EmoteMetadataReader::read(md);
             }
             return {};
@@ -97,6 +101,7 @@ namespace motion {
         };
         struct Metadata {
             std::vector<std::weak_ptr<PSB::PSBFile>> files;
+            std::weak_ptr<PSB::PSBFile> of;
             std::shared_ptr<const core::EmoteModelMetadata> data;
         };
 

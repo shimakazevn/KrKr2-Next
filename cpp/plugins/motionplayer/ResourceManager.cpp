@@ -3,6 +3,8 @@
 //
 
 #include "ResourceManager.h"
+#include "PsbScript.h"
+#include "MsgIntf.h"
 
 #include <algorithm>
 #include <cctype>
@@ -16,129 +18,13 @@
 #define LOGGER spdlog::get("plugin")
 
 namespace {
-// The object load() returns. Scripts only read "metadata" from it, while
-// converting a whole character file takes long enough to be seen as a hitch
-// whenever a character appears. So each top-level member is converted when it
-// is first asked for, and all of them when the object is used in any other way.
-class LoadedFileObject : public TJS::tTJSCustomObject {
-    std::shared_ptr<PSB::PSBFile> _file; // keeps the values alive
-    std::shared_ptr<const PSB::PSBDictionary> _values;
-    std::vector<std::string> _pending;
-
-    void convert(const std::string &key) {
-        const auto it = _values->find(key);
-        if(it == _values->end() || !it->second)
-            return;
-        tTJSVariant value = it->second->toTJSVal();
-        tTJSCustomObject::PropSet(TJS_MEMBERENSURE, ttstr{ key }.c_str(),
-                                  nullptr, &value, this);
-    }
-    void convertOne(const tjs_char *name) {
-        if(!name || _pending.empty())
-            return;
-        const auto it = std::find(_pending.begin(), _pending.end(),
-                                  ttstr(name).AsStdString());
-        if(it == _pending.end())
-            return;
-        const std::string key = *it;
-        _pending.erase(it);
-        convert(key);
-    }
-    void convertAll() {
-        std::vector<std::string> keys;
-        keys.swap(_pending);
-        for(const auto &key : keys)
-            convert(key);
-    }
-
-public:
-    explicit LoadedFileObject(std::shared_ptr<PSB::PSBFile> file) :
-        _file(std::move(file)), _values(_file->getObjects()) {
-        if(!_values)
-            return;
-        for(const auto &[k, v] : *_values)
-            _pending.push_back(k);
-    }
-
-    tjs_error FuncCall(tjs_uint32 flag, const tjs_char *name, tjs_uint32 *hint,
-                       tTJSVariant *result, tjs_int count, tTJSVariant **param,
-                       iTJSDispatch2 *objthis) override {
-        convertOne(name);
-        return tTJSCustomObject::FuncCall(flag, name, hint, result, count,
-                                          param, objthis);
-    }
-    tjs_error PropGet(tjs_uint32 flag, const tjs_char *name, tjs_uint32 *hint,
-                      tTJSVariant *result, iTJSDispatch2 *objthis) override {
-        convertOne(name);
-        return tTJSCustomObject::PropGet(flag, name, hint, result, objthis);
-    }
-    tjs_error PropSet(tjs_uint32 flag, const tjs_char *name, tjs_uint32 *hint,
-                      const tTJSVariant *param,
-                      iTJSDispatch2 *objthis) override {
-        convertOne(name);
-        return tTJSCustomObject::PropSet(flag, name, hint, param, objthis);
-    }
-    bool HasPlainMembers() const override { return false; }
-    tjs_error PropSetByVS(tjs_uint32 flag, tTJSVariantString *name,
-                          const tTJSVariant *param,
-                          iTJSDispatch2 *objthis) override {
-        convertOne(static_cast<const tjs_char *>(*name));
-        return tTJSCustomObject::PropSetByVS(flag, name, param, objthis);
-    }
-    tjs_error GetCount(tjs_int *result, const tjs_char *name, tjs_uint32 *hint,
-                       iTJSDispatch2 *objthis) override {
-        name ? convertOne(name) : convertAll();
-        return tTJSCustomObject::GetCount(result, name, hint, objthis);
-    }
-    tjs_error EnumMembers(tjs_uint32 flag, tTJSVariantClosure *callback,
-                          iTJSDispatch2 *objthis) override {
-        convertAll();
-        return tTJSCustomObject::EnumMembers(flag, callback, objthis);
-    }
-    tjs_error DeleteMember(tjs_uint32 flag, const tjs_char *name,
-                           tjs_uint32 *hint, iTJSDispatch2 *objthis) override {
-        convertOne(name);
-        return tTJSCustomObject::DeleteMember(flag, name, hint, objthis);
-    }
-    tjs_error Invalidate(tjs_uint32 flag, const tjs_char *name,
-                         tjs_uint32 *hint, iTJSDispatch2 *objthis) override {
-        convertOne(name);
-        return tTJSCustomObject::Invalidate(flag, name, hint, objthis);
-    }
-    tjs_error IsValid(tjs_uint32 flag, const tjs_char *name, tjs_uint32 *hint,
-                      iTJSDispatch2 *objthis) override {
-        convertOne(name);
-        return tTJSCustomObject::IsValid(flag, name, hint, objthis);
-    }
-    tjs_error CreateNew(tjs_uint32 flag, const tjs_char *name,
-                        tjs_uint32 *hint, iTJSDispatch2 **result,
-                        tjs_int count, tTJSVariant **param,
-                        iTJSDispatch2 *objthis) override {
-        convertOne(name);
-        return tTJSCustomObject::CreateNew(flag, name, hint, result, count,
-                                           param, objthis);
-    }
-    tjs_error Operation(tjs_uint32 flag, const tjs_char *name,
-                        tjs_uint32 *hint, tTJSVariant *result,
-                        const tTJSVariant *param,
-                        iTJSDispatch2 *objthis) override {
-        convertOne(name);
-        return tTJSCustomObject::Operation(flag, name, hint, result, param,
-                                           objthis);
-    }
-    tjs_error IsInstanceOf(tjs_uint32 flag, const tjs_char *name,
-                           tjs_uint32 *hint, const tjs_char *classname,
-                           iTJSDispatch2 *objthis) override {
-        convertOne(name);
-        return tTJSCustomObject::IsInstanceOf(flag, name, hint, classname,
-                                              objthis);
-    }
-};
 } // namespace
 
 motion::ResourceManager::ResourceManager(iTJSDispatch2 *kag,
                                          tjs_int cacheSize) {
     LOGGER->info("kag: {}, cacheSize: {}", static_cast<void *>(kag), cacheSize);
+    _state->window = kag;
+    _state->cacheSize = cacheSize;
     if(cacheSize > 0) {
         std::lock_guard<std::mutex> lock(_mutex);
         _cacheLimit = static_cast<size_t>(cacheSize);
@@ -245,6 +131,7 @@ tTJSVariant motion::ResourceManager::load(ttstr path) const {
         path = ttstr(path.c_str() + 7);
     }
     const auto canonical = canonicalizeKey(path);
+    ++_state->version;
 
     std::shared_ptr<PSB::PSBFile> file;
     {
@@ -270,6 +157,7 @@ tTJSVariant motion::ResourceManager::load(ttstr path) const {
 
     if(!file) {
         ttstr actualPath = resolveActualPSBStoragePath(path);
+        if(!TVPIsExistentStorage(actualPath)) TVPThrowExceptionMessage(TJS_W("Not supported media type \"%1\""), ttstr());
         file = std::make_shared<PSB::PSBFile>();
         file->setSeed(_decryptSeed);
         file->setKeepStructure(true);
@@ -285,6 +173,7 @@ tTJSVariant motion::ResourceManager::load(ttstr path) const {
         }
         if(!loadOk) {
             LOGGER->error("emote load file: {} (resolved {}) failed", path.AsStdString(), actualPath.AsStdString());
+            _state->failed.insert(canonical);
             iTJSDispatch2 *empty = TJSCreateCustomObject();
             tTJSVariant result{ empty, empty };
             empty->Release();
@@ -310,48 +199,62 @@ tTJSVariant motion::ResourceManager::load(ttstr path) const {
         }
     }
 
-    iTJSDispatch2 *dic = new LoadedFileObject(file);
-    tTJSVariant result{ dic, dic };
-    dic->Release();
-    return result;
+    return script::PsbDispatch::wrap(file, file->getStructure()->root());
 }
 
-void motion::ResourceManager::unload(const ttstr &_path) const {
-    const auto canonical = canonicalizeKey(_path);
+std::string motion::ResourceManager::nameOf(const ttstr &key) const {
+    if(key.IsEmpty() || !_instancePaths) return {};
+    const auto canonical = canonicalizeKey(key);
     std::lock_guard<std::mutex> lock(_mutex);
-    if(_instanceRefCounts) {
-        auto itRef = _instanceRefCounts->find(canonical);
-        if(itRef != _instanceRefCounts->end()) {
-            if(--(itRef->second) <= 0) {
-                _instanceRefCounts->erase(itRef);
-                if(_instancePaths) {
-                    _instancePaths->erase(
-                        std::remove(_instancePaths->begin(), _instancePaths->end(), canonical),
-                        _instancePaths->end());
-                }
-            }
-        }
+    for(const auto &path : *_instancePaths) {
+        if(path == canonical || ttstr(TVPGetPlacedPath(ttstr(path.c_str()))).AsLowerCase() == ttstr(canonical.c_str())) return path;
     }
-    auto itGlob = _globalRefCounts.find(canonical);
-    if(itGlob != _globalRefCounts.end()) {
-        if(--(itGlob->second) <= 0) {
-            _globalRefCounts.erase(itGlob);
-        }
-    }
+    return {};
 }
 
+// 0x10063e70: however often it was loaded
+void motion::ResourceManager::unload(const ttstr &_path) const {
+    auto canonical = nameOf(_path);
+    if(canonical.empty()) {
+        canonical = canonicalizeKey(_path);
+        // Loading a broken file throws in the original. Here it does not, and then neither does this.
+        if(!_state->failed.count(canonical)) TVPThrowExceptionMessage(TJS_W("no such file loaded '%1'"), _path);
+        return;
+    }
+    std::lock_guard<std::mutex> lock(_mutex);
+    ++_state->version;
+    drop(canonical);
+}
+
+void motion::ResourceManager::unloadAll() const {
+    std::lock_guard<std::mutex> lock(_mutex);
+    ++_state->version;
+    while(_instancePaths && !_instancePaths->empty()) drop(std::string(_instancePaths->back()));
+}
+
+void motion::ResourceManager::drop(const std::string &name) const {
+    int times = 1;
+    if(const auto it = _instanceRefCounts->find(name); it != _instanceRefCounts->end()) {
+        times = it->second;
+        _instanceRefCounts->erase(it);
+    }
+    _instancePaths->erase(std::remove(_instancePaths->begin(), _instancePaths->end(), name), _instancePaths->end());
+    const auto all = _globalRefCounts.find(name);
+    if(all != _globalRefCounts.end() && (all->second -= times) <= 0) _globalRefCounts.erase(all);
+}
+
+// 0x100621e0 only throws the pictures of loadSource() away. The files that nobody uses go here as well.
 void motion::ResourceManager::clearCache() const {
     std::lock_guard<std::mutex> lock(_mutex);
-    if(_instancePaths) {
-        _instancePaths->clear();
+    _state->sources.reset();
+    for(auto it = _loadedFiles.begin(); it != _loadedFiles.end();) {
+        if(_globalRefCounts.count(it->first)) {
+            ++it;
+            continue;
+        }
+        _cacheOrder.erase(std::remove(_cacheOrder.begin(), _cacheOrder.end(), it->first), _cacheOrder.end());
+        it = _loadedFiles.erase(it);
     }
-    if(_instanceRefCounts) {
-        _instanceRefCounts->clear();
-    }
-    _loadedFiles.clear();
-    _globalRefCounts.clear();
-    _cacheOrder.clear();
-    _lastLoadedPath.clear();
 }
 
 std::vector<std::pair<std::string, std::shared_ptr<PSB::PSBFile>>>

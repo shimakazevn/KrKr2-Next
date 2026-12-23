@@ -7,8 +7,10 @@
 #include <set>
 #include <unordered_map>
 #include <algorithm>
+#include <array>
 #include <functional>
 #include <memory>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <map>
@@ -18,6 +20,7 @@
 #include <utility>
 #include <spdlog/spdlog.h>
 #include "ResourceManager.h"
+#include "TexturePixels.h"
 #include "tjs.h"
 #include "tjsArray.h"
 #include "tjsDictionary.h"
@@ -71,18 +74,21 @@ namespace motion {
     public:
         Player() = default;
         explicit Player(ResourceManager rm) : _resourceManager(std::move(rm)) {}
-        ~Player() override { cleanupTempLayer(); }
+        ~Player() override {
+            _model.reset(); // tells the script about it while the ResourceManager is still there
+            cleanupTempLayer();
+        }
 
         Player(const Player &) = delete;
         Player &operator=(const Player &) = delete;
 
-        static bool getUseD3D() { return _useD3D; }
-        static void setUseD3D(bool v) { _useD3D = v; }
+        bool useD3D = false;
+        bool selectorTouched = false; // the script has set "selectorEnabled"
         static bool getEnableD3D() { return _enableD3D; }
         static void setEnableD3D(bool v) { _enableD3D = v; }
 
-        bool getPlaying() const { return _playing; }
-        bool getAllplaying() const { return _allplaying; }
+        bool getPlaying() const { return _model ? _model->playing() : _playing; }
+        bool getAllplaying() const { return _model ? _model->allPlaying() : _allplaying; }
         ttstr getStorage() const { return _loadedStorage; }
         void setStorage(const ttstr &v) {
             ttstr val = v;
@@ -90,6 +96,7 @@ namespace motion {
             else if(val.StartsWith(TJS_W("lzfs://"))) val = ttstr(val.c_str() + 7);
             if(_loadedStorage != val) {
                 _loadedStorage = val;
+                _storageGuessed = false;
                 _psbImagesCached = false;
                 _composited = false;
                 _metadataLoaded = false;
@@ -100,34 +107,123 @@ namespace motion {
                 _lastBuiltVariables.clear();
                 _poseGeneration = 0;
                 _lastDrawnTarget = nullptr;
-                _pendingClear = false;
                 _compBoundsValid = false;
                 _failedFallbackKey.clear();
                 _psbImages.clear();
                 cleanupTempLayer();
             }
         }
-        ttstr getMotion() const {
-#ifdef __ANDROID__
-            static int motionQueryCount = 0;
-            if(++motionQueryCount <= 3 || motionQueryCount % 1000 == 0) {
-                __android_log_print(ANDROID_LOG_INFO, "krkr2-emote",
-                    "getMotion -> '%s'", _motion.AsStdString().c_str());
-            }
-#endif
-            return _motion.IsEmpty() ? ttstr(TJS_W("normal")) : _motion;
-        }
+        // The state itself is in the model (MotionPlayer::play, setChara). _chara and _motion: until there is one.
+        ttstr getMotion() const { return _model ? ttstr(_model->motionGiven().c_str()) : _motion; }
         void setMotion(const ttstr &v) {
-            if(_motion != v) {
-                _motion = v;
-                _motionStarted = false;
-                _poseDirty = true;
+            if(model()) return playModel(v, 0);
+            _motion = v;
+            _motionStarted = false;
+            _poseDirty = true;
+        }
+        ttstr getChara() const { return _model ? ttstr(_model->charaGiven().c_str()) : _chara; }
+        void setChara(const ttstr &v) {
+            _chara = v;
+            if(!model()) return;
+            _model->setChara(v.AsStdString());
+            layerChanged();
+        }
+        // 0x1005ad70, 0x1005ae90: what is shown changes, "chara" and "motion" keep their answer
+        ttstr getStealthChara() { return model() ? ttstr(_model->chara.c_str()) : _chara; }
+        void setStealthChara(const ttstr &v) {
+            if(auto *m = model()) m->setChara(v.AsStdString(), core::MotionPlayer::Stealth);
+            layerChanged();
+        }
+        ttstr getStealthMotion() { return model() ? ttstr(_model->motion().c_str()) : _motion; }
+        void setStealthMotion(const ttstr &v) {
+            if(auto *m = model()) {
+                if(_seenFiles != _resourceManager.version()) takeNewFiles();
+                m->play(v.AsStdString(), core::MotionPlayer::Stealth);
+                if(_placeInModel) _place.degrees = m->angle();
+                applyPlace();
+            }
+            layerChanged();
+        }
+        // The file that is asked first for a motion, 0x10047bb0: whatever the script has set, and after a motion was found the path
+        // of its file. void when it was not found. "project" is the same value.
+        tTJSVariant motionKey() const { return _key; }
+        void setMotionKey(const tTJSVariant &v) {
+            _key = v;
+            if(model()) _model->setFile(v.Type() == tvtVoid ? std::string() : _resourceManager.nameOf(ttstr(v)));
+        }
+
+        // What the script did to the player. The original keeps it in the first layer, the model
+        // here stands at its own origin and is moved when it is drawn.
+        struct RootPlace {
+            double x = 0.0, y = 0.0, scale = 1.0, degrees = 0.0;
+            bool flipX = false, flipY = false;
+            core::MotionMatrix matrix() const {
+                const double r = degrees * 6.283185307179586 / 360.0, c = std::cos(r) * scale, s = std::sin(r) * scale;
+                const double fx = flipX ? -1.0 : 1.0, fy = flipY ? -1.0 : 1.0;
+                return { c * fx, -s * fy, s * fx, c * fy };
+            }
+            core::MotionPoint apply(const core::MotionPoint &p) const {
+                // a place that is no number stays in its own direction
+                if(degrees == 0.0) return { x + (flipX ? -p.x : p.x) * scale, y + (flipY ? -p.y : p.y) * scale };
+                const core::MotionPoint q = matrix() * p;
+                return { x + q.x, y + q.y };
+            }
+            // Circles stay circles and rectangles stay upright, as at 0x10041000.
+            core::MotionPlayer::Area apply(core::MotionPlayer::Area a) const {
+                if(a.kind == 2) {
+                    const core::MotionPoint m = apply(core::MotionPoint{ (a.p[0].x + a.p[1].x) * 0.5, (a.p[0].y + a.p[1].y) * 0.5 });
+                    const double w = (a.p[1].x - a.p[0].x) * 0.5 * scale, h = (a.p[1].y - a.p[0].y) * 0.5 * scale;
+                    a.p[0] = { m.x - w, m.y - h };
+                    a.p[1] = { m.x + w, m.y + h };
+                    return a;
+                }
+                for(auto &p : a.p) p = apply(p);
+                a.radius *= scale;
+                return a;
+            }
+        };
+        RootPlace rootPlace() const {
+            return { _coordX, _coordY, _emoteRenderScale, _emoteRotateRad * 180.0 / 3.141592653589793, _flipX, _flipY };
+        }
+        // What only the root layer of the original has. A motion with any of it gets it into the model.
+        struct RootLook {
+            double zoomX = 1.0, zoomY = 1.0, slantX = 0.0, slantY = 0.0;
+            uint32_t opacity = 255;
+            bool visible = true;
+            int coordinate = 0;
+            inline static std::array<int, 4> defaultOrder{ 0, 3, 2, 1 }; // of the players made from now on
+            std::array<int, 4> order = defaultOrder;
+            bool plain() const {
+                static constexpr std::array<int, 4> usual{ 0, 3, 2, 1 };
+                return zoomX == 1.0 && zoomY == 1.0 && slantX == 0.0 && slantY == 0.0 && opacity == 255 && visible && coordinate == 0 && order == usual;
+            }
+        };
+        const RootLook &rootLook() const { return _look; }
+        void setRootLook(const RootLook &look) {
+            _look = look;
+            applyPlace();
+        }
+        const RootPlace &place() const { return _place; } // as the script has set it
+        // The motion with its layers; null when no file has one.
+        core::MotionPlayer *model() {
+            ensureMetadataLoaded();
+            if(!_model) return nullptr;
+            startMotion();
+            return _model.get();
+        }
+        // After a script has set something in a layer.
+        void layerChanged() {
+            _modelMoved = true;
+            _poseDirty = true;
+        }
+        tjs_int getTickCount() const { return _tickCount; }
+        void setTickCount(double v) {
+            _tickCount = static_cast<tjs_int>(v);
+            if(auto *m = model()) {
+                m->setTick(v * 60.0 / 1000.0);
+                layerChanged();
             }
         }
-        ttstr getChara() const { return _chara; }
-        void setChara(const ttstr &v) { _chara = v; }
-        tjs_int getTickCount() const { return _tickCount; }
-        void setTickCount(tjs_int v) { _tickCount = v; }
         tjs_int getLastTime() const { return _lastTime; }
         void setLastTime(tjs_int v) { _lastTime = v; }
         tjs_real getSpeed() const { return _speed; }
@@ -141,46 +237,41 @@ namespace motion {
                 "Player::play motion=%s all=%d", motion.AsStdString().c_str(), all);
 #endif
             if(auto l = _logger()) l->info("Player::play motion={} all={}", motion.AsStdString(), all);
-            _motion = motion;
+            ensureMetadataLoaded();
+            if(!_model) _motion = motion;
             _allplaying = (all != 0);
-            _playWasCalled = true;
-            _stopCommandSent = false;
             _tickCount = 0;
             _lastTime = 0;
             if(_loadedStorage.IsEmpty()) {
                 auto inst = _resourceManager.getInstanceFilesSnapshot();
                 if(!inst.empty()) {
                     _loadedStorage = ttstr(inst.front().first.c_str());
+                    _storageGuessed = true;
                 }
             }
             ensureMetadataLoaded();
-            _motionStarted = false;
+            if(_model) return playModel(motion, all);
             _psbImagesCached = false;
             _composited = false;
             _poseDirty = true;
             _lastBuiltVariables.clear();
             _poseGeneration = 0;
             _lastDrawnTarget = nullptr;
-            _pendingClear = false;
             _psbCacheRetries = 0;
             _failedFallbackKey.clear();
             cleanupTempLayer();
             buildButtonBounds(_loadedStorage);
 
             auto lower = motion.AsLowerCase();
-            auto lowerStd = lower.AsStdString();
-            _isTransition = (lowerStd.compare(0, 4, "show") == 0 ||
-                             lowerStd.compare(0, 4, "hide") == 0);
-            // Steady-state motions don't need to "play" or send STOP.
-            // All other motions (transitions, effects, etc.) need to play
-            // and eventually send a STOP command so the KAG conductor can advance.
+            // Steady-state motions don't need to "play".
+            // All other motions (transitions, effects, etc.) need to play.
             bool isSteadyState = (lower == TJS_W("normal") || lower == TJS_W("status") || _isEmoteModel);
             _playing = !isSteadyState;
-            _stopCommandSent = isSteadyState;
         }
         void stop() {
             _playing = false;
             _allplaying = false;
+            if(_model) _model->stop();
         }
         void progress(tjs_real delta) {
             _tickCount += static_cast<tjs_int>(delta);
@@ -189,25 +280,74 @@ namespace motion {
                 _playing = false;
                 _allplaying = false;
             }
-            if(!_isEmoteModel) return;
+            if(!_isEmoteModel) {
+                // Pictures without a common texture are drawn as before; the motion has its clock.
+                if(auto *m = model()) {
+                    placeStage();
+                    m->progress(delta > 0.0 ? delta * _speed : 0.0);
+                }
+                followCamera();
+                return;
+            }
 
-            _core.progress(delta > 0.0 ? delta * _speed : 0.0);
+            // What a character has besides its motion belongs to the core; it also sets the root.
+            if(isCharacter()) _core.progress(delta > 0.0 ? delta * _speed : 0.0);
+            else advance(delta > 0.0 ? delta * _speed * 60.0 / 1000.0 : 0.0);
             trace(delta);
             _animAccumMs += static_cast<float>(std::max<tjs_real>(delta, 0.0));
             // A new picture for every frame of the screen, but only when it would look
             // different. What swings moves the picture by a fraction of its value.
             if(!_poseDirty && _animAccumMs >= 15.0f) {
                 _animAccumMs = 0.0f;
-                _poseDirty = !_compositedEmoteBitmap || posesDiffer();
+                _poseDirty = !_compositedEmoteBitmap || _clockMoved || posesDiffer();
             }
         }
-        void clear(iTJSDispatch2 *target, tjs_int color) {
-            (void)target;
-            _pendingClear = true;
-            _pendingClearColor = static_cast<tjs_uint32>(color);
+        // 0x10047c40: fills, or gives to a function, the places of the pictures that the last draw() put on the layer.
+        // The original draws in two passes and forgets the places at the start of each, so those of the coarse
+        // pictures are left; with "priorDraw" it never forgets.
+        void clear(iTJSDispatch2 *target, const tTJSVariant &with) {
+            if(!target || resolveRealLayer(target) != target) return;
+            for(const auto &b : std::vector<std::array<double, 4>>(_drawnBoxes)) {
+                tTJSVariant v[5] = { b[0], b[1], b[2] - b[0], b[3] - b[1], with };
+                tTJSVariant *p[5] = { &v[0], &v[1], &v[2], &v[3], &v[4] };
+                if(with.Type() != tvtObject) {
+                    target->FuncCall(0, TJS_W("fillRect"), nullptr, nullptr, 5, p, target);
+                } else {
+                    tTJSVariantClosure function = with.AsObjectClosureNoAddRef();
+                    function.FuncCall(0, nullptr, nullptr, nullptr, 4, p, nullptr);
+                }
+            }
+        }
+        void rememberPlaces(int width, int height) {
+            if(!priorDraw) _drawnBoxes.clear();
+            if(!priorDraw && std::none_of(_psbImages.begin(), _psbImages.end(), [](const PSBImageEntry &i) { return i.blend == core::kBlendPixelate; })) return;
+            const RootPlace root = rootPlace();
+            for(size_t i = 0; i < _psbImages.size() && i < _pose.pieces.size() && _drawnBoxes.size() < 4096; ++i) {
+                if(!_psbImages[i].shown || (!priorDraw && _psbImages[i].blend != core::kBlendPixelate)) continue;
+                const core::EmotePiece &piece = _pose.pieces[i];
+                std::array<double, 4> b{ 1e300, 1e300, -1e300, -1e300 };
+                const auto add = [&](const core::MotionPoint &p) {
+                    const auto q = root.apply(core::MotionPoint{ p.x * piece.scale + piece.shift.x, p.y * piece.scale + piece.shift.y });
+                    b = { std::fmin(b[0], q.x), std::fmin(b[1], q.y), std::fmax(b[2], q.x), std::fmax(b[3], q.y) };
+                };
+                // as for "bounds": a bent picture without a grid has the points of its patch
+                const auto &n = *piece.node;
+                if(!n.mesh.empty()) std::for_each(n.mesh.begin(), n.mesh.end(), add);
+                else if(!n.control.empty()) std::for_each(n.control.begin(), n.control.end(), add);
+                else std::for_each(n.corner.begin(), n.corner.end(), add);
+                // the rectangle around it goes through the matrix, not the picture
+                b = { std::floor(b[0]), std::floor(b[1]), std::ceil(b[2]), std::ceil(b[3]) };
+                std::array<double, 4> on{ 1e300, 1e300, -1e300, -1e300 };
+                for(int k = 0; k < 4; ++k) {
+                    const auto q = fromRoot({ b[k & 1 ? 2 : 0], b[k & 2 ? 3 : 1] }, width, height);
+                    on = { std::fmin(on[0], q.x), std::fmin(on[1], q.y), std::fmax(on[2], q.x), std::fmax(on[3], q.y) };
+                }
+                _drawnBoxes.push_back({ std::floor(on[0]), std::floor(on[1]), std::ceil(on[2]), std::ceil(on[3]) });
+            }
         }
 
         void draw(iTJSDispatch2 *target) {
+            _drew = true;
             if(!target || target->IsValid(0, nullptr, nullptr, target) != TJS_S_TRUE) return;
             ttstr storage = _loadedStorage;
             if(storage.IsEmpty()) {
@@ -246,7 +386,8 @@ namespace motion {
                     cachePSBImages(storage, logger);
                 }
 
-                if(_compositedEmoteBitmap || !_psbImages.empty()) {
+                // Also when nothing shows yet: what the target shows decides which particles go (0x1002f620).
+                if(_compositedEmoteBitmap || !_psbImages.empty() || (_isEmoteModel && _model)) {
                     drawPSBImages(target, storage, logger);
                 } else {
                     drawFallback(target, storage, logger);
@@ -257,6 +398,132 @@ namespace motion {
                 if(logger) logger->error("draw: unknown exception");
             }
         }
+
+        // A character or another motion with textures: one after the other, each on the target
+        // itself, and after(i) for each. So what a script draws there can be hidden by the next
+        // picture, as in the original (0x1004e520). Slow: only for lines around the pictures.
+        // False when it cannot be done.
+        bool drawApart(iTJSDispatch2 *target, const std::function<void(size_t)> &after) {
+            ensureMetadataLoaded();
+            if(!_isEmoteModel || !EmoteGpuCompositor::available() || !model()) return false;
+            iTJSDispatch2 *layer = resolveRealLayer(target);
+            tTJSNI_BaseLayer *base = nullptr;
+            if(!layer || TJS_FAILED(layer->NativeInstanceSupport(TJS_NIS_GETINSTANCE, tTJSNC_Layer::ClassID, (iTJSNativeInstance **)&base)) ||
+               !base || !base->MainImage) return false;
+            base->SetFace(dfAlpha);
+            const int width = base->MainImage->GetWidth(), height = base->MainImage->GetHeight();
+            const tTVPRect whole(0, 0, width, height);
+            SeparateLayerAdaptor *const separate = layer != target ? ncbInstanceAdaptor<SeparateLayerAdaptor>::GetNativeInstance(target) : nullptr;
+            if(separate) emptySeparate(*separate, base);
+            _effectGrid = lookAt(width, height);
+            settle();
+            collectPose();
+            rememberPlaces(width, height);
+            EmoteGpuCompositor::Nearest nearest(_completionType == 0);
+            const size_t count = _psbImages.size();
+            _spriteMeshes.resize(count);
+            std::vector<EmoteTriangles> on(count);
+            for(size_t i = 0; i < count; ++i) {
+                const auto &img = _psbImages[i];
+                if(!img.atlas) continue;
+                _spriteMeshes[i].update(_pose.pieces[i], { img.sx, img.sy, img.width, img.height });
+                on[i] = _spriteMeshes[i].tris;
+                for(auto &p : on[i].dst) {
+                    const auto q = onLayer({ p.x, p.y }, width, height);
+                    p = tTVPPointD{ q.x, q.y };
+                }
+            }
+            // what the rectangle of a picture lets through
+            const auto within = [&](const PSBImageEntry &img) {
+                tTVPRect box = whole;
+                if(!img.cut) return box;
+                double l = 1e6, t = 1e6, r = -1e6, b = -1e6;
+                for(int i = 0; i < 4; ++i) {
+                    const auto q = onLayer({ img.rect[i & 1 ? 2 : 0], img.rect[i & 2 ? 3 : 1] }, width, height);
+                    l = std::min(l, q.x), r = std::max(r, q.x), t = std::min(t, q.y), b = std::max(b, q.y);
+                }
+                const tTVPRect cut(static_cast<int>(std::floor(l)), static_cast<int>(std::floor(t)), static_cast<int>(std::ceil(r)),
+                                   static_cast<int>(std::ceil(b)));
+                if(!TVPIntersectRect(&box, box, cut)) box = tTVPRect(0, 0, 0, 0);
+                return box;
+            };
+            // Only what a picture touches is drawn again: everything else keeps its pixels exactly.
+            tTVPRect part = whole;
+            const auto touches = [&](size_t i) {
+                double l = 1e6, t = 1e6, r = -1e6, b = -1e6;
+                for(const auto &p : on[i].dst) l = std::min(l, p.x), r = std::max(r, p.x), t = std::min(t, p.y), b = std::max(b, p.y);
+                const tTVPRect box(static_cast<int>(std::floor(l)) - 1, static_cast<int>(std::floor(t)) - 1, static_cast<int>(std::ceil(r)) + 1,
+                                   static_cast<int>(std::ceil(b)) + 1);
+                part = within(_psbImages[i]);
+                return !on[i].dst.empty() && TVPIntersectRect(&part, part, box) != 0;
+            };
+            const auto put = [&](size_t i, tTVPBaseBitmap *dst, int opacity) {
+                const auto &img = _psbImages[i];
+                tTVPRect box = within(img);
+                if(img.atlas && TVPIntersectRect(&box, box, part))
+                    EmoteGpuCompositor::drawPremultiplied(dst, box, img.atlas, on[i], opacity);
+            };
+            std::unique_ptr<tTVPBaseBitmap> picture, shape, all, before;
+            // content times the shapes of the clip and of those around it
+            const auto cutBy = [&](int clip, tTVPBaseBitmap *content) {
+                for(int c = clip; c >= 0; c = _pose.clips[c].parent) {
+                    clearBitmap(shape, whole);
+                    EmoteGpuCompositor::Hard hard(maskMode == 0);
+                    for(int m : _pose.clips[c].masks) put(m, shape.get(), 255);
+                    EmoteGpuCompositor::multiplyByAlpha(content, part, shape.get(), _pose.clips[c].outside);
+                }
+            };
+            for(const bool coarse : { false, true }) { // the coarse picture shows what all others have drawn
+                for(size_t i = 0; i < count; ++i) {
+                    const auto &img = _psbImages[i];
+                    if(!img.shown || (img.blend == core::kBlendPixelate) != coarse) continue;
+                    if(!img.atlas || !touches(i)) {
+                        after(i);
+                        continue;
+                    }
+                    if(img.blend == core::kBlendNormal) {
+                        clearBitmap(picture, whole);
+                        put(i, picture.get(), img.opacity);
+                        cutBy(img.clip, picture.get());
+                        EmoteGpuCompositor::overLayer(base->MainImage, part, picture.get(), wholeTint());
+                    } else {
+                        clearBitmap(all, whole);
+                        EmoteGpuCompositor::fromLayer(all.get(), whole, base->MainImage);
+                        if(img.clip >= 0) {
+                            clearBitmap(before, whole);
+                            EmoteGpuCompositor::copyRect(before.get(), part, all.get());
+                        }
+                        { // the target takes the place of the composite
+                            tTVPBaseBitmap *const kept = std::exchange(_compositedEmoteBitmap, all.get());
+                            const float x = std::exchange(_modelMinX, 0.0f), y = std::exchange(_modelMinY, 0.0f);
+                            drawEffect(img, on[i], part);
+                            _compositedEmoteBitmap = kept;
+                            _modelMinX = x, _modelMinY = y;
+                        }
+                        if(img.clip >= 0) {
+                            clearBitmap(picture, whole);
+                            picture->Fill(whole, 0xFFFFFFFF);
+                            cutBy(img.clip, picture.get());
+                            EmoteGpuCompositor::keepWithin(all.get(), part, picture.get(), before.get(), false);
+                        }
+                        EmoteGpuCompositor::toLayer(base->MainImage, part, all.get());
+                    }
+                    base->SetImageModified(true);
+                    after(i);
+                }
+            }
+            base->SetImageModified(true);
+            base->Update(whole);
+            if(separate) separate->drawn = whole;
+            if(base->GetParent() && base->GetParent()->GetType() == ltBinder) base->GetParent()->SetCallOnPaint(true);
+            _lastDrawnTarget = nullptr;
+            _poseDirty = true; // the composite does not show this
+            return true;
+        }
+        const core::EmotePose &pose() const { return _pose; }
+
+    protected:
+        bool _character = false; // Motion.EmotePlayer
 
     private:
         struct PSBImageEntry {
@@ -276,17 +543,16 @@ namespace motion {
             int clip = -1;      // of _pose.clips
             int blend = core::kBlendNormal;
             float blendParam = 0.0f;
+            std::array<uint32_t, 4> color{}; // of the corners, when it is not drawn as it is
+            bool cut = false; // to a rectangle of the model: left, top, right, bottom
+            std::array<double, 4> rect{};
         };
 
         // Where the pixels of the target lie in the model: mosaics are made of those.
         struct EffectGrid {
             int width = 0, height = 0;           // of the target
-            double scaleX = 1.0, scaleY = 1.0;   // target pixels per unit
-            double left = 0.0, top = 0.0;        // the first pixel of the target
-            bool operator==(const EffectGrid &o) const {
-                return width == o.width && height == o.height && scaleX == o.scaleX && scaleY == o.scaleY &&
-                    left == o.left && top == o.top;
-            }
+            EmoteMesh::Place place;              // of the model on it
+            bool operator==(const EffectGrid &o) const { return width == o.width && height == o.height && place == o.place; }
         };
 
         static std::vector<std::string> splitCompositeStorage(const ttstr &raw) {
@@ -322,21 +588,6 @@ namespace motion {
                 }
             }
             return parts;
-        }
-
-        static std::shared_ptr<PSB::PSBDictionary> dictionary(const PSB::PSBDictionary &from, const std::string &key) {
-            const auto it = from.find(key);
-            return it != from.end() ? std::dynamic_pointer_cast<PSB::PSBDictionary>(it->second) : nullptr;
-        }
-        static std::string text(const PSB::PSBDictionary &from, const char *key) {
-            const auto it = from.find(key);
-            const auto v = it != from.end() ? std::dynamic_pointer_cast<PSB::PSBString>(it->second) : nullptr;
-            return v ? v->value : std::string();
-        }
-        static int whole(const PSB::PSBDictionary &from, const char *key) {
-            const auto it = from.find(key);
-            const auto v = it != from.end() ? std::dynamic_pointer_cast<PSB::PSBNumber>(it->second) : nullptr;
-            return v ? static_cast<int>(v->getFloatValue()) : 0;
         }
 
         // Once a second: what plays and which variables have moved since (with EmoteProfile only).
@@ -398,24 +649,101 @@ namespace motion {
             _modelMoved = true;
         }
         void setRootCoord(double x, double y) override {
-            _coordX = x;
-            _coordY = y;
+            _place.x = x;
+            _place.y = y;
+            applyPlace();
         }
         void setRootScale(double scale) override {
-            if(scale > 0.001) _emoteRenderScale = static_cast<float>(scale);
+            if(scale > 0.001) _place.scale = static_cast<float>(scale);
+            applyPlace();
         }
         void setRootAngle(double degrees) override {
-            _emoteRotateRad = static_cast<float>(degrees * 3.141592653589793 / 180.0);
+            _place.degrees = degrees;
+            if(_model && _model->turns()) _model->setAngle(degrees);
+            applyPlace();
         }
-        void setRootFlipX(bool flip) override { _flipX = flip; }
-        void setRootColor(uint32_t color) override { _tint = color; }
-        void setCamera(double, double, double, double, double, double) override {}
+        // Most motions only move with their player, and that costs nothing when it is done to the finished
+        // picture. Those of dependsOnPlace() get the place into the model, where the original has it.
+        void applyPlace() {
+            RootPlace seen = _place;
+            // A motion with several directions does not turn, it shows another one (0x10031ed0).
+            if(_model && _model->turns()) seen.degrees = 0.0;
+            _placeInModel = _placeInModel || !_look.plain() || stereovision;
+            if(_model && _placeInModel) {
+                auto &own = _model->root().own;
+                const auto before = own;
+                auto &root = _model->root();
+                if(root.coordinate != _look.coordinate || !std::equal(_look.order.begin(), _look.order.end(), std::begin(root.order))) {
+                    root.poked = root.poked || root.coordinate == _look.coordinate; // not for this one, 0x10030730
+                    root.coordinate = _look.coordinate;
+                    std::copy(_look.order.begin(), _look.order.end(), std::begin(root.order));
+                }
+                own.slantX = _look.slantX;
+                own.slantY = _look.slantY;
+                own.opacity = _look.opacity;
+                own.branchVisible = _look.visible;
+                own.x = seen.x;
+                own.y = seen.y;
+                own.zoomX = seen.scale * _look.zoomX;
+                own.zoomY = seen.scale * _look.zoomY;
+                own.angle = seen.degrees;
+                own.flipX = seen.flipX;
+                own.flipY = seen.flipY;
+                if(!(own == before) || root.poked) layerChanged();
+                seen = RootPlace();
+            }
+            const float turned = static_cast<float>(seen.degrees * 3.141592653589793 / 180.0);
+            if(_model && !_placeInModel && (_coordX != seen.x || _coordY != seen.y || _emoteRenderScale != static_cast<float>(seen.scale) ||
+                                            _emoteRotateRad != turned || _flipX != seen.flipX || _flipY != seen.flipY)) _model->placedOutside();
+            _coordX = seen.x;
+            _coordY = seen.y;
+            _emoteRenderScale = static_cast<float>(seen.scale);
+            _emoteRotateRad = turned;
+            _flipX = seen.flipX;
+            _flipY = seen.flipY;
+        }
+        void setRootFlipX(bool flip) override { setFlip(flip, _place.flipY); }
+        void setRootColor(uint32_t color) override {
+            if(_tint == color) return;
+            _tint = color;
+            if(_tintsPieces) _poseDirty = true;
+        }
+        // The colour of the whole motion can be laid on the finished picture. But when pictures have
+        // colours or blend modes of their own, or it is transparent, each of them must take it before its colours
+        // are cut off at white (0x10048640). Then nothing is left for the whole.
+        bool _tintsPieces = false;
+        uint32_t wholeTint() const { return _tintsPieces ? 0xFF808080u : _tint; }
+        void takePose() {
+            _tintsPieces = false;
+            _model->setColor(0xFF808080u);
+            _pose.take(*_model);
+            if(_tint == 0xFF808080u) return;
+            if((_tint >> 24) == 0xFF && std::none_of(_pose.pieces.begin(), _pose.pieces.end(), [](const auto &p) { return p.colored() || p.blend() != core::kBlendNormal; })) return;
+            _tintsPieces = true;
+            _model->setColor(_tint);
+            _pose.take(*_model);
+        }
+        // 0x1006d330: the camera of a character is the matrix of the script (0x10048580)
+        void setCamera(double m11, double m21, double m12, double m22, double x, double y) override {
+            setDrawAffineTranslateMatrix(m11, m21, m12, m22, x, y);
+        }
         void advance(double frames) override {
             startMotion();
-            if(!_model || !(_modelMoved || _model->clocked())) return;
+            if(!_model || !(_modelMoved || _model->clocked())) {
+                if(_model) _model->skipped();
+                return;
+            }
             EmoteProfile::Scope prof(EmoteProfile::Collect);
             _modelMoved = false;
+            // Time alone moves some motions. Most of the time it does not: a layer rests between two
+            // keyframes without a tween, and then there is nothing to draw again.
+            const uint64_t before = _model->world().timely, changes = _model->world().changes;
+            placeStage();
             _model->frameProgress(frames);
+            // What looks along its own way looks elsewhere when it has stopped: only a step that changed nothing is the last.
+            _modelMoved = _model->world().changes != changes;
+            if(_model->world().timely != before) _clockMoved = true;
+            followCamera();
         }
         // 0x1006d030. The model itself stands at its origin; where the script puts it counts here.
         bool pointOf(const std::string &layer, double &x, double &y) override {
@@ -432,23 +760,46 @@ namespace motion {
         double variable(const std::string &name) const override { return _model ? _model->variable(name) : 0.0; }
         bool variableRange(const std::string &, core::EmoteRange &) const override { return false; }
 
-        // The motion of the script; when no file has it, the one that the file names itself.
+        // The motion that the script has set before there was a model.
         void startMotion() {
             if(_motionStarted || !_model) return;
-            _motionStarted = _modelMoved = true;
-            _model->chara = _chara.AsStdString();
-            _model->play(_motion.AsStdString(), core::MotionPlayer::Force);
-            if(_model->playing()) return;
-            for(auto f = _emoteModelFiles.rbegin(); f != _emoteModelFiles.rend(); ++f) {
-                const auto base = f->second->getStructure()->root()["metadata"]["base"];
-                if(!base) continue;
-                _model->chara = base.text("chara");
-                _model->play(base.text("motion"), core::MotionPlayer::Force);
-                return;
+            _motionStarted = true;
+            _model->setChara(_chara.AsStdString());
+            applyPlace();
+            if(!_motion.IsEmpty()) playModel(std::exchange(_motion, ttstr()), core::MotionPlayer::Force);
+        }
+        // 0x1005b4d0
+        void playModel(const ttstr &name, int flags) {
+            _motionStarted = _modelMoved = _poseDirty = true;
+            if(_seenFiles != _resourceManager.version()) takeNewFiles();
+            // The angle becomes the direction or the other way round, 0x1005b610.
+            double &angle = _model->root().own.angle;
+            angle = _place.degrees;
+            _model->play(name.AsStdString(), flags);
+            _place.degrees = _model->angle();
+            angle = 0.0;
+            applyPlace();
+            _tickCount = 0;
+            _key = _model->file().empty() ? tTJSVariant() : tTJSVariant(TVPGetPlacedPath(ttstr(_model->file().c_str())));
+        }
+        // A motion may lie in a file that was loaded after this player had started.
+        void takeNewFiles() {
+            _seenFiles = _resourceManager.version();
+            if(isCharacter() || !(_loadedStorage.IsEmpty() || _storageGuessed)) return;
+            for(auto &f : _resourceManager.getInstanceFilesSnapshot()) {
+                if(!f.second || !f.second->getStructure() ||
+                   std::any_of(_emoteModelFiles.begin(), _emoteModelFiles.end(), [&](const auto &g) { return g.second == f.second; })) continue;
+                _library.add(f.first, f.second->getStructure());
+                _emoteModelFiles.push_back(std::move(f));
+                _placeInModel = _placeInModel || _library.dependsOnPlace();
             }
         }
 
         void closeModel() {
+            if(_model) { // the next one shows them again
+                _chara = ttstr(_model->charaGiven().c_str());
+                _motion = ttstr(_model->motionGiven().c_str());
+            }
             _model.reset(); // it reads the files
             _library.clear();
             _pose = {};
@@ -461,7 +812,9 @@ namespace motion {
             if(_metadataLoaded) return;
 
             closeModel();
-            if(!_loadedStorage.IsEmpty()) {
+            _seenFiles = _resourceManager.version();
+            // A guess names one file only, and a character is often made of several: the original looks in all of the manager.
+            if(!_loadedStorage.IsEmpty() && !_storageGuessed) {
                 for(const auto &seg : splitCompositeStorage(_loadedStorage)) {
                     ttstr ttSeg(seg.c_str());
                     auto f = ResourceManager::getLoadedFile(ttSeg);
@@ -481,7 +834,7 @@ namespace motion {
 
             if(_emoteModelFiles.empty()) return;
 
-            // a model: textures and motions, in one file or in several
+            // a model: pictures and motions, in one file or in several
             bool textures = false, motions = false;
             _emoteModelFiles.erase(std::remove_if(_emoteModelFiles.begin(), _emoteModelFiles.end(),
                                                   [](const auto &f) { return !f.second || !f.second->getStructure(); }),
@@ -489,15 +842,29 @@ namespace motion {
             for(const auto &[name, file] : _emoteModelFiles) {
                 const auto root = file->getStructure()->root();
                 const auto groups = root["source"];
-                for(size_t i = 0; i < groups.size() && !textures; ++i)
-                    textures = groups.entry(i).second["texture"].type() == core::PsbValue::Dict;
+                for(size_t i = 0; i < groups.size() && !textures; ++i) {
+                    const auto group = groups.entry(i).second, icons = group["icon"];
+                    textures = group["texture"].type() == core::PsbValue::Dict ||
+                        (icons.size() && icons.entry(0).second["pixel"].type() != core::PsbValue::Void);
+                }
                 motions = motions || root["object"].size() > 0;
                 _library.add(name, file->getStructure());
             }
             _isEmoteModel = textures && motions;
             _metadataLoaded = true;
-            if(_isEmoteModel) _model = std::make_unique<core::MotionPlayer>(_library);
-            _core.initPhysics(EmoteSharedData::metadata(_emoteModelFiles));
+            if(motions) {
+                _model = std::make_unique<core::MotionPlayer>(_library);
+                _model->world().random = [this] { return scriptRandom(); };
+                _model->world().takeNumber = [m = _resourceManager] { return static_cast<int64_t>(m.requireLayerId()); };
+                _model->world().giveNumber = [m = _resourceManager](int64_t n) { m.releaseLayerId(n); };
+                if(hookModel) hookModel(*this);
+                _model->world().meshDivisionRatio = meshDivisionRatio;
+                _placeInModel = !isCharacter() && _library.dependsOnPlace();
+                _model->setFile(_key.Type() == tvtVoid ? std::string() : _resourceManager.nameOf(ttstr(_key)));
+            }
+            // A character of the original has timelines and controls only after the script has asked for them.
+            static const auto nothing = std::make_shared<const core::EmoteModelMetadata>();
+            _core.initPhysics(isCharacter() && !_physicsGiven ? nothing : physics());
         }
 
         // CPU fallback used only with the software render manager.
@@ -586,6 +953,12 @@ namespace motion {
             std::vector<double> state; // what it was drawn with
         };
 
+        static void harden(tTVPBaseBitmap *shape) {
+            for(tjs_uint y = 0; y < shape->GetHeight(); ++y) {
+                auto *row = reinterpret_cast<uint32_t *>(shape->GetScanLineForWrite(y));
+                for(tjs_uint x = 0; x < shape->GetWidth(); ++x) row[x] = (row[x] >> 24) >= 0x40 ? 0xFFFFFFFFu : 0u;
+            }
+        }
         // At least as large as rect, and empty there.
         static void clearBitmap(std::unique_ptr<tTVPBaseBitmap> &bmp, const tTVPRect &rect) {
             const int w = std::max<int>({ 96, rect.right, bmp ? static_cast<int>(bmp->GetWidth()) : 0 });
@@ -611,6 +984,61 @@ namespace motion {
                     cRow[x] = (a << 24) | (cRow[x] & 0x00FFFFFFu);
                 }
             }
+        }
+
+        // content as it was before, but for what the shape lets through
+        static void keepWithin(tTVPBaseBitmap *content, tTVPBaseBitmap *shape, tTVPBaseBitmap *before,
+                               const tTVPRect &rect, bool outside) {
+            if(EmoteGpuCompositor::available()) {
+                EmoteGpuCompositor::keepWithin(content, rect, shape, before, outside);
+                return;
+            }
+            for(int y = rect.top; y < rect.bottom; ++y) {
+                auto *c = reinterpret_cast<uint32_t *>(content->GetScanLineForWrite(y));
+                const auto *s = reinterpret_cast<const uint32_t *>(shape->GetScanLine(y));
+                const auto *b = reinterpret_cast<const uint32_t *>(before->GetScanLine(y));
+                for(int x = rect.left; x < rect.right; ++x) {
+                    const uint32_t m = outside ? 255u - (s[x] >> 24) : s[x] >> 24;
+                    // straight alpha: the colours count as much as they cover
+                    const uint32_t ca = (c[x] >> 24) * m, ba = (b[x] >> 24) * (255u - m), all = ca + ba;
+                    if(!all) {
+                        c[x] = 0;
+                        continue;
+                    }
+                    uint32_t out = ((all + 127u) / 255u) << 24;
+                    for(int shift = 0; shift < 24; shift += 8) {
+                        const uint64_t v = static_cast<uint64_t>(c[x] >> shift & 0xFFu) * ca + static_cast<uint64_t>(b[x] >> shift & 0xFFu) * ba;
+                        out |= static_cast<uint32_t>((v + all / 2) / all) << shift;
+                    }
+                    c[x] = out;
+                }
+            }
+        }
+
+        // The composite is a picture of the whole target.
+        void compositeAsTarget(int width, int height) {
+            _compBoundsValid = false;
+            _modelMinX = _modelMinY = 0.0f;
+            _modelWidth = static_cast<float>(width);
+            _modelHeight = static_cast<float>(height);
+            if(_compositedEmoteBitmap && static_cast<int>(_compositedEmoteBitmap->GetWidth()) == width &&
+               static_cast<int>(_compositedEmoteBitmap->GetHeight()) == height) return;
+            delete _compositedEmoteBitmap;
+            _compositedEmoteBitmap = nullptr;
+            _compositedEmoteBitmap = new tTVPBaseBitmap(width, height, 32);
+        }
+        // What lies around a rectangle of the model on the target.
+        static std::array<double, 4> around(const std::array<double, 4> &r, const EmoteMesh::Place &place) {
+            std::array<double, 4> on{ 1e300, 1e300, -1e300, -1e300 };
+            for(int k = 0; k < 4; ++k) {
+                const auto q = place.of(r[k & 1 ? 2 : 0], r[k & 2 ? 3 : 1]);
+                on = { std::fmin(on[0], q.x), std::fmin(on[1], q.y), std::fmax(on[2], q.x), std::fmax(on[3], q.y) };
+            }
+            return on;
+        }
+        // Whether a layer shows what lies below it in another way, instead of mixing its own colours with it.
+        static bool replacesBelow(int blend) {
+            return blend == core::kBlendPixelate || blend == core::kBlendMosaic || blend == core::kBlendBlur;
         }
 
         // Makes _compositedEmoteBitmap large enough for the given model-space box.
@@ -649,45 +1077,70 @@ namespace motion {
             return a.size() == b.size() &&
                 std::equal(a.begin(), a.end(), b.begin(), [](const PSBImageEntry &x, const PSBImageEntry &y) {
                     return x.atlas == y.atlas && x.opacity == y.opacity && x.shown == y.shown && x.clip == y.clip &&
-                        x.blend == y.blend && x.blendParam == y.blendParam;
+                        x.blend == y.blend && x.blendParam == y.blendParam && x.cut == y.cut && x.rect == y.rect && x.color == y.color;
                 });
         }
 
+        struct Bounds {
+            double left = 1e9, top = 1e9, right = -1e9, bottom = -1e9;
+            void add(const EmoteMesh &m) {
+                left = std::min(left, m.minX);
+                top = std::min(top, m.minY);
+                right = std::max(right, m.maxX);
+                bottom = std::max(bottom, m.maxY);
+            }
+            bool empty() const { return left >= right || top >= bottom; }
+        };
+        // Lists of compositeSprites(). They keep their memory from one picture to the next.
+        struct CompositeLists {
+            std::vector<Bounds> shapes;
+            std::vector<int> clipOf;
+            std::vector<char> shown;
+            std::vector<double> state;
+            std::vector<std::pair<const core::EmoteCut *, tTVPBaseBitmap *>> contents, effectShapes;
+            std::vector<tTVPBaseBitmap *> directShapes;
+        };
+        static tTVPBaseBitmap *bitmapOf(const std::vector<std::pair<const core::EmoteCut *, tTVPBaseBitmap *>> &list, const core::EmoteCut *cut) {
+            for(const auto &e : list) {
+                if(e.first == cut) return e.second;
+            }
+            return nullptr;
+        }
         void compositeSprites() {
             const size_t count = _psbImages.size();
             const bool sameSprites = _spriteMeshes.size() == count;
             _spriteMeshes.resize(count);
 
             // 1. Geometry and exact (post-deformation) bounds.
-            bool changed = !sameSprites || !_compositedEmoteBitmap || !_compBoundsValid ||
-                !sameLook(_psbImages, _compositedImages) || !(_pose.clips == _compositedClips);
-            for(size_t i = 0; i < count; ++i) {
-                const auto &img = _psbImages[i];
-                if(!img.atlas) continue;
-                if(_spriteMeshes[i].update(_pose.pieces[i], { img.sx, img.sy, img.width, img.height })) changed = true;
-            }
             const bool effects = std::any_of(_psbImages.begin(), _psbImages.end(), [](const PSBImageEntry &i) {
                 return i.shown && i.blend != core::kBlendNormal;
             });
-            if(effects && !(_effectGrid == _compositedGrid)) changed = true;
+            // Cells and blurs follow the pixels of the target, however the model is turned or scaled. With one of them
+            // the composite is the target itself, and so it is when something that effects change is there already.
+            const bool content = effects && _content;
+            const bool onTarget = content || std::any_of(_psbImages.begin(), _psbImages.end(), [](const PSBImageEntry &i) {
+                return i.shown && replacesBelow(i.blend);
+            });
+            const EmoteMesh::Place *onto = onTarget ? &_effectGrid.place : nullptr;
+            bool changed = !sameSprites || !_compositedEmoteBitmap || content || onTarget != _onTarget ||
+                (onTarget ? !(_effectGrid == _compositedGrid) : !_compBoundsValid) || !sameLook(_psbImages, _compositedImages) || !(_pose.clips == _compositedClips);
+            for(size_t i = 0; i < count; ++i) {
+                const auto &img = _psbImages[i];
+                if(!img.atlas) continue;
+                if(_spriteMeshes[i].update(_pose.pieces[i], { img.sx, img.sy, img.width, img.height }, onto)) changed = true;
+            }
             _hasEffects = effects;
+            if(_onTarget && !onTarget) freeEffectBitmaps();
+            _onTarget = onTarget;
             if(!changed) return; // the bitmap already shows this pose
             _compositedGrid = _effectGrid;
+            const auto rectangle = [&](const PSBImageEntry &img) { return onTarget ? around(img.rect, *onto) : img.rect; };
             _compositedImages = _psbImages;
             _compositedClips = _pose.clips;
 
-            struct Bounds {
-                double left = 1e9, top = 1e9, right = -1e9, bottom = -1e9;
-                void add(const EmoteMesh &m) {
-                    left = std::min(left, m.minX);
-                    top = std::min(top, m.minY);
-                    right = std::max(right, m.maxX);
-                    bottom = std::max(bottom, m.maxY);
-                }
-                bool empty() const { return left >= right || top >= bottom; }
-            };
             const auto there = [&](size_t i) { return _psbImages[i].atlas && !_spriteMeshes[i].empty(); };
-            std::vector<Bounds> shapes(_pose.clips.size());
+            auto &shapes = _lists.shapes;
+            shapes.assign(_pose.clips.size(), Bounds());
             for(size_t c = 0; c < shapes.size(); ++c) {
                 for(int m : _pose.clips[c].masks) {
                     if(there(m)) shapes[c].add(_spriteMeshes[m]);
@@ -703,16 +1156,39 @@ namespace motion {
                                        static_cast<int>(std::ceil(std::min(lim, b.bottom - _modelMinY))) + 1 };
             };
             Bounds all;
-            std::vector<int> clipOf(count);
-            std::vector<char> shown(count);
+            auto &clipOf = _lists.clipOf;
+            auto &shown = _lists.shown;
+            clipOf.assign(count, 0);
+            shown.assign(count, 0);
             for(size_t i = 0; i < count; ++i) {
                 clipOf[i] = _psbImages[i].clip;
                 shown[i] = _psbImages[i].shown && there(i);
                 for(int c = clipOf[i]; c >= 0; c = _pose.clips[c].parent) {
                     if(!_pose.clips[c].outside && shapes[c].empty()) shown[i] = false;
                 }
-                if(shown[i]) all.add(_spriteMeshes[i]);
+                if(!shown[i]) continue;
+                if(_psbImages[i].cut) { // no more than its rectangle lets through
+                    const auto c = rectangle(_psbImages[i]);
+                    Bounds b;
+                    b.add(_spriteMeshes[i]);
+                    b.left = std::max(b.left, c[0]), b.top = std::max(b.top, c[1]);
+                    b.right = std::min(b.right, c[2]), b.bottom = std::min(b.bottom, c[3]);
+                    if(b.empty()) {
+                        shown[i] = false;
+                        continue;
+                    }
+                    all.left = std::min(all.left, b.left), all.top = std::min(all.top, b.top);
+                    all.right = std::max(all.right, b.right), all.bottom = std::max(all.bottom, b.bottom);
+                    continue;
+                }
+                all.add(_spriteMeshes[i]);
             }
+            if(onTarget) {
+                all.left = std::max(all.left, 0.0), all.top = std::max(all.top, 0.0);
+                all.right = std::min(all.right, static_cast<double>(_effectGrid.width));
+                all.bottom = std::min(all.bottom, static_cast<double>(_effectGrid.height));
+            }
+            _shownOnTarget = tTVPRect(0, 0, 0, 0);
             const auto firstShown = static_cast<size_t>(std::find(shown.begin(), shown.end(), 1) - shown.begin());
             if(firstShown == count || all.empty()) {
                 // Nothing visible in this pose: do not keep showing the last one.
@@ -723,12 +1199,26 @@ namespace motion {
                 ++_poseGeneration;
                 return;
             }
-            ensureCompositeBitmap(static_cast<float>(all.left), static_cast<float>(all.top),
-                                  static_cast<float>(all.right), static_cast<float>(all.bottom));
+            if(onTarget) {
+                compositeAsTarget(_effectGrid.width, _effectGrid.height);
+                _shownOnTarget = tTVPRect(static_cast<int>(std::floor(all.left)), static_cast<int>(std::floor(all.top)),
+                                          static_cast<int>(std::ceil(all.right)), static_cast<int>(std::ceil(all.bottom)));
+            }
+            else ensureCompositeBitmap(static_cast<float>(all.left), static_cast<float>(all.top),
+                                       static_cast<float>(all.right), static_cast<float>(all.bottom));
             const core::EmoteBox area{ 0, 0, static_cast<int>(_compositedEmoteBitmap->GetWidth()),
                                        static_cast<int>(_compositedEmoteBitmap->GetHeight()) };
             const tTVPRect compClip = rectOf(area);
+            // where the rectangle of a sprite lets something through
+            const auto within = [&](const PSBImageEntry &img, const core::EmoteBox &box) {
+                if(!img.cut) return box;
+                const auto side = [](double v) { return static_cast<int>(std::max(-1e6, std::min(1e6, v))); };
+                const auto r = rectangle(img);
+                return box.in({ side(std::floor(r[0] - _modelMinX)), side(std::floor(r[1] - _modelMinY)),
+                                side(std::ceil(r[2] - _modelMinX)), side(std::ceil(r[3] - _modelMinY)) });
+            };
             std::vector<core::EmoteBox> boxes;
+            boxes.reserve(shapes.size());
             for(const auto &b : shapes) boxes.push_back(onComposite(b));
             const core::EmoteCutter cutter(_pose.clips, std::move(boxes));
             std::vector<core::EmoteCut> cuts = cutter.split(clipOf, shown, area);
@@ -736,28 +1226,34 @@ namespace motion {
             // Neighbours from the same atlas go to the GPU in one draw call.
             tTVPBaseBitmap *batchDst = nullptr, *batchAtlas = nullptr;
             tTVPRect batchClip;
-            int batchOpacity = 0;
+            int batchOpacity = 0, batchBlend = core::kBlendNormal;
             auto flush = [&] {
                 if(batchDst) {
-                    EmoteGpuCompositor::drawPremultiplied(batchDst, batchClip, batchAtlas, _scratchTris, batchOpacity);
+                    if(batchBlend == core::kBlendNormal)
+                        EmoteGpuCompositor::drawPremultiplied(batchDst, batchClip, batchAtlas, _scratchTris, batchOpacity);
+                    else
+                        EmoteGpuCompositor::blendColours(batchDst, batchClip, batchAtlas, _scratchTris, batchOpacity, batchBlend);
                 }
                 batchDst = nullptr;
                 _scratchTris.clear();
             };
             // box: what may be drawn to, on the composite. at: where dst lies on it.
-            auto drawSprite = [&](size_t i, tTVPBaseBitmap *dst, const core::EmoteBox &box, const core::EmoteBox &at,
-                                  int opacity) {
+            auto drawSprite = [&](size_t i, tTVPBaseBitmap *dst, const core::EmoteBox &outer, const core::EmoteBox &at,
+                                  int opacity, int blend = core::kBlendNormal) {
                 const auto &img = _psbImages[i];
-                if(opacity <= 0 || !there(i)) return;
+                const core::EmoteBox box = within(img, outer);
+                if(opacity <= 0 || !there(i) || box.empty()) return;
                 const bool gpu = EmoteGpuCompositor::available();
                 const tTVPRect clip(box.left - at.left, box.top - at.top, box.right - at.left, box.bottom - at.top);
-                if(!gpu || batchDst != dst || batchAtlas != img.atlas || batchOpacity != opacity || !(batchClip == clip))
+                if(!gpu || batchDst != dst || batchAtlas != img.atlas || batchOpacity != opacity || batchBlend != blend || !(batchClip == clip) ||
+                   _scratchTris.dst.size() + _spriteMeshes[i].tris.dst.size() > EmoteTriangles::kMaxPoints)
                     flush();
                 const double ox = _modelMinX + at.left, oy = _modelMinY + at.top;
                 const EmoteTriangles &tris = _spriteMeshes[i].tris;
                 const size_t begin = _scratchTris.dst.size();
                 _scratchTris.src.insert(_scratchTris.src.end(), tris.src.begin(), tris.src.end());
                 _scratchTris.dst.insert(_scratchTris.dst.end(), tris.dst.begin(), tris.dst.end());
+                for(const auto k : tris.index) _scratchTris.index.push_back(static_cast<tjs_uint16>(begin + k));
                 for(size_t k = begin; k < _scratchTris.dst.size(); ++k) {
                     _scratchTris.dst[k].x -= ox;
                     _scratchTris.dst[k].y -= oy;
@@ -767,8 +1263,9 @@ namespace motion {
                     batchAtlas = img.atlas;
                     batchClip = clip;
                     batchOpacity = opacity;
+                    batchBlend = blend;
                 } else {
-                    drawTrianglesSoftware(dst, clip, img.atlas, img, _scratchTris, opacity);
+                    drawTrianglesSoftware(dst, clip, img.atlas, img, _scratchTris.flat(), opacity);
                     _scratchTris.clear();
                 }
             };
@@ -782,39 +1279,47 @@ namespace motion {
             auto shapeOf = [&](const std::vector<int> &clips, const core::EmoteBox &box) {
                 if(_usedShapes == _cutShapes.size()) _cutShapes.emplace_back();
                 CutShape &shape = _cutShapes[_usedShapes++];
-                std::vector<double> state{ _modelMinX, _modelMinY, static_cast<double>(box.left), static_cast<double>(box.top),
-                                           static_cast<double>(box.right), static_cast<double>(box.bottom) };
+                auto &state = _lists.state;
+                state.assign({ static_cast<double>(maskMode), _modelMinX, _modelMinY, static_cast<double>(box.left), static_cast<double>(box.top),
+                               static_cast<double>(box.right), static_cast<double>(box.bottom) });
                 for(int c : clips) {
                     for(int m : _pose.clips[c].masks) {
-                        if(there(m)) state.push_back(static_cast<double>(_spriteMeshes[m].revision));
+                        if(!there(m)) continue;
+                        state.push_back(static_cast<double>(_spriteMeshes[m].revision));
+                        if(_psbImages[m].cut) state.insert(state.end(), _psbImages[m].rect.begin(), _psbImages[m].rect.end());
                     }
                 }
                 if(shape.bitmap && shape.state == state) return shape.bitmap.get();
                 clearBitmap(shape.bitmap, rectOf({ 0, 0, box.right - box.left, box.bottom - box.top }));
-                for(int c : clips) {
-                    for(int m : _pose.clips[c].masks) drawSprite(m, shape.bitmap.get(), box, box, 255);
+                {
+                    EmoteGpuCompositor::Hard hard(maskMode == 0);
+                    for(int c : clips) {
+                        for(int m : _pose.clips[c].masks) drawSprite(m, shape.bitmap.get(), box, box, 255);
+                    }
+                    flush();
                 }
-                flush();
-                shape.state = std::move(state);
+                if(maskMode == 0 && !EmoteGpuCompositor::available()) harden(shape.bitmap.get());
+                shape.state = state;
                 return shape.bitmap.get();
             };
 
             // 2. What shapes cut, from the innermost outwards.
-            std::map<const core::EmoteCut *, tTVPBaseBitmap *> contents;
+            auto &contents = _lists.contents;
+            contents.clear();
             auto place = [&](const core::EmoteCut &cut, tTVPBaseBitmap *dst, const core::EmoteBox &at) {
-                const auto it = contents.find(&cut);
-                if(it == contents.end()) return;
+                const tTVPBaseBitmap *content = bitmapOf(contents, &cut);
+                if(!content) return;
                 flush();
                 const tTVPRect from = rectOf({ 0, 0, cut.box.right - cut.box.left, cut.box.bottom - cut.box.top });
                 const int x = cut.box.left - at.left, y = cut.box.top - at.top;
                 if(EmoteGpuCompositor::available())
-                    EmoteGpuCompositor::copyOver(dst, rectOf({ 0, 0, at.right - at.left, at.bottom - at.top }), x, y, it->second, from);
+                    EmoteGpuCompositor::copyOver(dst, rectOf({ 0, 0, at.right - at.left, at.bottom - at.top }), x, y, content, from);
                 else
-                    dst->Blt(x, y, it->second, from, bmAlphaOnAlpha, 255);
+                    dst->Blt(x, y, content, from, bmAlphaOnAlpha, 255);
             };
-            std::function<void(const core::EmoteCut &, size_t)> prepare = [&](const core::EmoteCut &cut, size_t level) {
+            const auto prepareIn = [&](const auto &self, const core::EmoteCut &cut, size_t level) -> void {
                 if(cut.box.empty()) return;
-                for(const auto &c : cut.inner) prepare(c, level + 1);
+                for(const auto &c : cut.inner) self(self, c, level + 1);
                 tTVPBaseBitmap *shape = shapeOf(cut.clips, cut.box);
                 if(_usedCutBitmaps == _cutBitmaps.size()) _cutBitmaps.emplace_back();
                 auto &content = _cutBitmaps[_usedCutBitmaps++];
@@ -830,23 +1335,69 @@ namespace motion {
                 }
                 flush();
                 multiplyByMask(content.get(), shape, whole, _pose.clips[cut.clips[0]].outside);
-                contents[&cut] = content.get();
+                contents.push_back({ &cut, content.get() });
             };
+            const auto prepare = [&](const core::EmoteCut &cut, size_t level) { prepareIn(prepareIn, cut, level); };
             // The first of all can be drawn to the composite itself and be cut there: portraits.
-            // So must what effects belong to, since they change what they lie on.
             const auto direct = [&](const core::EmoteCut &cut) {
-                if(cut.clips.size() != 1 || _pose.clips[cut.clips[0]].outside) return false;
-                if(cut.first == firstShown) return true;
+                return !content && cut.clips.size() == 1 && !_pose.clips[cut.clips[0]].outside && cut.first == firstShown;
+            };
+            // Effects change what they lie on: their cuts are drawn to the composite, too, which
+            // then gets back what it was where the shape hides them.
+            const auto hasEffects = [&](const core::EmoteCut &cut) {
                 for(size_t i = cut.first; i <= cut.last; ++i) {
                     if(shown[i] && _psbImages[i].blend != core::kBlendNormal && _psbImages[i].blend != core::kBlendPixelate)
                         return true;
                 }
                 return false;
             };
-            std::vector<tTVPBaseBitmap *> directShapes(cuts.size(), nullptr);
+            auto &effectShapes = _lists.effectShapes;
+            effectShapes.clear();
+            const auto readyIn = [&](const auto &self, const core::EmoteCut &cut, size_t level) -> void {
+                if(!hasEffects(cut)) return prepare(cut, level);
+                for(const auto &c : cut.inner) self(self, c, level + 1);
+                effectShapes.push_back({ &cut, shapeOf(cut.clips, area) });
+            };
+            const auto ready = [&](const core::EmoteCut &cut, size_t level) { readyIn(readyIn, cut, level); };
+            const auto drawAny = [&](size_t i, const core::EmoteBox &outer) {
+                const auto &img = _psbImages[i];
+                if(img.blend == core::kBlendNormal) {
+                    drawSprite(i, _compositedEmoteBitmap, outer, area, img.opacity);
+                } else if(EmoteGpuCompositor::available() && EmoteGpuCompositor::blendsAlone(img.blend)) {
+                    drawSprite(i, _compositedEmoteBitmap, outer, area, img.opacity, img.blend);
+                } else if(img.blend != core::kBlendPixelate) {
+                    flush();
+                    const auto box = within(img, outer);
+                    if(!box.empty()) drawEffect(img, _spriteMeshes[i].tris, rectOf(box));
+                }
+            };
+            const auto drawEffectsIn = [&](const auto &self, const core::EmoteCut &cut, size_t level) -> void {
+                if(cut.box.empty()) return;
+                flush();
+                const tTVPRect box = rectOf(cut.box);
+                while(_beforeBitmaps.size() <= level) _beforeBitmaps.emplace_back();
+                clearBitmap(_beforeBitmaps[level], compClip);
+                tTVPBaseBitmap *before = _beforeBitmaps[level].get();
+                if(EmoteGpuCompositor::available()) EmoteGpuCompositor::copyRect(before, box, _compositedEmoteBitmap);
+                else before->Blt(box.left, box.top, _compositedEmoteBitmap, box, bmCopy, 255, false);
+                for(size_t i = cut.first; i <= cut.last; ++i) {
+                    if(const auto *c = cutAt(cut.inner, i)) {
+                        if(i != c->first) continue;
+                        if(bitmapOf(effectShapes, c)) self(self, *c, level + 1);
+                        else place(*c, _compositedEmoteBitmap, area);
+                    } else if(shown[i]) {
+                        drawAny(i, cut.clips.size() > 1 ? cut.box.in(cutter.box(cutter.path(clipOf[i])[level])) : cut.box);
+                    }
+                }
+                flush();
+                keepWithin(_compositedEmoteBitmap, bitmapOf(effectShapes, &cut), before, box, _pose.clips[cut.clips[0]].outside);
+            };
+            const auto drawEffects = [&](const core::EmoteCut &cut, size_t level) { drawEffectsIn(drawEffectsIn, cut, level); };
+            auto &directShapes = _lists.directShapes;
+            directShapes.assign(cuts.size(), nullptr);
             for(size_t k = 0; k < cuts.size(); ++k) {
-                if(!direct(cuts[k])) {
-                    prepare(cuts[k], 0);
+                if(!direct(cuts[k]) || (hasEffects(cuts[k]) && !cuts[k].inner.empty())) {
+                    ready(cuts[k], 0);
                     continue;
                 }
                 for(const auto &c : cuts[k].inner) prepare(c, 1);
@@ -855,20 +1406,17 @@ namespace motion {
 
             // 3. Everything in its order.
             _compositedEmoteBitmap->Fill(compClip, 0);
+            if(content) EmoteGpuCompositor::fromLayer(_compositedEmoteBitmap, compClip, _content);
             for(size_t i = 0; i < count; ++i) {
                 const auto *cut = cutAt(cuts, i);
                 const size_t k = cut ? static_cast<size_t>(cut - cuts.data()) : 0;
                 const auto *part = cut && directShapes[k] ? cutAt(cut->inner, i) : cut;
                 if(part) {
-                    if(i == part->first) place(*part, _compositedEmoteBitmap, area);
+                    if(i != part->first) continue;
+                    if(bitmapOf(effectShapes, part)) drawEffects(*part, 0);
+                    else place(*part, _compositedEmoteBitmap, area);
                 } else if(shown[i]) {
-                    const auto &img = _psbImages[i];
-                    if(img.blend == core::kBlendNormal) {
-                        drawSprite(i, _compositedEmoteBitmap, area, area, img.opacity);
-                    } else if(img.blend != core::kBlendPixelate) {
-                        flush();
-                        drawEffect(img, _spriteMeshes[i].tris, compClip);
-                    }
+                    drawAny(i, area);
                 }
                 if(cut && directShapes[k] && i == cut->last) {
                     flush();
@@ -879,7 +1427,8 @@ namespace motion {
             // The coarse picture shows what all other layers have drawn.
             for(size_t i = 0; effects && i < count; ++i) {
                 if(shown[i] && _psbImages[i].blend == core::kBlendPixelate)
-                    drawEffect(_psbImages[i], _spriteMeshes[i].tris, compClip);
+                    if(const auto box = within(_psbImages[i], area); !box.empty())
+                        drawEffect(_psbImages[i], _spriteMeshes[i].tris, rectOf(box));
             }
             ++_poseGeneration;
         }
@@ -911,8 +1460,7 @@ namespace motion {
             if(!TVPIntersectRect(&box, box, compClip)) return;
 
             const bool gpu = EmoteGpuCompositor::available();
-            const bool replaces = img.blend == core::kBlendPixelate || img.blend == core::kBlendMosaic ||
-                img.blend == core::kBlendBlur;
+            const bool replaces = replacesBelow(img.blend);
             if(replaces) {
                 if(!_effectBmp || _effectBmp->GetWidth() != _compositedEmoteBitmap->GetWidth() ||
                    _effectBmp->GetHeight() != _compositedEmoteBitmap->GetHeight()) {
@@ -921,22 +1469,21 @@ namespace motion {
                     _effectBmp = new tTVPBaseBitmap(_compositedEmoteBitmap->GetWidth(),
                                                     _compositedEmoteBitmap->GetHeight(), 32);
                 }
-                const EffectGrid &g = _effectGrid;
+                const int width = _effectGrid.width, height = _effectGrid.height; // as large as what is drawn to
                 if(img.blend == core::kBlendBlur) {
-                    const int radius = core::emoteBlurRadius(g.width, g.height, img.blendParam);
+                    const int radius = core::emoteBlurRadius(width, height, img.blendParam);
                     if(radius <= 0) return;
-                    blurInto(_effectBmp, box, radius / std::abs(g.scaleX), radius / std::abs(g.scaleY));
+                    blurInto(_effectBmp, box, radius);
                 } else {
                     double cw, ch;
-                    if(img.blend == core::kBlendMosaic) cw = ch = core::emoteMosaicCell(g.width, g.height, img.blendParam);
-                    else core::emotePixelateCell(g.width, g.height, pixelateDivision, cw, ch);
-                    cellsInto(_effectBmp, box, compClip, g.left - _modelMinX, g.top - _modelMinY,
-                              std::max(1.0, cw / std::abs(g.scaleX)), std::max(1.0, ch / std::abs(g.scaleY)));
+                    if(img.blend == core::kBlendMosaic) cw = ch = core::emoteMosaicCell(width, height, img.blendParam);
+                    else core::emotePixelateCell(width, height, pixelateDivision, cw, ch);
+                    cellsInto(_effectBmp, box, std::max(1.0, cw), std::max(1.0, ch));
                 }
             }
             if(gpu) {
                 if(replaces)
-                    EmoteGpuCompositor::replaceBelow(_compositedEmoteBitmap, box, img.atlas, tris, _effectBmp, img.opacity);
+                    EmoteGpuCompositor::replaceBelow(_compositedEmoteBitmap, box, img.atlas, tris, _effectBmp);
                 else
                     EmoteGpuCompositor::blendColours(_compositedEmoteBitmap, box, img.atlas, tris, img.opacity, img.blend);
             } else {
@@ -944,82 +1491,67 @@ namespace motion {
             }
         }
 
-        // Fills box with cells of cw x ch, whose corners lie at (left, top) plus multiples of
+        // Fills box with cells of cw x ch, whose corners lie at multiples of
         // that. Each cell has the colour in its middle, as in the original.
-        void cellsInto(tTVPBaseBitmap *out, const tTVPRect &box, const tTVPRect &compClip, double left, double top,
-                       double cw, double ch) {
-            const int x0 = static_cast<int>(std::floor((box.left - left) / cw));
-            const int x1 = static_cast<int>(std::ceil((box.right - left) / cw));
-            const int y0 = static_cast<int>(std::floor((box.top - top) / ch));
-            const int y1 = static_cast<int>(std::ceil((box.bottom - top) / ch));
-            const auto middle = [](double v, int size) {
-                return std::floor(std::max(0.0, std::min(size - 1.0, v))) + 0.5;
-            };
-            EmoteTriangles cells;
-            for(int y = y0; y < y1; ++y) {
-                for(int x = x0; x < x1; ++x) {
-                    const double l = left + x * cw, t = top + y * ch;
-                    const double u = l + cw * 0.5, v = t + ch * 0.5;
-                    const bool inside = u >= 0.0 && v >= 0.0 && u < compClip.right && v < compClip.bottom;
-                    if(EmoteGpuCompositor::available()) {
-                        const tTVPPointD d[4] = { { l, t }, { l + cw, t }, { l, t + ch }, { l + cw, t + ch } };
-                        const tTVPPointD m{ middle(u, compClip.right), middle(v, compClip.bottom) };
-                        const tTVPPointD c[4] = { m, m, m, m };
-                        cells.addQuad(d, c);
-                        continue;
-                    }
-                    const uint32_t colour = !inside ? 0u
-                        : reinterpret_cast<const uint32_t *>(
-                              _compositedEmoteBitmap->GetScanLine(static_cast<tjs_uint>(v)))[static_cast<int>(u)];
-                    tTVPRect rc(static_cast<int>(std::ceil(l - 0.5)), static_cast<int>(std::ceil(t - 0.5)),
-                                static_cast<int>(std::ceil(l + cw - 0.5)), static_cast<int>(std::ceil(t + ch - 0.5)));
-                    if(TVPIntersectRect(&rc, rc, box)) out->Fill(rc, colour);
-                }
-            }
-            if(EmoteGpuCompositor::available())
-                EmoteGpuCompositor::copyTriangles(out, box, _compositedEmoteBitmap, cells);
-        }
-
-        // The mean of the square of pixels up to rx, ry away: first along the rows, then
-        // along the columns.
-        void blurInto(tTVPBaseBitmap *out, const tTVPRect &box, double rx, double ry) {
-            const int width = _compositedEmoteBitmap->GetWidth(), height = _compositedEmoteBitmap->GetHeight();
-            const int taps = std::min(7, 2 * static_cast<int>(std::ceil(std::max(rx, ry))) + 1);
-            const auto shift = [&](int i, double r) { return taps > 1 ? r * (2.0 * i / (taps - 1) - 1.0) : 0.0; };
-            tTVPRect tall(box.left, box.top - static_cast<int>(std::ceil(ry)) - 1, box.right,
-                          box.bottom + static_cast<int>(std::ceil(ry)) + 1);
-            if(!TVPIntersectRect(&tall, tall, tTVPRect(0, 0, width, height))) return;
+        void cellsInto(tTVPBaseBitmap *out, const tTVPRect &box, double cw, double ch) {
+            const int width = _effectGrid.width, height = _effectGrid.height;
             if(EmoteGpuCompositor::available()) {
-                tTVPBaseBitmap rows(width, height, 32);
-                std::vector<tTVPPointD> across, along;
-                for(int i = 0; i < taps; ++i) {
-                    across.push_back({ shift(i, rx), 0.0 });
-                    along.push_back({ 0.0, shift(i, ry) });
-                }
-                EmoteGpuCompositor::average(&rows, tall, _compositedEmoteBitmap, across);
-                EmoteGpuCompositor::average(out, box, &rows, along);
+                EmoteGpuCompositor::cells(out, box, _compositedEmoteBitmap, cw, ch, width, height);
                 return;
             }
-            const int w = tall.get_width(), h = tall.get_height();
-            std::vector<float> rows(static_cast<size_t>(w) * h * 4, 0.0f);
-            for(int y = 0; y < h; ++y) {
-                const auto *row = reinterpret_cast<const uint8_t *>(_compositedEmoteBitmap->GetScanLine(tall.top + y));
-                for(int x = 0; x < w; ++x) {
-                    for(int i = 0; i < taps; ++i) {
-                        const int from = std::clamp(static_cast<int>(std::lround(tall.left + x + shift(i, rx))), 0, width - 1);
-                        for(int c = 0; c < 4; ++c) rows[(static_cast<size_t>(y) * w + x) * 4 + c] += row[from * 4 + c];
-                    }
+            const auto middle = [](double cell, double size, int all) {
+                return static_cast<int>(std::max(0.0, std::min(all - 1.0, (cell + 0.5) * size)));
+            };
+            const int x0 = static_cast<int>(std::floor(box.left / cw)), x1 = static_cast<int>(std::ceil(box.right / cw));
+            const int y0 = static_cast<int>(std::floor(box.top / ch)), y1 = static_cast<int>(std::ceil(box.bottom / ch));
+            for(int y = y0; y < y1; ++y) {
+                const auto *row = reinterpret_cast<const uint32_t *>(_compositedEmoteBitmap->GetScanLine(static_cast<tjs_uint>(middle(y, ch, height))));
+                for(int x = x0; x < x1; ++x) {
+                    tTVPRect rc(static_cast<int>(std::ceil(x * cw - 0.5)), static_cast<int>(std::ceil(y * ch - 0.5)),
+                                static_cast<int>(std::ceil((x + 1) * cw - 0.5)), static_cast<int>(std::ceil((y + 1) * ch - 0.5)));
+                    if(TVPIntersectRect(&rc, rc, box)) out->Fill(rc, row[middle(x, cw, width)]);
                 }
             }
-            for(int y = box.top; y < box.bottom; ++y) {
-                auto *row = reinterpret_cast<uint8_t *>(out->GetScanLineForWrite(y)) + box.left * 4;
-                for(int x = 0; x < w * 4; ++x) {
-                    float sum = 0.0f;
-                    for(int i = 0; i < taps; ++i) {
-                        const int from = std::clamp(static_cast<int>(std::lround(y - tall.top + shift(i, ry))), 0, h - 1);
-                        sum += rows[static_cast<size_t>(from) * w * 4 + x];
-                    }
-                    row[x] = static_cast<uint8_t>(sum / static_cast<float>(taps * taps) + 0.5f);
+        }
+
+        // The mean of the square of pixels up to radius away: first along the rows, then along the columns.
+        void blurInto(tTVPBaseBitmap *out, const tTVPRect &box, int radius) {
+            const int width = _effectGrid.width, height = _effectGrid.height;
+            tTVPRect tall(box.left, box.top - radius, box.right, box.bottom + radius);
+            if(!TVPIntersectRect(&tall, tall, tTVPRect(0, 0, width, height))) return;
+            if(EmoteGpuCompositor::available()) {
+                if(!_blurredRows || static_cast<int>(_blurredRows->GetWidth()) != width || static_cast<int>(_blurredRows->GetHeight()) != height) {
+                    _blurredRows.reset();
+                    _blurredRows = std::make_unique<tTVPBaseBitmap>(width, height, 32);
+                }
+                EmoteGpuCompositor::average(_blurredRows.get(), tall, _compositedEmoteBitmap, true, radius, width);
+                EmoteGpuCompositor::average(out, box, _blurredRows.get(), false, radius, height);
+                return;
+            }
+            // straight alpha here: colours count by their alpha
+            const int w = tall.get_width(), h = tall.get_height();
+            std::vector<double> rows(static_cast<size_t>(w) * h * 4, 0.0), sums(static_cast<size_t>(std::max(width, h + 1) + 1) * 4, 0.0);
+            for(int y = 0; y < h; ++y) {
+                const auto *row = reinterpret_cast<const uint8_t *>(_compositedEmoteBitmap->GetScanLine(tall.top + y));
+                for(int x = 0; x < width; ++x) {
+                    for(int c = 0; c < 4; ++c) sums[(x + 1) * 4 + c] = sums[x * 4 + c] + (c == 3 ? row[x * 4 + 3] : row[x * 4 + c] * row[x * 4 + 3] / 255.0);
+                }
+                for(int x = 0; x < w; ++x) {
+                    const int first = std::max(0, tall.left + x - radius), last = std::min(width - 1, tall.left + x + radius);
+                    for(int c = 0; c < 4; ++c) rows[(static_cast<size_t>(y) * w + x) * 4 + c] = (sums[(last + 1) * 4 + c] - sums[first * 4 + c]) / (last - first + 1);
+                }
+            }
+            for(int x = 0; x < w; ++x) {
+                for(int y = 0; y < h; ++y) {
+                    for(int c = 0; c < 4; ++c) sums[(y + 1) * 4 + c] = sums[y * 4 + c] + rows[(static_cast<size_t>(y) * w + x) * 4 + c];
+                }
+                for(int y = box.top; y < box.bottom; ++y) {
+                    const int first = std::max(tall.top, y - radius) - tall.top, last = std::min(tall.bottom - 1, y + radius) - tall.top;
+                    auto *to = reinterpret_cast<uint8_t *>(out->GetScanLineForWrite(y)) + (box.left + x) * 4;
+                    const double alpha = (sums[(last + 1) * 4 + 3] - sums[first * 4 + 3]) / (last - first + 1);
+                    for(int c = 0; c < 3; ++c)
+                        to[c] = alpha <= 0.0 ? 0 : static_cast<uint8_t>(std::min(255.0, (sums[(last + 1) * 4 + c] - sums[first * 4 + c]) / (last - first + 1) * 255.0 / alpha + 0.5));
+                    to[3] = static_cast<uint8_t>(alpha + 0.5);
                 }
             }
         }
@@ -1028,13 +1560,13 @@ namespace motion {
         void effectSoftware(const PSBImageEntry &img, const EmoteTriangles &tris, const tTVPRect &box, bool replaces) {
             tTVPBaseBitmap shape(box.get_width(), box.get_height(), 32);
             shape.Fill(tTVPRect(0, 0, box.get_width(), box.get_height()), 0);
-            EmoteTriangles moved = tris;
+            EmoteTriangles moved = tris.flat();
             for(auto &p : moved.dst) {
                 p.x -= box.left;
                 p.y -= box.top;
             }
             drawTrianglesSoftware(&shape, tTVPRect(0, 0, box.get_width(), box.get_height()), img.atlas, img, moved,
-                                  img.opacity);
+                                  replaces ? 255 : img.opacity); // the opacity of what replaces changes nothing
             for(int y = 0; y < box.get_height(); ++y) {
                 const auto *s = reinterpret_cast<const uint8_t *>(shape.GetScanLine(y));
                 const auto *o = replaces ? reinterpret_cast<const uint8_t *>(_effectBmp->GetScanLine(box.top + y)) +
@@ -1047,61 +1579,46 @@ namespace motion {
                     const float grey = core::emoteGray(d[2] / 255.0f, d[1] / 255.0f, d[0] / 255.0f);
                     for(int c = 0; c < (replaces ? 4 : 3); ++c) {
                         const float below = d[c] / 255.0f, own = s[c] / 255.0f;
-                        const float to = replaces ? o[c] / 255.0f
-                            : img.blend == core::kBlendGray ? grey * own : core::emoteBlend(img.blend, below, own);
-                        d[c] = static_cast<uint8_t>(std::clamp(below + (to - below) * a, 0.0f, 1.0f) * 255.0f + 0.5f);
+                        const float to = replaces ? below + (o[c] / 255.0f - below) * a
+                            : img.blend == core::kBlendGray ? below + (grey * own - below) * a : core::emoteBlend(img.blend, below, own, a);
+                        d[c] = static_cast<uint8_t>(std::clamp(to, 0.0f, 1.0f) * 255.0f + 0.5f);
+                    }
+                    if(!replaces) {
+                        const float below = d[3] / 255.0f, own = std::min(1.0f, a * 255.0f / std::max(1, static_cast<int>(img.opacity)));
+                        d[3] = static_cast<uint8_t>((below + (core::emoteBlendAlpha(img.blend, below, own) - below) * a) * 255.0f + 0.5f);
                     }
                 }
             }
         }
 
-        // The texture of a group of pictures ("tex", "tex#000", ...). It stays with the player.
-        tTVPBaseBitmap *textureOf(const std::string &fileName, const std::string &group) {
-            const std::string key = fileName + "/" + group;
-            const auto known = _nativeAtlases.find(key);
-            if(known != _nativeAtlases.end()) return known->second.get();
+        // Where a picture lies: in the texture of its group ("tex", "tex#000", ...), or alone. It stays with
+        // the player. A picture alone has an empty pixel around it, for the filter at its edges.
+        struct Atlas {
+            tTVPBaseBitmap *bitmap = nullptr;
+            int margin = 0;
+        };
+        Atlas atlasOf(const std::string &fileName, const std::string &group, const std::string &name) {
             const auto file = std::find_if(_emoteModelFiles.begin(), _emoteModelFiles.end(),
                                            [&](const auto &f) { return f.first == fileName; });
-            const auto root = file != _emoteModelFiles.end() ? file->second->getObjects() : nullptr;
-            const auto source = root ? dictionary(*root, "source") : nullptr;
-            const auto entry = source ? dictionary(*source, group) : nullptr;
-            const auto texture = entry ? dictionary(*entry, "texture") : nullptr;
-            if(!texture) return nullptr;
-
-            std::shared_ptr<PSB::PSBResource> res;
-            if(const auto it = texture->find("pixel"); it != texture->end())
-                res = std::dynamic_pointer_cast<PSB::PSBResource>(it->second);
-            if(!res) {
-                const std::string id = text(*texture, "pixel");
-                if(id.rfind("#resource#", 0) == 0) {
-                    const int index = std::atoi(id.c_str() + 10);
-                    if(index >= 0 && index < static_cast<int>(file->second->resources.size()))
-                        res = file->second->resources[index];
-                }
-            }
-            const int width = whole(*texture, "width"), height = whole(*texture, "height");
-            if(!res || res->data.empty() || width <= 0 || height <= 0) return nullptr;
-            if(auto shared = EmoteSharedData::findAtlas(res))
-                return _nativeAtlases.emplace(key, std::move(shared)).first->second.get();
-
-            const size_t bytes = static_cast<size_t>(width) * height * 4;
-            std::vector<uint8_t> decoded;
-            const uint8_t *pixels = nullptr;
-            if(text(*texture, "compress") == "rl") {
-                decoded.resize(bytes);
-                for(size_t align : { 4, 3, 2, 1 }) {
-                    if(!PSB::DecompressRLPixel(res->data, decoded, align)) continue;
-                    pixels = decoded.data();
-                    break;
-                }
-            } else if(res->data.size() >= bytes) {
-                pixels = res->data.data();
-            }
-            if(!pixels) return nullptr;
-            auto bitmap = std::make_shared<tTVPBaseBitmap>(width, height, 32);
+            const std::string common = fileName + "/" + group, alone = common + "/" + name;
+            if(const auto known = _nativeAtlases.find(common); known != _nativeAtlases.end()) return { known->second.get(), 0 };
+            if(const auto known = _nativeAtlases.find(alone); known != _nativeAtlases.end()) return { known->second.get(), 1 };
+            if(file == _emoteModelFiles.end()) return {};
+            auto texture = TexturePixels::shared(*file->second, group);
+            const int margin = texture.resource ? 0 : 1;
+            const std::string &key = margin ? alone : common;
+            if(margin) texture = TexturePixels::own(*file->second, group, name);
+            if(!texture.resource) return {};
+            if(auto shared = EmoteSharedData::findAtlas(texture.resource)) return { _nativeAtlases.emplace(key, std::move(shared)).first->second.get(), margin };
+            std::vector<uint8_t> unpacked;
+            const uint8_t *pixels = texture.bytes(unpacked);
+            if(!pixels) return {};
+            const int width = texture.width, height = texture.height;
+            auto bitmap = std::make_shared<tTVPBaseBitmap>(width + 2 * margin, height + 2 * margin, 32);
+            if(margin) bitmap->Fill(tTVPRect(0, 0, width + 2, height + 2), 0);
             const bool premultiply = EmoteGpuCompositor::available();
             for(int y = 0; y < height; ++y) {
-                auto *to = reinterpret_cast<uint8_t *>(bitmap->GetScanLineForWrite(y));
+                auto *to = reinterpret_cast<uint8_t *>(bitmap->GetScanLineForWrite(y + margin)) + margin * 4;
                 const uint8_t *from = pixels + static_cast<size_t>(y) * width * 4;
                 for(int x = 0; x < width; ++x, from += 4, to += 4) {
                     const unsigned alpha = from[3];
@@ -1114,47 +1631,135 @@ namespace motion {
                     to[3] = from[3];
                 }
             }
-            EmoteSharedData::keepAtlas(res, bitmap);
-            return _nativeAtlases.emplace(key, std::move(bitmap)).first->second.get();
+            EmoteSharedData::keepAtlas(texture.resource, bitmap);
+            return { _nativeAtlases.emplace(key, std::move(bitmap)).first->second.get(), margin };
         }
 
         void rebuildEmoteCompositeBitmap() {
             if(!_isEmoteModel || !_model) return;
+            collectPose();
+            EmoteProfile::Scope profComposite(EmoteProfile::Composite);
+            compositeSprites();
+            _lastBuiltVariables = _modelVariables;
+            _poseDirty = _clockMoved = false;
+        }
+        // Takes a copy of the picture in the colours of its corners. It is made again only when the
+        // picture or the colours are others.
+        struct Coloured {
+            const tTVPBaseBitmap *atlas = nullptr;
+            int left = 0, top = 0, width = 0, height = 0;
+            uint32_t neutral = 0;
+            std::array<uint32_t, 4> color{};
+            std::unique_ptr<tTVPBaseBitmap> bitmap, corners;
+            bool shows(const Coloured &o) const {
+                return bitmap && atlas == o.atlas && left == o.left && top == o.top && width == o.width && height == o.height &&
+                    neutral == o.neutral && color == o.color;
+            }
+        };
+        void colour(PSBImageEntry &img, const core::EmotePiece &piece, size_t index) {
+            while(_coloured.size() <= index) _coloured.push_back(std::make_unique<Coloured>());
+            Coloured &c = *_coloured[index];
+            Coloured want;
+            want.atlas = img.atlas;
+            want.left = img.sx, want.top = img.sy, want.width = img.width, want.height = img.height;
+            want.neutral = piece.neutral();
+            want.color = piece.color;
+            if(!c.shows(want)) {
+                const tTVPRect rect(0, 0, img.width + 2, img.height + 2);
+                clearBitmap(c.bitmap, rect);
+                if(EmoteGpuCompositor::available()) {
+                    if(!c.corners) c.corners = std::make_unique<tTVPBaseBitmap>(16, 16, 32);
+                    for(int y = 0; y < 16; ++y) { // the last ones again and again: the filter looks at its neighbours
+                        auto *row = reinterpret_cast<uint32_t *>(c.corners->GetScanLineForWrite(y));
+                        for(int x = 0; x < 16; ++x) row[x] = redFirst(want.color[y ? (x ? 2 : 3) : (x ? 1 : 0)]);
+                    }
+                    EmoteGpuCompositor::colourPicture(c.bitmap.get(), img.width, img.height, img.atlas, img.sx, img.sy, c.corners.get(), want.neutral);
+                } else {
+                    colourSoftware(c.bitmap.get(), want);
+                }
+                c.atlas = want.atlas;
+                c.left = want.left, c.top = want.top, c.width = want.width, c.height = want.height;
+                c.neutral = want.neutral;
+                c.color = want.color;
+            }
+            img.color = piece.color;
+            img.atlas = c.bitmap.get();
+            img.sx = img.sy = 1;
+        }
+        // Bitmaps of the GPU hold red in the first channel, 0xAABBGGRR.
+        static uint32_t redFirst(uint32_t c) { return (c & 0xFF00FF00u) | (c >> 16 & 0xFFu) | (c & 0xFFu) << 16; }
+        static void colourSoftware(tTVPBaseBitmap *dst, const Coloured &c) {
+            const int w = std::max(1, c.width - 1), h = std::max(1, c.height - 1);
+            for(int y = 0; y < c.height; ++y) {
+                const auto *from = reinterpret_cast<const uint32_t *>(c.atlas->GetScanLine(c.top + y)) + c.left;
+                auto *to = reinterpret_cast<uint32_t *>(dst->GetScanLineForWrite(y + 1)) + 1;
+                for(int x = 0; x < c.width; ++x) {
+                    uint32_t out = 0;
+                    for(int i = 0; i < 32; i += 8) {
+                        const auto at = [&](size_t k) { return static_cast<int64_t>(c.color[k] >> i & 0xFF); };
+                        const int64_t l = ((h - y) * at(0) + y * at(3)) / h, r = ((h - y) * at(1) + y * at(2)) / h, v = ((w - x) * l + x * r) / w;
+                        out |= static_cast<uint32_t>(std::min<int64_t>(255, (from[x] >> i & 0xFF) * v / (i == 24 ? 255 : c.neutral))) << i;
+                    }
+                    to[x] = out;
+                }
+            }
+        }
+        // The eye is a point of the target. Moving towards it there is the same as in the model, for each
+        // picture has one depth.
+        void lookWithOneEye() {
+            const double det = static_cast<double>(_affineA) * _affineD - static_cast<double>(_affineB) * _affineC;
+            if(det == 0.0) return;
+            const double x = stereoCamera[0] - _affineTx, y = stereoCamera[1] - _affineTy;
+            const core::MotionPoint eye{ (_affineD * x - _affineC * y) / det, (_affineA * y - _affineB * x) / det };
+            for(auto &p : _pose.pieces) {
+                const double z = p.node->now.z;
+                if(z == stereoCamera[2]) continue;
+                const double part = z / (z - stereoCamera[2]);
+                p.scale = 1.0 - part;
+                p.shift = { eye.x * part, eye.y * part };
+            }
+        }
+        // The pictures of this moment, without drawing them
+        void collectPose() {
             {
                 EmoteProfile::Scope prof(EmoteProfile::Collect);
                 _model->world().meshDivisionRatio = meshDivisionRatio;
-                _pose.take(*_model);
+                takePose();
             }
-            EmoteProfile::Scope profComposite(EmoteProfile::Composite);
-
+            if(stereovision && _hasAffineMatrix) lookWithOneEye();
             // One image for every piece of the pose: the clips count them.
             std::vector<char> isMask(_pose.pieces.size());
             for(const auto &c : _pose.clips) {
                 for(int m : c.masks) isMask[m] = true;
             }
             _psbImages.assign(_pose.pieces.size(), {});
+            size_t coloured = 0;
             for(size_t i = 0; i < _pose.pieces.size(); ++i) {
                 const core::EmotePiece &piece = _pose.pieces[i];
                 PSBImageEntry &img = _psbImages[i];
                 img.opacity = std::min<int>(255, static_cast<int>(piece.opacity));
                 img.shown = img.opacity > 0;
-                img.clip = piece.clip;
+                if(priorDraw) {
+                    img.shown = img.shown && piece.prior && (piece.blend() < core::kBlendGray || piece.blend() > core::kBlendBlur);
+                    img.opacity /= 2;
+                }
+                img.clip = priorDraw ? -1 : piece.clip; // 0x1004c870, which cuts the pictures, does not run then
                 img.blend = piece.blend();
                 img.blendParam = static_cast<float>(piece.blendParam());
+                img.cut = piece.node->clipped;
+                if(img.cut) std::copy(std::begin(piece.node->clip), std::end(piece.node->clip), img.rect.begin());
                 if(!img.shown && !isMask[i]) continue;
                 const auto &picture = piece.picture();
-                tTVPBaseBitmap *texture = textureOf(*piece.file, picture.group);
+                const auto [texture, margin] = atlasOf(*piece.file, picture.group, picture.name);
                 if(!texture) continue;
-                img.sx = static_cast<int>(picture.left);
-                img.sy = static_cast<int>(picture.top);
-                img.width = std::min(static_cast<int>(picture.width), static_cast<int>(texture->GetWidth()) - img.sx);
-                img.height = std::min(static_cast<int>(picture.height), static_cast<int>(texture->GetHeight()) - img.sy);
+                img.sx = margin ? margin : static_cast<int>(picture.left);
+                img.sy = margin ? margin : static_cast<int>(picture.top);
+                img.width = std::min(static_cast<int>(picture.width), static_cast<int>(texture->GetWidth()) - img.sx - margin);
+                img.height = std::min(static_cast<int>(picture.height), static_cast<int>(texture->GetHeight()) - img.sy - margin);
                 if(img.width > 0 && img.height > 0) img.atlas = texture;
+                if(img.atlas && piece.colored()) colour(img, piece, coloured++);
             }
 
-            compositeSprites();
-            _lastBuiltVariables = _modelVariables;
-            _poseDirty = false;
         }
 
         // Phase-2 animated E-mote renderer: parses this player's E-mote
@@ -1315,9 +1920,40 @@ namespace motion {
             }
         }
 
+        void emptySeparate(SeparateLayerAdaptor &separate, tTJSNI_BaseLayer *layer) {
+            const tTVPRect whole(0, 0, layer->MainImage->GetWidth(), layer->MainImage->GetHeight());
+            layer->MainImage->Fill(whole, 0);
+            layer->SetImageModified(true);
+            layer->Update(separate.drawnBy ? separate.drawn : whole);
+            separate.drawnBy = this;
+            separate.drawn = tTVPRect(0, 0, 0, 0);
+        }
+        // How the target lies over the model, which also learns what can be seen of it (0x1002f620).
+        EffectGrid lookAt(int layerW, int layerH) {
+            const auto o = onLayer({ 0.0, 0.0 }, layerW, layerH), x = onLayer({ 1.0, 0.0 }, layerW, layerH), y = onLayer({ 0.0, 1.0 }, layerW, layerH);
+            EffectGrid grid;
+            grid.width = layerW;
+            grid.height = layerH;
+            grid.place = { x.x - o.x, x.y - o.y, y.x - o.x, y.y - o.y, o.x, o.y };
+            double scaleX = 1.0, scaleY = 1.0, left = 0.0, top = 0.0;
+            const double sx = std::hypot(x.x - o.x, x.y - o.y), sy = std::hypot(y.x - o.x, y.y - o.y);
+            if(sx > 1e-6 && sy > 1e-6) {
+                scaleX = x.x < o.x ? -sx : sx;
+                scaleY = y.y < o.y ? -sy : sy;
+                left = -o.x / scaleX;
+                top = -o.y / scaleY;
+            }
+            auto &world = _model->world();
+            world.viewKnown = true;
+            world.view[0] = std::min(left, left + layerW / scaleX);
+            world.view[1] = std::min(top, top + layerH / scaleY);
+            world.view[2] = std::max(left, left + layerW / scaleX);
+            world.view[3] = std::max(top, top + layerH / scaleY);
+            return grid;
+        }
         void drawPSBImages(iTJSDispatch2 *target, const ttstr &storage,
                            const std::shared_ptr<spdlog::logger> &logger) {
-            if(!_compositedEmoteBitmap && _psbImages.empty()) return;
+            if(!_compositedEmoteBitmap && _psbImages.empty() && !(_isEmoteModel && _model)) return;
             iTJSDispatch2 *realLayer = resolveRealLayer(target);
             if(!realLayer || realLayer->IsValid(0, nullptr, nullptr, realLayer) != TJS_S_TRUE) return;
             iTJSDispatch2 *tempParent = realLayer;
@@ -1335,37 +1971,21 @@ namespace motion {
             if(layerH <= 0) layerH = 720;
 
             // --- Fast path: Single blit from pre-composited E-mote model ---
-            const double cosR = std::cos(static_cast<double>(_emoteRotateRad));
-            const double sinR = std::sin(static_cast<double>(_emoteRotateRad));
-            const double modelScale = _emoteRenderScale > 0.001f ? _emoteRenderScale : 1.0;
             // from the model to the target: flip, scale, rotate, move, then the script's matrix
             const auto mapPt = [&](double lx, double ly) -> tTVPPointD {
-                const double slx = modelScale * (_flipX ? -lx : lx);
-                const double sly = modelScale * (_flipY ? -ly : ly);
-                const double sx = _coordX + slx * cosR - sly * sinR;
-                const double sy = _coordY + slx * sinR + sly * cosR;
-                if(_hasAffineMatrix) {
-                    return tTVPPointD{ _affineTx + _affineA * sx + _affineC * sy,
-                                       _affineTy + _affineB * sx + _affineD * sy };
-                }
-                return tTVPPointD{ layerW * 0.5 + sx, layerH * 0.62 + sy };
+                const auto p = onLayer({ lx, ly }, layerW, layerH);
+                return tTVPPointD{ p.x, p.y };
             };
-            if(_isEmoteModel) {
-                const auto o = mapPt(0.0, 0.0), x = mapPt(1.0, 0.0), y = mapPt(0.0, 1.0);
-                EffectGrid grid;
-                grid.width = layerW;
-                grid.height = layerH;
-                const double sx = std::hypot(x.x - o.x, x.y - o.y), sy = std::hypot(y.x - o.x, y.y - o.y);
-                if(sx > 1e-6 && sy > 1e-6) {
-                    grid.scaleX = x.x < o.x ? -sx : sx;
-                    grid.scaleY = y.y < o.y ? -sy : sy;
-                    grid.left = -o.x / grid.scaleX;
-                    grid.top = -o.y / grid.scaleY;
-                }
+            if(_isEmoteModel && _model) {
+                const EffectGrid grid = lookAt(layerW, layerH);
                 if(!(grid == _effectGrid)) {
                     _effectGrid = grid;
-                    if(_hasEffects) _poseDirty = true;
+                    if(_onTarget) _poseDirty = true;
                 }
+                // What a layer of the script shows already is below the effects, too.
+                _content = target == realLayer && EmoteGpuCompositor::available() &&
+                    !baseLayer->MainImage->GetTexture()->IsClearedTransparent() ? baseLayer->MainImage : nullptr;
+                if(_hasEffects && _content) _poseDirty = true;
             }
             if(_isEmoteModel && _poseDirty) {
                 settle();
@@ -1373,16 +1993,18 @@ namespace motion {
             }
             if(_compositedEmoteBitmap) {
                 const bool isSeparateTarget = (target != realLayer);
+                SeparateLayerAdaptor *const separate = isSeparateTarget ? ncbInstanceAdaptor<SeparateLayerAdaptor>::GetNativeInstance(target) : nullptr;
                 auto feq = [](double a, double b) { return std::abs(a - b) < 1e-4; };
                 // Only skip redundant redraws when drawing to a persistent SeparateLayerAdaptor target.
                 // Caller-owned Layer targets (e.g. motionWorkLayer) are cleared by fillRect() in TJS
                 // before draw() is called, so skipping there flashes an empty frame (violent flickering).
-                if(isSeparateTarget &&
+                if(isSeparateTarget && (!separate || separate->drawnBy == this) &&
                    _lastDrawnTarget == realLayer &&
                    _lastDrawnBitmap == _compositedEmoteBitmap &&
                    _lastDrawnPoseGen == _poseGeneration &&
                    _lastDrawnLayerW == layerW &&
                    _lastDrawnLayerH == layerH &&
+                   feq(_lastCameraX, cameraOffset.x) && feq(_lastCameraY, cameraOffset.y) &&
                    feq(_lastCoordX, _coordX) &&
                    feq(_lastCoordY, _coordY) &&
                    feq(_lastScale, _emoteRenderScale) &&
@@ -1393,16 +2015,12 @@ namespace motion {
                     (feq(_lastAffA, _affineA) && feq(_lastAffB, _affineB) &&
                      feq(_lastAffC, _affineC) && feq(_lastAffD, _affineD) &&
                      feq(_lastAffTx, _affineTx) && feq(_lastAffTy, _affineTy)))) {
-                    _pendingClear = false;
+                    _drew = false; // it still shows, with its lines
                     return;
                 }
 
-                if(_pendingClear) {
-                    tTVPRect clearR(0, 0, baseLayer->MainImage->GetWidth(),
-                                    baseLayer->MainImage->GetHeight());
-                    baseLayer->MainImage->Fill(clearR, _pendingClearColor);
-                    _pendingClear = false;
-                }
+                rememberPlaces(layerW, layerH);
+                if(separate) emptySeparate(*separate, baseLayer);
 
                 tTVPRect clipRect(0, 0, baseLayer->MainImage->GetWidth(), baseLayer->MainImage->GetHeight());
                 const tTVPRect &layerClip = baseLayer->GetClip();
@@ -1417,7 +2035,8 @@ namespace motion {
                     // whenever the camera moved or zoomed.
                     const double l = _modelMinX, t = _modelMinY;
                     const double r = l + _modelWidth, b = t + _modelHeight;
-                    const tTVPPointD d[4] = { mapPt(l, t), mapPt(r, t), mapPt(l, b), mapPt(r, b) };
+                    const auto at = [&](double x, double y) { return _onTarget ? tTVPPointD{ x, y } : mapPt(x, y); };
+                    const tTVPPointD d[4] = { at(l, t), at(r, t), at(l, b), at(r, b) };
                     const tTVPPointD uv[4] = {
                         { 0.0, 0.0 },
                         { static_cast<double>(srcRect.right), 0.0 },
@@ -1434,17 +2053,22 @@ namespace motion {
                                    static_cast<int>(std::floor(std::max(-lim, mmy.first))),
                                    static_cast<int>(std::ceil(std::min(lim, mmx.second))),
                                    static_cast<int>(std::ceil(std::min(lim, mmy.second))));
-                    if(TVPIntersectRect(&dirty, dirty, clipRect) && TVPIntersectRect(&dirty, dirty, image)) {
-                        EmoteGpuCompositor::blendToLayer(baseLayer->MainImage, dirty,
-                                                         _compositedEmoteBitmap, quad, 255, _tint);
+                    if(TVPIntersectRect(&dirty, dirty, clipRect) && TVPIntersectRect(&dirty, dirty, image) &&
+                       (!_onTarget || TVPIntersectRect(&dirty, dirty, _shownOnTarget))) {
+                        if(_onTarget && _hasEffects && _content)
+                            EmoteGpuCompositor::toLayer(baseLayer->MainImage, dirty, _compositedEmoteBitmap);
+                        else
+                            EmoteGpuCompositor::blendToLayer(baseLayer->MainImage, dirty, _compositedEmoteBitmap, quad, 255, wholeTint());
                         baseLayer->SetImageModified(true);
                         baseLayer->Update(dirty);
+                        if(separate) separate->drawn = dirty;
                     }
                 } else {
+                    const auto at = [&](double x, double y) { return _onTarget ? tTVPPointD{ x, y } : mapPt(x, y); };
                     tTVPPointD pts[3] = {
-                        mapPt(_modelMinX, _modelMinY),
-                        mapPt(_modelMinX + _modelWidth, _modelMinY),
-                        mapPt(_modelMinX, _modelMinY + _modelHeight)
+                        at(_modelMinX, _modelMinY),
+                        at(_modelMinX + _modelWidth, _modelMinY),
+                        at(_modelMinX, _modelMinY + _modelHeight)
                     };
                     tTVPRect dirty;
                     baseLayer->MainImage->AffineBlt(clipRect, _compositedEmoteBitmap, srcRect, pts,
@@ -1464,6 +2088,8 @@ namespace motion {
                 _lastDrawnPoseGen = _poseGeneration;
                 _lastDrawnLayerW = layerW;
                 _lastDrawnLayerH = layerH;
+                _lastCameraX = cameraOffset.x;
+                _lastCameraY = cameraOffset.y;
                 _lastCoordX = _coordX;
                 _lastCoordY = _coordY;
                 _lastScale = _emoteRenderScale;
@@ -1481,23 +2107,18 @@ namespace motion {
                 return;
             }
 
-            if(_pendingClear) {
-                tTVPRect clearR(0, 0, baseLayer->MainImage->GetWidth(),
-                                baseLayer->MainImage->GetHeight());
-                baseLayer->MainImage->Fill(clearR, _pendingClearColor);
-                baseLayer->SetImageModified(true);
-                baseLayer->Update(clearR);
-                _pendingClear = false;
+            if(_isEmoteModel) { // nothing of it shows
+                if(auto *separate = target != realLayer ? ncbInstanceAdaptor<SeparateLayerAdaptor>::GetNativeInstance(target) : nullptr) emptySeparate(*separate, baseLayer);
+                return;
             }
-            if(_isEmoteModel) return; // nothing of it shows
 
             int anchorX = _hasAffineMatrix ? static_cast<int>(std::lround(_affineTx))
                                            : (layerW / 2 + static_cast<int>(_coordX));
             int anchorY = _hasAffineMatrix ? static_cast<int>(std::lround(_affineTy))
                                            : (static_cast<int>(layerH * 0.62) + static_cast<int>(_coordY));
 
-            float scaleX = (_hasAffineMatrix && std::abs(_affineA) > 0.001f) ? _affineA : 1.0f;
-            float scaleY = (_hasAffineMatrix && std::abs(_affineD) > 0.001f) ? _affineD : 1.0f;
+            float scaleX = (_hasAffineMatrix && std::abs(_affineA) > 0.001) ? static_cast<float>(_affineA) : 1.0f;
+            float scaleY = (_hasAffineMatrix && std::abs(_affineD) > 0.001) ? static_cast<float>(_affineD) : 1.0f;
 
             tTVPRect unionDirty;
             bool hasDirty = false;
@@ -1704,7 +2325,6 @@ namespace motion {
                 _meshWarpScratchBmp = nullptr;
             }
             _lastDrawnTarget = nullptr;
-            _pendingClear = false;
             _compBoundsValid = false;
             if(_tempLayer) {
                 if(_tempLayer->IsValid(0, nullptr, nullptr, _tempLayer) == TJS_S_TRUE) {
@@ -1720,43 +2340,186 @@ namespace motion {
         }
 
     public:
-        void skipToSync() {}
+        // Motions that are not driven by EmotePlayer: to the end, or to the next mark.
+        void skipToSync() {
+            if(auto *m = model()) {
+                m->skipToSync();
+                layerChanged();
+            }
+        }
+        // 0x10065470: from 0 to below 1, for scripts and particles
+        static double random() {
+            static core::EmoteRandom numbers(static_cast<uint32_t>(
+                std::chrono::steady_clock::now().time_since_epoch().count()));
+            return numbers.next();
+        }
+        // 0x10032280
+        tjs_uint32 getColorWeight() const { return _tint; }
+        void setColorWeight(tjs_uint32 v) { _core.setColor(_tint = v); } // the core sets it in every step
+        tTJSVariant onAction, onSync, outline, meshline; // as the script gave them
+        tTJSVariant resourceManager; // its random() may be replaced by the script
+        std::string nameOfFile(const ttstr &path) const { return _resourceManager.nameOf(path); }
+        std::string nameOfFile(const std::shared_ptr<PSB::PSBFile> &file) const {
+            for(const auto &[name, f] : _emoteModelFiles) {
+                if(f == file) return name;
+            }
+            return {};
+        }
+        static inline void (*hookModel)(Player &) = nullptr; // see ManagerOf in PlayerView.h
+        double scriptRandom() const {
+            iTJSDispatch2 *rm = resourceManager.Type() == tvtObject ? resourceManager.AsObjectNoAddRef() : nullptr;
+            tTJSVariant v;
+            return rm && TJS_SUCCEEDED(rm->FuncCall(0, TJS_W("random"), nullptr, &v, 0, nullptr, rm)) ? static_cast<double>(v.AsReal()) : random();
+        }
+        // 0: a mask lets through what it covers by a quarter (Motion.MaskModeStencil), 1: as much as it covers
+        int maskMode = 0;
+        bool debugPrint = false, queuing = false;
+        // initPhysics() of the script has come
+        void givePhysics() { _physicsGiven = true; }
+        bool physicsGiven() const { return _physicsGiven; }
+        // of the last picture, all points of its meshes
+        tjs_int drawnVertices() const { return _model ? _model->processedPoints() : 0; }
+        // Draws only the layers with "priorDraw" of the editor, half transparent
+        bool priorDraw = false;
+        // 0x100496b0: a picture in the depth lies elsewhere for each eye
+        bool stereovision = false;
+        std::array<double, 3> stereoCamera{};
+        void setStereovision(bool on) {
+            stereovision = on;
+            applyPlace();
+            _poseDirty = true;
+        }
+        // Of Motion.Player: at once, without fading, and maybe for one layer only
+        void setMotionVariable(const std::string &name, double value, int flags) {
+            auto *m = model();
+            if(!m) return;
+            m->setVariable(name, value, flags);
+            _modelVariables[name] = value;
+            layerChanged();
+        }
+        // 0x100477f0 as of the last step
+        bool bounds(double (&box)[4]) {
+            const auto root = rootPlace();
+            if(!model() || !_model->playedOnce()) return false;
+            _model->world().meshDivisionRatio = meshDivisionRatio;
+            _model->makeGrids();
+            return _model->bounds(box, [&root](const core::MotionPoint &p) { return root.apply(p); });
+        }
+        // Another look of the lines: what was drawn last time does not count any more.
+        void linesChanged() { _lastDrawnTarget = nullptr; }
+
+        // 0x100449f0 and what it writes. The offset moves the picture on the target.
+        bool cameraActive = false, cameraAlive = false;
+        core::MotionPoint cameraOffset;
+        // Before and after each step of the model
+        void placeStage() {
+            const auto root = rootPlace();
+            _model->stage = { root.matrix(), { root.x, root.y } };
+            _model->cameraActive = cameraActive;
+        }
+        void followCamera() {
+            cameraAlive = false;
+            if(!_model) return;
+            const auto c = _model->camera({ _affineA, _affineC, _affineB, _affineD });
+            if(!c.eye) return;
+            cameraAlive = true;
+            cameraOffset = c.offset;
+        }
+        // From the model to the target: flip, scale, rotate, move, then the matrix of the script.
+        core::MotionPoint onLayer(const core::MotionPoint &p, int width, int height) const {
+            return fromRoot(rootPlace().apply(p), width, height);
+        }
+        core::MotionPoint fromRoot(const core::MotionPoint &s, int width, int height) const {
+            // Without a matrix of the script a motion stands at the corner, as in the original. The pictures of a file
+            // that is no motion have no place of their own and go where a character would stand.
+            if(!_hasAffineMatrix && !_isEmoteModel) return { width * 0.5 + s.x + cameraOffset.x, height * 0.62 + s.y + cameraOffset.y };
+            return { _affineA * s.x + _affineC * s.y + _affineTx + cameraOffset.x,
+                     _affineB * s.x + _affineD * s.y + _affineTy + cameraOffset.y };
+        }
+        // Has the last draw() changed the target, or left it as it was?
+        bool drewAgain() const { return _drew; }
+        bool isCharacter() const { return _character; }
+        // The layer behind a target, with its size
+        iTJSDispatch2 *drawnLayer(iTJSDispatch2 *target, int &width, int &height) {
+            iTJSDispatch2 *layer = resolveRealLayer(target);
+            tTJSNI_BaseLayer *base = nullptr;
+            if(!layer || TJS_FAILED(layer->NativeInstanceSupport(TJS_NIS_GETINSTANCE, tTJSNC_Layer::ClassID, (iTJSNativeInstance **)&base)) ||
+               !base || !base->MainImage) return nullptr;
+            width = base->MainImage->GetWidth();
+            height = base->MainImage->GetHeight();
+            return layer;
+        }
         void setDrawAffineTranslateMatrix(tjs_real a, tjs_real b, tjs_real c, tjs_real d,
                                           tjs_real tx, tjs_real ty) {
-            _affineA = static_cast<float>(a);
-            _affineB = static_cast<float>(b);
-            _affineC = static_cast<float>(c);
-            _affineD = static_cast<float>(d);
-            _affineTx = static_cast<float>(tx);
-            _affineTy = static_cast<float>(ty);
+            _affineA = a;
+            _affineB = b;
+            _affineC = c;
+            _affineD = d;
+            _affineTx = tx;
+            _affineTy = ty;
             _hasAffineMatrix = true;
         }
-        void setFlip(bool flipX, bool flipY) {
-            _flipX = flipX;
-            _flipY = flipY;
+        double getAngle() const { return _model && _model->turns() ? _model->angle() : _place.degrees; }
+        void setAngle(double degrees) {
+            model();
+            setRootAngle(degrees);
+            layerChanged();
         }
-        bool getFlipX() const { return _flipX; }
-        bool getFlipY() const { return _flipY; }
-        void setFlipX(bool v) { _flipX = v; }
-        void setFlipY(bool v) { _flipY = v; }
+        void setFlip(bool flipX, bool flipY) {
+            _place.flipX = flipX;
+            _place.flipY = flipY;
+            applyPlace();
+        }
+        bool getFlipX() const { return _place.flipX; }
+        bool getFlipY() const { return _place.flipY; }
+        void setFlipX(bool v) { setFlip(v, _place.flipY); }
+        void setFlipY(bool v) { setFlip(_place.flipX, v); }
 
         // Everything that emoteplayer.dll keeps in EmotePlayer itself.
         core::EmotePlayerCore &emote() {
             ensureMetadataLoaded();
             return _core;
         }
+        // The metadata that a script gives to initPhysics(): that of one of the files that the player shows, or its own.
+        void choosePhysics(const core::PsbValue &given) {
+            _physicsFile.reset();
+            _physics.reset();
+            for(const auto &f : _emoteModelFiles) {
+                if(f.second->getStructure()->root()["metadata"].data() != given.data()) continue;
+                _physicsFile = f.second; // shared with every other character of these files
+                return;
+            }
+            _physics = std::make_shared<const core::EmoteModelMetadata>(core::EmoteMetadataReader::read(given));
+        }
+        void choosePhysics(const core::Variant &given) {
+            _physicsFile.reset();
+            _physics = std::make_shared<const core::EmoteModelMetadata>(core::EmoteMetadataReaderOf<core::VariantValue>::read(core::VariantValue(given)));
+        }
+        std::shared_ptr<const core::EmoteModelMetadata> physics() const {
+            return _physics ? _physics : EmoteSharedData::metadata(_emoteModelFiles, _physicsFile.lock());
+        }
         void initPhysics() {
-            _metadataLoaded = false;
-            ensureMetadataLoaded();
+            if(_metadataLoaded && _model && _seenFiles == _resourceManager.version()) {
+                _core.initPhysics(physics()); // the motion goes on
+            } else {
+                _metadataLoaded = false;
+                ensureMetadataLoaded();
+            }
+            if(auto *m = model()) m->frameProgress(0.0); // as at 0x10069090, so the next step moves the clock
             _poseDirty = true;
         }
         void poseChanged() { _poseDirty = true; }
         void setCoord(tjs_real x, tjs_real y) {
-            _coordX = x;
-            _coordY = y;
+            setRootCoord(x, y);
             _core.setCoord(x, y);
         }
         double meshDivisionRatio = 1.0;
+        void setMeshDivisionRatio(double ratio) {
+            if(meshDivisionRatio == ratio) return;
+            meshDivisionRatio = ratio;
+            if(_model) _model->world().meshDivisionRatio = ratio;
+            layerChanged();
+        }
         int pixelateDivision = 100;
 
         bool contains(tjs_int x, tjs_int y) const {
@@ -1780,26 +2543,6 @@ namespace motion {
             const auto &b = it->second;
             return x >= b.left && x < b.left + b.width &&
                    y >= b.top && y < b.top + b.height;
-        }
-
-        iTJSDispatch2 *getCommandList() {
-            iTJSDispatch2 *arr = TJSCreateArrayObject();
-            if(_playWasCalled && !_playing && !_stopCommandSent) {
-                _stopCommandSent = true;
-                iTJSDispatch2 *cmd = TJSCreateDictionaryObject();
-                if(cmd) {
-                    tTJSVariant typeVal(TJS_W("stop"));
-                    cmd->PropSet(TJS_MEMBERENSURE, TJS_W("type"), nullptr, &typeVal, cmd);
-                    tTJSVariant nameVal(_motion);
-                    cmd->PropSet(TJS_MEMBERENSURE, TJS_W("name"), nullptr, &nameVal, cmd);
-                    tTJSVariant cmdVar(cmd, cmd);
-                    arr->PropSetByNum(TJS_MEMBERENSURE, 0, &cmdVar, arr);
-                    cmd->Release();
-                    if(auto l = _logger()) l->info("Player::getCommandList → STOP motion={}", _motion.AsStdString());
-                }
-                _isTransition = false;
-            }
-            return arr;
         }
 
         iTJSDispatch2 *createLayerGetter(iTJSDispatch2 *self, const ttstr &name) const {
@@ -2011,34 +2754,42 @@ namespace motion {
 
         // Variables that were set after the last progress() count for the picture, too.
         void settle() {
-            if(!_isEmoteModel) return;
+            if(!_isEmoteModel || !_model) return;
+            if(!isCharacter()) { // the original shows the last step, whatever the script has set since
+                if(!_model->playedOnce()) advance(0.0);
+                return;
+            }
+            _model->world().settling = true;
             _core.frameProgress(0.0);
+            _model->world().settling = false;
         }
 
-        inline static bool _useD3D = false;
         inline static bool _enableD3D = false;
 
         ResourceManager _resourceManager;
 
         bool _playing = false;
+        std::vector<std::unique_ptr<Coloured>> _coloured;
+        std::vector<std::unique_ptr<tTVPBaseBitmap>> _beforeBitmaps; // for each level of masks around effects
+        bool _clockMoved = false; // since the last composite
+        bool _drew = false; // the last draw() has changed the target
+        double _lastCameraX = 0.0, _lastCameraY = 0.0;
         bool _allplaying = false;
-        bool _playWasCalled = false;
-        bool _isTransition = false;
-        bool _stopCommandSent = false;
         mutable std::string _pendingButtonName;
         tjs_real _coordX = 0;
         tjs_real _coordY = 0;
-        float _affineA = 1.0f;
-        float _affineB = 0.0f;
-        float _affineC = 0.0f;
-        float _affineD = 1.0f;
-        float _affineTx = 0.0f;
-        float _affineTy = 0.0f;
+        double _affineA = 1.0;
+        double _affineB = 0.0;
+        double _affineC = 0.0;
+        double _affineD = 1.0;
+        double _affineTx = 0.0;
+        double _affineTy = 0.0;
         bool _hasAffineMatrix = false;
         bool _flipX = false;
         bool _flipY = false;
         ttstr _motion;
         ttstr _chara;
+        tTJSVariant _key;
         tjs_int _tickCount = 0;
         tjs_int _lastTime = 0;
         tjs_real _speed = 1.0;
@@ -2056,8 +2807,15 @@ namespace motion {
         void freeCutBitmaps() {
             _cutShapes.clear();
             _cutBitmaps.clear();
+            _beforeBitmaps.clear();
+            _coloured.clear();
+            freeEffectBitmaps();
+        }
+        // Each is as large as the target.
+        void freeEffectBitmaps() {
             delete _effectBmp;
             _effectBmp = nullptr;
+            _blurredRows.reset();
         }
         std::vector<std::pair<std::string, std::shared_ptr<PSB::PSBFile>>> _emoteModelFiles;
         core::MotionLibrary _library; // the files of the model
@@ -2073,8 +2831,7 @@ namespace motion {
         int _traceCount = 0;
         std::unordered_map<std::string, double> _lastBuiltVariables;
         uint64_t _poseGeneration = 0;
-        bool _pendingClear = false;
-        tjs_uint32 _pendingClearColor = 0;
+        std::vector<std::array<double, 4>> _drawnBoxes; // left, top, right, bottom on the target
         iTJSDispatch2 *_lastDrawnTarget = nullptr;
         const tTVPBaseBitmap *_lastDrawnBitmap = nullptr;
         uint64_t _lastDrawnPoseGen = 0;
@@ -2086,19 +2843,31 @@ namespace motion {
         float _lastRot = 0.0f;
         bool _lastFlipX = false, _lastFlipY = false;
         tjs_uint32 _lastTint = 0;
-        float _lastAffA = 0.0f, _lastAffB = 0.0f, _lastAffC = 0.0f, _lastAffD = 0.0f, _lastAffTx = 0.0f, _lastAffTy = 0.0f;
+        double _lastAffA = 0.0, _lastAffB = 0.0, _lastAffC = 0.0, _lastAffD = 0.0, _lastAffTx = 0.0, _lastAffTy = 0.0;
         bool _lastHasAffine = false;
         std::vector<PSBImageEntry> _psbImages;
         iTJSDispatch2 *_tempLayer = nullptr;
         ttstr _tempLayerPath;
         std::unordered_map<std::string, std::shared_ptr<tTVPBaseBitmap>> _nativeAtlases;
         float _emoteRenderScale = 1.0f;
+        RootLook _look;
+        bool _physicsGiven = false;
+        std::weak_ptr<PSB::PSBFile> _physicsFile;
+        std::shared_ptr<const core::EmoteModelMetadata> _physics; // of a dictionary that a script has made
+        bool _storageGuessed = false;
+        unsigned _seenFiles = 0;
+        RootPlace _place;           // of the script; the fields above and below are what is left to do when drawing
+        bool _placeInModel = false;
         float _emoteRotateRad = 0.0f;
         tTVPBaseBitmap *_compositedEmoteBitmap = nullptr;
         std::vector<CutShape> _cutShapes; // both in the order of their use in a picture
         std::vector<std::unique_ptr<tTVPBaseBitmap>> _cutBitmaps;
         size_t _usedShapes = 0, _usedCutBitmaps = 0;
         tTVPBaseBitmap *_effectBmp = nullptr; // what an effect shows instead of the model
+        std::unique_ptr<tTVPBaseBitmap> _blurredRows;
+        tTVPRect _shownOnTarget;                // what the pictures cover there
+        bool _onTarget = false;                 // the composite is a picture of the target, not of the model alone
+        const iTVPBaseBitmap *_content = nullptr; // the target while something is drawn there already
         EffectGrid _effectGrid, _compositedGrid;
         bool _hasEffects = false;
         tTVPBaseBitmap *_meshWarpScratchBmp = nullptr;
@@ -2107,6 +2876,7 @@ namespace motion {
         std::vector<core::EmoteClip> _compositedClips;
         std::vector<std::vector<int>> _clipPaths; // of each clip: the clips from the outermost to itself
         EmoteTriangles _scratchTris;
+        CompositeLists _lists;
         std::string _failedFallbackKey;
         float _compBoxMinX = 0.0f;
         float _compBoxMinY = 0.0f;

@@ -7,7 +7,6 @@
 #include <algorithm>
 #include <cstdint>
 #include <numeric>
-#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -20,16 +19,28 @@ namespace motion::core {
         const std::string *file = nullptr; // that holds the picture
         int clip = -1;                     // of EmotePose::clips
         uint32_t opacity = 0;
+        std::array<uint32_t, 4> color{};   // of the corners, clockwise from the upper left one
+        bool prior = false;                // "priorDraw" of the layer or of one around it
+        // The value of a channel that changes nothing, 0x10025950
+        uint32_t neutral() const { return (node->current().blend & 0xF0) == 0x10 ? 0x80 : 0xFF; }
+        bool colored() const {
+            const uint32_t same = neutral() == 0x80 ? 0xFF808080u : 0xFFFFFFFFu;
+            return std::any_of(color.begin(), color.end(), [same](uint32_t c) { return c != same; });
+        }
         const MotionLibrary::Picture &picture() const { return node->picture; }
         int blend() const { return node->current().blend & 0xFF0F; }
         double blendParam() const { return node->current().blendParam; }
+        // For two eyes the picture shrinks or grows towards the point where the eye is, 0x100496b0
+        double scale = 1.0;
+        MotionPoint shift;
 
         // The picture as a grid of (columns + 1) * (rows + 1) points, row by row.
         int columns() const { return node->mesh.empty() ? 1 : node->divX; }
         int rows() const { return node->mesh.empty() ? 1 : node->divY; }
         MotionPoint point(int column, int row) const {
-            if(!node->mesh.empty()) return node->mesh[static_cast<size_t>(row) * (node->divX + 1) + column];
-            return node->corner[row ? (column ? 2 : 3) : column];
+            const MotionPoint &p = !node->mesh.empty() ? node->mesh[static_cast<size_t>(row) * (node->divX + 1) + column]
+                                                       : node->corner[row ? (column ? 2 : 3) : column];
+            return scale == 1.0 ? p : MotionPoint{ p.x * scale + shift.x, p.y * scale + shift.y };
         }
     };
 
@@ -51,6 +62,10 @@ namespace motion::core {
         void take(MotionPlayer &model) {
             model.makeGrids();
             pieces.clear();
+            for(auto &c : clips) { // keep their memory
+                c.masks.clear();
+                _spare.push_back(std::move(c.masks));
+            }
             clips.clear();
             _items.clear();
             _ranges.clear();
@@ -65,7 +80,7 @@ namespace motion::core {
             for(size_t i = 0; i < _sorted.size(); ++i) {
                 const auto &item = _items[_sorted[i]];
                 _place[_sorted[i]] = static_cast<int>(i);
-                pieces.push_back({ item.node, item.file, -1, item.node->now.opacity });
+                pieces.push_back({ item.node, item.file, -1, item.node->now.opacity, item.color, item.prior });
             }
             for(size_t i = 0; i < pieces.size(); ++i) pieces[i].clip = clip(pieces[i].node->stencil);
         }
@@ -73,27 +88,33 @@ namespace motion::core {
     private:
         int clip(const MotionPlayer::Node *stencil) {
             if(!stencil) return -1;
-            const auto known = _clipOf.find(stencil);
-            if(known != _clipOf.end()) return known->second;
+            for(const auto &known : _clipOf) {
+                if(known.first == stencil) return known.second;
+            }
             EmoteClip c;
+            if(!_spare.empty()) {
+                c.masks = std::move(_spare.back());
+                _spare.pop_back();
+            }
             c.outside = (stencil->stencilType & 3) == 2;
             for(const MotionPlayer::Node *m : stencil->masks) {
-                const auto r = _ranges.find(m);
-                if(r == _ranges.end()) continue; // not visible now
-                for(size_t i = r->second.first; i < r->second.second; ++i) c.masks.push_back(_place[i]);
+                const auto *r = MotionPlayer::rangeOf(_ranges, m);
+                if(!r) continue; // not visible now
+                for(size_t i = r->first; i < r->last; ++i) c.masks.push_back(_place[i]);
             }
             c.parent = clip(stencil->stencil);
             const int index = static_cast<int>(clips.size());
             clips.push_back(std::move(c));
-            _clipOf[stencil] = index;
+            _clipOf.push_back({ stencil, index });
             return index;
         }
 
         std::vector<MotionPlayer::Item> _items;
         std::vector<size_t> _sorted; // items by depth
         std::vector<int> _place;     // of an item in pieces
-        std::unordered_map<const MotionPlayer::Node *, std::pair<size_t, size_t>> _ranges;
-        std::unordered_map<const MotionPlayer::Node *, int> _clipOf;
+        std::vector<MotionPlayer::Range> _ranges;
+        std::vector<std::pair<const MotionPlayer::Node *, int>> _clipOf;
+        std::vector<std::vector<int>> _spare;
     };
 
 } // namespace motion::core

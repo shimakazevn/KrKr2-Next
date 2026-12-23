@@ -13,9 +13,11 @@
 
 namespace motion::core {
 
-    class EmoteMetadataReader {
+    // Value: PsbValue, or VariantValue for a dictionary that a script has made.
+    template <class Value>
+    class EmoteMetadataReaderOf {
     public:
-        static EmoteModelMetadata read(const PsbValue &md) {
+        static EmoteModelMetadata read(const Value &md) {
             EmoteModelMetadata m;
             m.mirror = md["mirror"] && md["mirror"].asBool();
             m.scale = static_cast<float>(md.number("scale", 1.0));
@@ -82,9 +84,9 @@ namespace motion::core {
         }
 
         // A value that a script would read as a number. Some files hold "20" instead of 20.
-        static double loose(const PsbValue &v) {
+        static double loose(const Value &v) {
             if(!v) return 0.0;
-            return v.type() == PsbValue::String ? std::strtod(v.asString(), nullptr) : v.asDouble();
+            return v.type() == Value::String ? std::strtod(v.asString(), nullptr) : v.asDouble();
         }
 
     private:
@@ -100,24 +102,24 @@ namespace motion::core {
             for(const auto &d : m.selectors) if(is(d.label)) return true;
             return false;
         }
-        static float real(const PsbValue &v, const char *key) { return static_cast<float>(v.number(key)); }
+        static float real(const Value &v, const char *key) { return static_cast<float>(v.number(key)); }
 
-        static std::vector<PsbValue> each(const PsbValue &list) {
-            std::vector<PsbValue> out;
+        static std::vector<Value> each(const Value &list) {
+            std::vector<Value> out;
             for(size_t i = 0; i < list.size(); ++i) out.push_back(list[i]);
             return out;
         }
-        static std::vector<PsbValue> enabled(const PsbValue &list) {
+        static std::vector<Value> enabled(const Value &list) {
             auto out = each(list);
             out.erase(std::remove_if(out.begin(), out.end(),
-                                     [](const PsbValue &v) { return !v["enabled"] || !v["enabled"].asBool(); }),
+                                     [](const Value &v) { return !v["enabled"] || !v["enabled"].asBool(); }),
                       out.end());
             return out;
         }
 
-        static EmoteVec2 vec(const PsbValue &v) { return { real(v, "x"), real(v, "y") }; }
+        static EmoteVec2 vec(const Value &v) { return { real(v, "x"), real(v, "y") }; }
 
-        static EmoteFrameGraph graph(const PsbValue &v) {
+        static EmoteFrameGraph graph(const Value &v) {
             EmoteFrameGraph g;
             for(const auto &e : each(v["edge"]))
                 g.edges.push_back({ static_cast<float>(e[size_t(0)].asInt()), static_cast<float>(e[1].asInt()) });
@@ -129,7 +131,7 @@ namespace motion::core {
         }
 
         // 0x1006e4b0, 0x1006e340
-        static EmoteBustDef bust(const PsbValue &v) {
+        static EmoteBustDef bust(const Value &v) {
             EmoteBustDef d;
             d.baseLayer = v.text("baseLayer");
             d.lr = v.text("var_lr");
@@ -149,7 +151,7 @@ namespace motion::core {
         }
 
         // 0x10070190, 0x1006fc90
-        static EmotePendulumDef pendulum(const PsbValue &v) {
+        static EmotePendulumDef pendulum(const Value &v) {
             EmotePendulumDef d;
             d.baseLayer = v.text("baseLayer");
             d.lr = v.text("var_lr");
@@ -186,12 +188,11 @@ namespace motion::core {
         }
 
         // 0x1007ace0
-        static void variable(EmoteModelMetadata &m, const PsbValue &v) {
+        static void variable(EmoteModelMetadata &m, const Value &v) {
             const std::string label = v.text("label");
-            m.variableKeys.push_back(label);
+            if(!m.variableRanges.count(label)) m.variableKeys.push_back(label); // the files of the game name some twice
             auto &range = m.variableRanges[label];
             auto &frames = m.variableFrames[label];
-            frames.clear();
             for(const auto &f : each(v["frameList"])) {
                 const double frame = loose(f["frame"]);
                 range.min = std::min(range.min, frame);
@@ -201,7 +202,7 @@ namespace motion::core {
         }
 
         // 0x1007cea0 and 0x1007d680
-        static void timelines(EmoteModelMetadata &m, const PsbValue &list) {
+        static void timelines(EmoteModelMetadata &m, const Value &list) {
             for(const auto &v : each(list)) {
                 if(v.text("type") == "folder") {
                     timelines(m, v["children"]);
@@ -237,5 +238,7 @@ namespace motion::core {
             }
         }
     };
+
+    using EmoteMetadataReader = EmoteMetadataReaderOf<PsbValue>;
 
 } // namespace motion::core

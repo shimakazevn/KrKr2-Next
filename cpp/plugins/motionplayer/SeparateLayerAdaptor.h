@@ -18,6 +18,39 @@ namespace motion {
             }
         }
 
+        // The original keeps a layer for each picture; here one holds them all. "absolute" is the place of the
+        // first among the other layers.
+        tjs_int getAbsolute() const { return _absolute; }
+        void setAbsolute(tjs_int v) {
+            _absolute = v;
+            placeChild();
+        }
+        tTJSVariant getTargetLayer() const { return _targetGiven ? _targetLayer : tTJSVariant(_owner, _owner); }
+        void setTargetLayer(tTJSVariant v) {
+            _targetLayer = v;
+            _targetGiven = true;
+            clear();
+        }
+        void clear() { // 0x100286e0
+            drawnBy = nullptr;
+            if(!_childLayer) return;
+            if(_childLayer->IsValid(0, nullptr, nullptr, _childLayer) == TJS_S_TRUE) _childLayer->Invalidate(0, nullptr, nullptr, _childLayer);
+            _childLayer->Release();
+            _childLayer = nullptr;
+        }
+        void assign(SeparateLayerAdaptor &from) { // 0x10027e80
+            if(!from._childLayer || from._childLayer->IsValid(0, nullptr, nullptr, from._childLayer) != TJS_S_TRUE) return clear();
+            iTJSDispatch2 *child = getOrCreateChildLayer();
+            if(!child) return;
+            drawnBy = nullptr; // no player knows this picture as its own
+            tTJSVariant source(from._childLayer, from._childLayer), *p = &source;
+            child->FuncCall(0, TJS_W("assignImages"), nullptr, nullptr, 1, &p, child);
+            for(const tjs_char *name : { TJS_W("left"), TJS_W("top"), TJS_W("width"), TJS_W("height"), TJS_W("visible"), TJS_W("opacity") }) {
+                tTJSVariant v;
+                if(TJS_SUCCEEDED(from._childLayer->PropGet(0, name, nullptr, &v, from._childLayer))) child->PropSet(0, name, nullptr, &v, child);
+            }
+        }
+
         ~SeparateLayerAdaptor() {
             if(_childLayer) {
                 if(_childLayer->IsValid(0, nullptr, nullptr, _childLayer) == TJS_S_TRUE) {
@@ -41,6 +74,9 @@ namespace motion {
         SeparateLayerAdaptor(const SeparateLayerAdaptor &) = delete;
         SeparateLayerAdaptor &operator=(const SeparateLayerAdaptor &) = delete;
 
+        // Each draw replaces what the last one has shown (0x100288c0, 0x100288f0).
+        const void *drawnBy = nullptr;
+        tTVPRect drawn; // where that was
         iTJSDispatch2 *getOwner() const { return _owner; }
         iTJSDispatch2 *getTarget() const { return _target; }
         void setTarget(iTJSDispatch2 *target) {
@@ -57,6 +93,7 @@ namespace motion {
             if(!_owner || _owner->IsValid(0, nullptr, nullptr, _owner) != TJS_S_TRUE) {
                 return nullptr;
             }
+            iTJSDispatch2 *const _owner = parentLayer();
             tTJSNI_BaseLayer *ownerBase = nullptr;
             _owner->NativeInstanceSupport(TJS_NIS_GETINSTANCE, tTJSNC_Layer::ClassID,
                                           (iTJSNativeInstance **)&ownerBase);
@@ -123,10 +160,22 @@ namespace motion {
                 childBase->SetVisible(true);
             }
             _childLayer = newLayer;
+            placeChild();
             return _childLayer;
         }
 
     private:
+        iTJSDispatch2 *parentLayer() const {
+            return _targetGiven && _targetLayer.Type() == tvtObject && _targetLayer.AsObjectNoAddRef() ? _targetLayer.AsObjectNoAddRef() : _owner;
+        }
+        void placeChild() {
+            if(!_absolute || !_childLayer || _childLayer->IsValid(0, nullptr, nullptr, _childLayer) != TJS_S_TRUE) return;
+            const tTJSVariant v(_absolute);
+            _childLayer->PropSet(0, TJS_W("absolute"), nullptr, &v, _childLayer);
+        }
+        tjs_int _absolute = 0;
+        tTJSVariant _targetLayer;
+        bool _targetGiven = false;
         iTJSDispatch2 *_owner = nullptr;
         iTJSDispatch2 *_target = nullptr;
         iTJSDispatch2 *_childLayer = nullptr;

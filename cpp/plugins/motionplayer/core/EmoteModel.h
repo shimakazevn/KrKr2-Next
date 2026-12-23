@@ -20,7 +20,7 @@ namespace motion::core {
         // chara and motion: "base" of the metadata
         void open(const std::string &chara, const std::string &motion) {
             _player = std::make_unique<MotionPlayer>(library);
-            _player->chara = chara;
+            _player->setChara(chara);
             _player->play(motion, MotionPlayer::Force);
         }
         MotionPlayer *player() { return _player.get(); }

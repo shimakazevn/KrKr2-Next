@@ -36,12 +36,13 @@ namespace motion::core {
         kBlendBlur = 0x10D,
     };
 
-    // One colour channel d below a layer of colour s, before the alpha of the layer.
+    // One colour channel d below a layer of colour s, before the alpha of the layer. Compared
+    // with the original for every mode, see PORT_STATUS.md.
     inline float emoteBlend(int mode, float d, float s) {
         switch(mode) {
             case kBlendAdd:
             case kBlendLinearDodge: return std::min(1.0f, d + s);
-            case kBlendBurn:
+            case kBlendBurn: return std::max(0.0f, d - s);
             case kBlendBurn5:
             case kBlendLinearBurn: return std::max(0.0f, d + s - 1.0f);
             case kBlendMultiply: return d * s;
@@ -57,6 +58,25 @@ namespace motion::core {
             case kBlendDifference: return std::fabs(d - s);
             case kBlendExclusion: return d + s - 2.0f * d * s;
             default: return s;
+        }
+    }
+
+    // The same with the alpha of the layer: two modes scale the layer first and cut off after that.
+    inline float emoteBlend(int mode, float d, float s, float a) {
+        if(mode == kBlendAdd) return std::min(1.0f, d + s * a);
+        if(mode == kBlendBurn5) return std::max(0.0f, d - (1.0f - s) * a);
+        return d + (emoteBlend(mode, d, s) - d) * a;
+    }
+    // Five modes do the same with the alpha below (d) and that of the picture before its opacity (s), so
+    // two of them draw on what is transparent. The others keep what is there.
+    inline float emoteBlendAlpha(int mode, float d, float s) {
+        switch(mode) {
+            case kBlendLinearDodge: return std::min(1.0f, d + s);
+            case kBlendLighten: return std::max(d, s);
+            case kBlendBurn:
+            case kBlendLinearBurn: return std::max(0.0f, d + s - 1.0f);
+            case kBlendGray: return d * s;
+            default: return d;
         }
     }
 

@@ -81,12 +81,15 @@ namespace motion::core {
                 return;
             }
             const float from = static_cast<float>(start / modelScale), to = static_cast<float>(goal / modelScale);
-            if(!_active || from != _start || to != _goal) {
+            // The same way again goes on with the gusts that are under way, and in the scale it had.
+            if(!_active || start != _startGiven || goal != _goalGiven) {
                 for(auto &g : _gusts) g = Gust();
+                _start = from;
+                _goal = to;
             }
             _active = true;
-            _start = from;
-            _goal = to;
+            _startGiven = start;
+            _goalGiven = goal;
             _min = static_cast<float>(min);
             _max = static_cast<float>(max);
             _phase = 0.0f;
@@ -132,6 +135,7 @@ namespace motion::core {
             float strength = 0.0f;
         };
         bool _active = false;
+        double _startGiven = 0.0, _goalGiven = 0.0;
         float _start = 0.0f, _goal = 0.0f, _min = 0.0f, _max = 0.0f, _speed = 0.0f, _phase = 0.0f;
         Gust _gusts[128];
     };
@@ -184,6 +188,10 @@ namespace motion::core {
             lr = emote_physics::swing((_origin.x - _pos.x) * scale * _def->scaleX, -1.15f);
             ud = emote_physics::swing((-((_origin.y - _pos.y) * scale) - _def->offset) * _def->scaleY, 1.15f);
         }
+
+        const EmoteVec2 &origin() const { return _origin; }
+        const EmoteVec2 &position() const { return _pos; }
+        const EmoteVec2 &velocity() const { return _velocity; }
 
         float lr = 0.0f, ud = 0.0f;
 
@@ -277,8 +285,8 @@ namespace motion::core {
 
         // What hangs far down begins to wave.
         void bend(float dt) {
-            if(std::fabs(ud) <= 28.0f) _bendStrength = std::max(0.0f, _bendStrength - dt * 0.03125f);
-            else _bendStrength = std::min(1.0f, dt * 0.03125f + _bendStrength);
+            if(std::fabs(ud) > 28.0f) _bendStrength = std::min(1.0f, dt * 0.03125f + _bendStrength);
+            else _bendStrength = std::max(0.0f, _bendStrength - dt * 0.03125f);
             _bendPhase = static_cast<float>(std::fmod(
                 static_cast<double>(_def->bendSpeed * _bendStrength * dt + _bendPhase),
                 static_cast<double>(6.28318548f)));
@@ -287,6 +295,12 @@ namespace motion::core {
             lrm -= b;
             lr += b;
         }
+
+        const EmoteVec2 &origin() const { return _origin; }
+        const EmoteVec2 &position(int i) const { return _pos[i]; }
+        const EmoteVec2 &velocity(int i) const { return _velocity[i]; }
+        float bendPhase() const { return _bendPhase; }
+        float bendStrength() const { return _bendStrength; }
 
         float lr = 0.0f, lrm = 0.0f, ud = 0.0f;
 

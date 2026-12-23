@@ -70,6 +70,8 @@ namespace motion::core {
         inline const char *asString() const;
         // the bytes of a resource
         inline std::pair<const uint8_t *, size_t> asResource() const;
+        // its number, and whether it is one of the extra ones
+        inline std::pair<uint32_t, bool> resource() const;
 
         // lists and dictionaries
         inline size_t size() const;
@@ -314,6 +316,12 @@ namespace motion::core {
         const uint32_t index = PsbObject::read(_at + 1, *_at - 0x14u);
         return reinterpret_cast<const char *>(_file->base() + _file->_strings +
                                               PsbObject::array(_file->base() + _file->_stringOffsets)[index]);
+    }
+
+    inline std::pair<uint32_t, bool> PsbValue::resource() const {
+        const int k = kind();
+        if(k != 8 && k != 9) return { 0xFFFFFFFFu, false };
+        return { PsbObject::read(_at + 1, *_at - (k == 9 ? 0x21u : 0x18u)), k == 9 };
     }
 
     inline std::pair<const uint8_t *, size_t> PsbValue::asResource() const {

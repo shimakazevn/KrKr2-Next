@@ -27,19 +27,33 @@ namespace motion {
             }
         };
 
-        EmoteTriangles tris; // model space -> atlas texels
+        // Where the model lies on the target.
+        struct Place {
+            double xx = 1.0, xy = 0.0, yx = 0.0, yy = 1.0, x = 0.0, y = 0.0;
+            tTVPPointD of(double px, double py) const { return { xx * px + yx * py + x, xy * px + yy * py + y }; }
+            bool operator==(const Place &o) const {
+                return xx == o.xx && xy == o.xy && yx == o.yx && yy == o.yy && x == o.x && y == o.y;
+            }
+        };
+
+        EmoteTriangles tris; // model space, or the target when update() had a place -> atlas texels
         double minX = 0, minY = 0, maxX = 0, maxY = 0;
         uint64_t revision = 0; // another number for every other geometry
 
         bool empty() const { return tris.dst.empty(); }
 
         // Returns whether the geometry changed.
-        bool update(const core::EmotePiece &piece, const Texels &texels) {
+        bool update(const core::EmotePiece &piece, const Texels &texels, const Place *place = nullptr) {
             const int nx = piece.columns(), ny = piece.rows();
             const size_t count = static_cast<size_t>(nx + 1) * (ny + 1);
             _next.resize(count);
             for(int j = 0, n = 0; j <= ny; ++j) {
-                for(int i = 0; i <= nx; ++i, ++n) _next[n] = piece.point(i, j);
+                for(int i = 0; i <= nx; ++i, ++n) {
+                    _next[n] = piece.point(i, j);
+                    if(!place) continue;
+                    const auto p = place->of(_next[n].x, _next[n].y);
+                    _next[n] = { p.x, p.y };
+                }
             }
             const bool sameTexels = nx == _nx && ny == _ny && texels == _texels;
             if(revision && sameTexels && std::memcmp(_next.data(), _points.data(), count * sizeof(core::MotionPoint)) == 0)
@@ -70,29 +84,24 @@ namespace motion {
 
     private:
         void emitTriangles(int nx, int ny, const Texels &texels, bool sameTexels) {
-            // Corner offsets of the two triangles of a cell, as in EmoteTriangles::addQuad().
-            static constexpr int cx[6] = { 0, 1, 0, 1, 0, 1 };
-            static constexpr int cy[6] = { 0, 0, 1, 0, 1, 1 };
-            const size_t count = static_cast<size_t>(nx) * ny * 6;
+            const size_t count = static_cast<size_t>(nx + 1) * (ny + 1);
             tris.dst.resize(count);
+            for(size_t i = 0; i < count; ++i) tris.dst[i] = tTVPPointD{ _points[i].x, _points[i].y };
+            if(sameTexels) return;
             tris.src.resize(count);
-            tTVPPointD *d = tris.dst.data(), *t = tris.src.data();
-            for(int j = 0; j < ny; ++j) {
-                for(int i = 0; i < nx; ++i, d += 6) {
-                    for(int k = 0; k < 6; ++k) {
-                        const auto &p = _points[static_cast<size_t>(j + cy[k]) * (nx + 1) + i + cx[k]];
-                        d[k].x = p.x;
-                        d[k].y = p.y;
-                    }
+            for(int j = 0, n = 0; j <= ny; ++j) {
+                for(int i = 0; i <= nx; ++i, ++n) {
+                    tris.src[n].x = texels.left + static_cast<double>(i) / nx * texels.width;
+                    tris.src[n].y = texels.top + static_cast<double>(j) / ny * texels.height;
                 }
             }
-            if(sameTexels) return;
+            // two triangles for a cell, as in EmoteTriangles::addQuad(); a grid has at most 52 x 52 points
+            tris.index.clear();
+            tris.index.reserve(static_cast<size_t>(nx) * ny * 6);
             for(int j = 0; j < ny; ++j) {
-                for(int i = 0; i < nx; ++i, t += 6) {
-                    for(int k = 0; k < 6; ++k) {
-                        t[k].x = texels.left + static_cast<double>(i + cx[k]) / nx * texels.width;
-                        t[k].y = texels.top + static_cast<double>(j + cy[k]) / ny * texels.height;
-                    }
+                for(int i = 0; i < nx; ++i) {
+                    const auto a = static_cast<tjs_uint16>(j * (nx + 1) + i), b = static_cast<tjs_uint16>(a + nx + 1);
+                    for(const int k : { a + 0, a + 1, b + 0, a + 1, b + 0, b + 1 }) tris.index.push_back(static_cast<tjs_uint16>(k));
                 }
             }
             _nx = nx;
