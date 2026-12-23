@@ -49,13 +49,16 @@ namespace motion::core {
         bool hidden(int clip) const {
             if(clip < 0) return false;
             for(int c : path(clip)) {
-                if(!_clips[c].outside && _boxes[c].empty()) return true;
+                if(_clips[c].bounded() && _boxes[c].empty()) return true;
             }
             return false;
         }
 
         // clipOf: the clip of each piece, -1 without. shown: whether it is drawn at all.
-        std::vector<EmoteCut> split(const std::vector<int> &clipOf, const std::vector<char> &shown, const EmoteBox &area) const {
+        // single: every piece is cut apart from the others. Where a shape is half transparent, pieces that lie on each other
+        // look different when they are cut together.
+        std::vector<EmoteCut> split(const std::vector<int> &clipOf, const std::vector<char> &shown, const EmoteBox &area, bool single = false) {
+            _single = single;
             return clipOf.empty() ? std::vector<EmoteCut>() : split(clipOf, shown, 0, clipOf.size() - 1, 0, area);
         }
 
@@ -79,9 +82,9 @@ namespace motion::core {
                     continue;
                 }
                 EmoteBox b = area;
-                if(!_clips[clip].outside) b = b.in(box(clip));
+                if(_clips[clip].bounded()) b = b.in(box(clip));
                 for(size_t k = 0; k < level; ++k) {
-                    if(!_clips[way[k]].outside) b = b.in(box(way[k]));
+                    if(_clips[way[k]].bounded()) b = b.in(box(way[k]));
                 }
                 if(open && leaf && apart(out.back(), clip)) {
                     out.back().clips.push_back(clip);
@@ -94,7 +97,7 @@ namespace motion::core {
                 c.clips.push_back(clip);
                 c.box = b;
                 out.push_back(std::move(c));
-                open = true;
+                open = !_single;
             }
             for(EmoteCut &c : out) {
                 if(deeper) c.inner = split(clipOf, shown, c.first, c.last, level + 1, c.box);
@@ -103,9 +106,9 @@ namespace motion::core {
         }
         static bool has(const std::vector<int> &list, int v) { return std::find(list.begin(), list.end(), v) != list.end(); }
         bool apart(const EmoteCut &cut, int clip) const {
-            if(_clips[clip].outside) return false;
+            if(!_clips[clip].bounded()) return false;
             for(int c : cut.clips) {
-                if(_clips[c].outside || !box(c).in(box(clip)).empty()) return false;
+                if(!_clips[c].bounded() || !box(c).in(box(clip)).empty()) return false;
             }
             return true;
         }
@@ -113,6 +116,7 @@ namespace motion::core {
         const std::vector<EmoteClip> &_clips;
         std::vector<EmoteBox> _boxes;
         std::vector<std::vector<int>> _paths;
+        bool _single = false;
     };
 
 } // namespace motion::core

@@ -163,7 +163,7 @@ tTJSVariant motion::ResourceManager::load(ttstr path) const {
         file->setKeepStructure(true);
         bool loadOk = false;
         try {
-            loadOk = file->loadPSBFile(actualPath);
+            loadOk = file->loadPSBFile(actualPath) && file->getStructure();
         } catch(const std::exception &e) {
             LOGGER->error("emote load file exception {}: {}", actualPath.AsStdString(), e.what());
             loadOk = false;

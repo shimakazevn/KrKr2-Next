@@ -34,7 +34,7 @@ namespace motion::script {
             if(mode == 1) return by(1, 0xF, 0);
             if(mode == 2) return by(3, 0xE, 2);
             if(mode == 0xC) return by(0xD, 0xC, 0xB);
-            return mode >= 3 && mode <= 0x1C ? 0x100 : -1; // drawn by no mesh, 0x100b8a80
+            return mode >= 3 && mode <= 0x1C && mode != 6 && mode != 7 ? 0x100 : -1; // drawn by no mesh, 0x100b8a80
         }
 
         // 0x100ab310. vertices: (divX + 1) * (divY + 1) points, row by row
@@ -207,7 +207,15 @@ namespace motion::script {
             while(len > 0 && !inside(u, v)) ++dst, --len, u += du, v += dv;
             if(len <= 0) return;
             const bool smooth = _smooth && !_holdAlpha && (_method == 0 || _method == 0xB);
-            if(!smooth) return nearest(dst, len, reinterpret_cast<const tjs_uint32 *>(_from), u, v, du, dv, _fromPitch);
+            if(!smooth) {
+                // Rows that follow a row of the source are drawn by other functions (0x100b8a80), and with
+                // additive alpha by those that mix by alpha
+                const auto *line = reinterpret_cast<const tjs_uint32 *>(_from + static_cast<std::ptrdiff_t>(v >> 16) * _fromPitch);
+                if(dv == 0 && _method == 0xC)
+                    return _opacity == 255 ? TVPStretchAlphaBlend_a(dst, len, line, u, du) : TVPStretchAlphaBlend_ao(dst, len, line, u, du, _opacity);
+                if(dv == 0 && _method == 0xB && _opacity != 255 && !_holdAlpha) return TVPStretchAlphaBlend_o(dst, len, line, u, du, _opacity);
+                return nearest(dst, len, reinterpret_cast<const tjs_uint32 *>(_from), u, v, du, dv, _fromPitch);
+            }
             u -= 32768, v -= 32768;
             const auto pixel = [&](tjs_uint32 *to, tjs_int pu, tjs_int pv) { // false: all four neighbours are there
                 const auto at = [&](int x, int y) {
@@ -309,9 +317,8 @@ namespace motion::script {
         const auto points = patch ? gridOf(patchOf(*p[5]), divX, divY) : pointsOf(*p[5]);
         MeshPainter painter(self, source);
         const bool hold = MeshPainter::number(self, TJS_W("holdAlpha")) != 0;
-        const ttstr name = copy ? (patch ? TJS_W("bezierPatchCopy") : TJS_W("meshCopy")) : (patch ? TJS_W("operateBezierPatch") : TJS_W("operateMesh"));
         if(copy) {
-            if(painter.face() != 0 && painter.face() != 1 && painter.face() != 4) TVPThrowExceptionMessage(TJS_W("%1: not drawable face type."), name);
+            if(painter.face() != 0 && painter.face() != 1 && painter.face() != 4) TVPThrowExceptionMessage(TJS_W("not drawable face type."));
             if(n(9, 0)) {
                 tTJSVariant v[5] = { whole(0), whole(0), whole(MeshPainter::number(self, TJS_W("width"))), whole(MeshPainter::number(self, TJS_W("height"))),
                                      whole(MeshPainter::number(self, TJS_W("neutralColor"))) };
@@ -326,7 +333,7 @@ namespace motion::script {
                 if(mode < 2 || mode == 6 || mode == 7 || mode > 0x1C) mode = 1;
             }
             const int method = painter.methodOf(mode);
-            if(method < 0) TVPThrowExceptionMessage(TJS_W("%1: not drawable face type."), name);
+            if(method < 0) TVPThrowExceptionMessage(TJS_W("not drawable face type"));
             painter.draw(n(1, 0), n(2, 0), n(3, 0), n(4, 0), points, divX, divY, method, n(9, 255), hold, n(10, 0));
         }
         const auto look = [&](const tjs_char *property) {

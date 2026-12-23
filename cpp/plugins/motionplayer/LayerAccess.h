@@ -152,21 +152,23 @@ namespace motion::script {
         struct Step {
             size_t node;
             std::string label;
-            int particle; // of a layer of type 4, else -1
+            uint64_t particle; // Model::serial of one particle of a layer of type 4, else 0
+            size_t index; // where it was in the list; it moves when older ones die
         };
 
         Place(iTJSDispatch2 *owner, Finder finder) : _owner(owner, owner), _finder(finder) {}
 
         Player *owner() const { return _finder(_owner.AsObjectNoAddRef()); }
-        Place to(size_t node, const std::string &label, int particle = -1) const {
+        Place to(size_t node, const std::string &label) const {
             Place p(*this);
-            p._steps.push_back({ node, label, particle });
+            p._steps.push_back({ node, label, 0, 0 });
             return p;
         }
         // One of the particles of the layer at the end of the way.
-        Place particle(int index) const {
+        Place particle(const Model &m, size_t index) const {
             Place p(*this);
-            p._steps.back().particle = index;
+            p._steps.back().particle = m.serial;
+            p._steps.back().index = index;
             return p;
         }
 
@@ -189,11 +191,15 @@ namespace motion::script {
             for(size_t i = 0; m && i < steps; ++i) {
                 const Model::Node *n = layerIn(*m, _steps[i]);
                 if(!n) return nullptr;
-                if(_steps[i].particle < 0) {
+                if(!_steps[i].particle) {
                     m = n->child.get();
                 } else {
-                    const auto particle = static_cast<size_t>(_steps[i].particle);
-                    m = n->emitter && particle < n->emitter->particles.size() ? n->emitter->particles[particle].get() : nullptr;
+                    m = nullptr;
+                    if(!n->emitter) return nullptr;
+                    const auto &all = n->emitter->particles;
+                    const auto it = [&](const auto &c) { return c->serial == _steps[i].particle; };
+                    if(_steps[i].index < all.size() && it(all[_steps[i].index])) m = all[_steps[i].index].get();
+                    else if(const auto found = std::find_if(all.begin(), all.end(), it); found != all.end()) m = found->get();
                 }
             }
             return m;
@@ -402,12 +408,9 @@ namespace motion::script {
                 return say(list({ real(m.a), real(-m.c), real(-m.b), real(m.d) }));
             }
             if(is(TJS_W("vtx"))) {
-                std::vector<tTJSVariant> corners;
-                for(const auto &c : n.corner) {
-                    const core::MotionPoint p = root.apply(c);
-                    corners.push_back(dictionary({ { TJS_W("x"), real(p.x) }, { TJS_W("y"), real(p.y) } }));
-                }
-                return say(list(corners));
+                // 0x1002b7b0 writes all four corners to the index 0 of its list: only the last one is left
+                const core::MotionPoint p = root.apply(n.corner[3]);
+                return say(list({ dictionary({ { TJS_W("x"), real(p.x) }, { TJS_W("y"), real(p.y) } }) }));
             }
             if(is(TJS_W("color"))) {
                 std::vector<tTJSVariant> colors;
@@ -432,7 +435,7 @@ namespace motion::script {
                 if(!n.emitter) return say(tTJSVariant());
                 std::vector<tTJSVariant> all;
                 for(size_t i = 0; i < n.emitter->particles.size(); ++i)
-                    all.push_back(motionObject(_place.particle(static_cast<int>(i))));
+                    all.push_back(motionObject(_place.particle(*n.emitter->particles[i], i)));
                 return say(list(all));
             }
             return false;
@@ -475,12 +478,15 @@ namespace motion::script {
         return list(names);
     }
 
-    // 0x10031070: here first, then in the inner motions. With "/" the name is
-    // "chara/motion/label" (0x100311f0). False if there is no such layer.
+    // 0x10031070: here first, then in the inner motions. With "/" the name is the way through the layers
+    // above, "/group/label" (0x100311f0, 0x1002f880). False if there is no such layer.
     inline bool findLayer(const Model &m, const Place &here, const std::string &name, bool path, Place &found,
                           const Model *&in) {
         const auto matches = [&](const Model::Node &n) {
-            return path ? m.chara + "/" + m.motion() + "/" + n.label == name : n.label == name;
+            if(!path) return n.label == name;
+            std::string way;
+            for(const Model::Node *at = &n; at != m.nodes()[0].get(); at = m.nodes()[static_cast<size_t>(at->parent)].get()) way = "/" + at->label + way;
+            return way == name;
         };
         for(size_t i = 1; i < m.nodes().size(); ++i) {
             if(!matches(*m.nodes()[i])) continue;
@@ -546,9 +552,9 @@ namespace motion::script {
         return rectangle(a.p[0].x, a.p[0].y, a.p[1].x, a.p[1].y);
     }
 
-    // One picture to draw, 0x100586d0. "id" counts the pictures here; the original gives numbers
-    // that belong to the layer for as long as it lives.
-    inline tTJSVariant command(const Model::Item &item, const Player::RootPlace &root, size_t id) {
+    // One picture to draw, 0x100586d0. "id" is the first number that its layer has from the ResourceManager. The layer
+    // of a mask has no "stencilChain" at all.
+    inline tTJSVariant command(const Model::Item &item, const Player::RootPlace &root, uint32_t division, bool mask = false) {
         const Model::Node &n = *item.node;
         const auto &k = n.current();
         const core::MotionPoint at = root.apply(core::MotionPoint{ n.now.x, n.now.y });
@@ -561,8 +567,8 @@ namespace motion::script {
         }
         std::vector<std::pair<const tjs_char *, tTJSVariant>> all{
             { TJS_W("src"), text(k.src) },
-            { TJS_W("key"), text(*item.file) },
-            { TJS_W("id"), whole(static_cast<tjs_int64>(id)) },
+            { TJS_W("key"), item.file->empty() ? text(*item.file) : tTJSVariant(TVPGetPlacedPath(ttstr(item.file->c_str()))) },
+            { TJS_W("id"), whole(static_cast<tjs_int64>(n.numbers[0])) },
             { TJS_W("coord"), list({ real(at.x), real(at.y), real(n.now.z) }) },
             { TJS_W("mtx"), list({ real(m.a), real(m.b), real(m.c), real(m.d) }) },
             { TJS_W("originX"), real(n.picture.originX + k.ox) },
@@ -571,13 +577,13 @@ namespace motion::script {
             { TJS_W("blendMode"), whole(k.blend) },
             { TJS_W("color"), list(colors) },
             { TJS_W("coordinate"), whole(n.coordinate) },
-            { TJS_W("meshTransform"), whole(n.mesh.empty() ? n.meshTransform : 2) },
+            { TJS_W("meshTransform"), whole(!n.mesh.empty() ? 2 : n.patch.empty() ? 0 : n.meshTransform) },
             { TJS_W("triPriority"), whole(n.priority) },
-            { TJS_W("clipRect"), clipOf(n, root) },
-            { TJS_W("stencilChain"), tTJSVariant() }
+            { TJS_W("clipRect"), clipOf(n, root) }
         };
+        if(!mask) all.push_back({ TJS_W("stencilChain"), tTJSVariant() });
         if(n.mesh.empty()) {
-            all.push_back({ TJS_W("bezierPatch"), dictionary({ { TJS_W("division"), whole(n.meshDivision) }, { TJS_W("patch"), list(patch) } }) });
+            all.push_back({ TJS_W("bezierPatch"), dictionary({ { TJS_W("division"), whole(static_cast<tjs_int64>(division)) }, { TJS_W("patch"), list(patch) } }) });
         } else {
             std::vector<tTJSVariant> points;
             for(const auto &q : n.mesh) {
@@ -601,7 +607,7 @@ namespace motion::script {
         std::vector<Model::Item> items;
         std::vector<Model::Range> ranges;
         m.makeGrids();
-        m.drawItems(items, &ranges);
+        m.drawItems(items, &ranges, 0xFF808080u, false, true);
         std::vector<tTJSVariant> all;
         const auto byDepth = [&](std::vector<size_t> &which) {
             std::stable_sort(which.begin(), which.end(),
@@ -610,28 +616,38 @@ namespace motion::script {
         std::vector<size_t> order(items.size());
         std::iota(order.begin(), order.end(), size_t{ 0 });
         byDepth(order);
+        // One object for each picture: where it is a mask as well, its own masks are seen there too.
+        std::vector<tTJSVariant> made;
+        for(const auto &item : items) made.push_back(command(item, root, m.divisionOf(*item.node)));
         for(size_t i : order) {
-            if(items[i].node->now.opacity == 0) continue; // as a mask it counts
-            tTJSVariant one = command(items[i], root, i);
+            if(items[i].node->now.opacity == 0) continue; // as a mask it counts, but without masks of its own
+            const tTJSVariant &one = made[i];
             std::vector<tTJSVariant> chain;
             for(const Model::Node *s = items[i].node->stencil; s; s = s->stencil) {
+                if(!(s->stencilWay() & 4)) { // a picture that cuts by itself: its own object, no list
+                    size_t k = 0;
+                    while(k < items.size() && items[k].node != s) ++k;
+                    const tTJSVariant mesh = k < items.size() ? made[k] : command({ s, items[i].file, joined(s->color, m.color()) }, root, m.divisionOf(*s));
+                    chain.push_back(dictionary({ { TJS_W("type"), whole(s->stencilWay()) }, { TJS_W("mesh"), mesh } }));
+                    continue;
+                }
                 // first the layer of the mask itself, then the pictures that it names
-                std::vector<tTJSVariant> masks{ command({ s, items[i].file, joined(s->color, m.color()) }, root, items.size()) };
+                std::vector<tTJSVariant> masks{ command({ s, items[i].file, joined(s->color, m.color()) }, root, m.divisionOf(*s), true) };
                 std::vector<size_t> named;
                 for(const Model::Node *mask : s->masks) {
                     const auto *r = Model::rangeOf(ranges, mask);
                     if(!r) continue;
                     for(size_t k = r->first; k < r->last; ++k) named.push_back(k);
                 }
-                for(size_t k : named) masks.push_back(command(items[k], root, k));
-                chain.push_back(dictionary({ { TJS_W("type"), whole(s->stencilType) }, { TJS_W("mesh"), list(masks) } }));
+                for(size_t k : named) masks.push_back(made[k]);
+                chain.push_back(dictionary({ { TJS_W("type"), whole(s->stencilWay()) }, { TJS_W("mesh"), list(masks) } }));
             }
             if(!chain.empty()) {
                 const tTJSVariant value = list(chain);
                 iTJSDispatch2 *dict = one.AsObjectNoAddRef();
                 dict->PropSet(TJS_MEMBERENSURE, TJS_W("stencilChain"), nullptr, &value, dict);
             }
-            all.push_back(one);
+            if(!items[i].node->picture.blank) all.push_back(one); // an empty one is only a mask
         }
         return list(all);
     }

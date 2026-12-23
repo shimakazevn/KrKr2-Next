@@ -777,6 +777,9 @@ static tTJSVariant OrderList(const std::array<int, 4> &from) {
 static void ReadOrder(const tTJSVariant &from, std::array<int, 4> &to) {
     iTJSDispatch2 *array = from.Type() == tvtObject ? from.AsObjectNoAddRef() : nullptr;
     if(!array) TVPThrowExceptionMessage(TJS_W("illegul variable for transform order"));
+    tTJSVariant size;
+    array->PropGet(0, TJS_W("count"), nullptr, &size, array);
+    if(size.AsInteger() != 4) TVPThrowExceptionMessage(TJS_W("illegul size of transform order"));
     std::array<int, 4> order{};
     unsigned seen = 0;
     for(int i = 0; i < 4; ++i) {
@@ -947,16 +950,24 @@ static tjs_error EmotePlayer_initPhysics(tTJSVariant *, tjs_int count, tTJSVaria
     if(!player) return TJS_E_NATIVECLASSCRASH;
     if(count < 1) return TJS_E_BADPARAMCOUNT;
     const tTJSVariantClosure &given = p[0]->AsObjectClosureNoAddRef(); // throws when it is no object
-    for(const tjs_char *name : kNeededForPhysics) {
-        tTJSVariant list;
-        if(given.Object) given.PropGet(0, name, nullptr, &list, nullptr);
-        list.AsObjectNoAddRef();
+    const auto start = [&] {
+        player->givePhysics();
+        player->model(); // so that the files are known
+        if(const auto *own = script::PsbDispatch::of(*p[0])) player->choosePhysics(own->value());
+        else player->choosePhysics(FromScript(*p[0]));
+        player->initPhysics();
+    };
+    try {
+        for(const tjs_char *name : kNeededForPhysics) {
+            tTJSVariant list;
+            if(given.Object) given.PropGet(0, name, nullptr, &list, nullptr);
+            list.AsObjectNoAddRef();
+        }
+    } catch(...) {
+        start(); // the original has begun when it finds that a list is missing: what was there is gone, the motion made a step
+        throw;
     }
-    player->givePhysics();
-    player->model(); // so that the files are known
-    if(const auto *own = script::PsbDispatch::of(*p[0])) player->choosePhysics(own->value());
-    else player->choosePhysics(FromScript(*p[0]));
-    player->initPhysics();
+    start();
     return TJS_S_OK;
 }
 

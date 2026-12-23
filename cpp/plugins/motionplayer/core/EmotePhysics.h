@@ -7,6 +7,7 @@
 //
 #pragma once
 
+#include "MotionMath.h"
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -172,8 +173,8 @@ namespace motion::core {
             } else {
                 _origin = { _offset.x + x, _offset.y + y };
             }
-            const float s = static_cast<float>(std::sin(static_cast<double>(-rotation)));
-            const float c = static_cast<float>(std::cos(static_cast<double>(-rotation)));
+            const float s = static_cast<float>(motionSin(static_cast<double>(-rotation)));
+            const float c = static_cast<float>(motionCos(static_cast<double>(-rotation)));
             const float k = _def->spring * dt;
             _velocity.x += k * (_origin.x - _pos.x);
             _velocity.y += k * (_origin.y - _pos.y);
@@ -243,8 +244,8 @@ namespace motion::core {
             // where the weights would be on strings that do not stretch
             const EmoteVec2 hang[2] = { { _origin.x, _origin.y + d.length[0] },
                                         { _origin.x, _origin.y + d.length[0] + d.length[1] } };
-            const float s = static_cast<float>(std::sin(static_cast<double>(-rotation)));
-            const float c = static_cast<float>(std::cos(static_cast<double>(-rotation)));
+            const float s = static_cast<float>(motionSin(static_cast<double>(-rotation)));
+            const float c = static_cast<float>(motionCos(static_cast<double>(-rotation)));
             for(int i = 0; i < 2; ++i) {
                 const EmoteVec2 &above = i ? _pos[0] : _origin;
                 EmoteVec2 &p = _pos[i], &v = _velocity[i];
@@ -290,7 +291,7 @@ namespace motion::core {
             _bendPhase = static_cast<float>(std::fmod(
                 static_cast<double>(_def->bendSpeed * _bendStrength * dt + _bendPhase),
                 static_cast<double>(6.28318548f)));
-            const float b = _bendStrength * static_cast<float>(std::sin(static_cast<double>(_bendPhase))) *
+            const float b = _bendStrength * static_cast<float>(motionSin(static_cast<double>(_bendPhase))) *
                 _def->bendVolume;
             lrm -= b;
             lr += b;

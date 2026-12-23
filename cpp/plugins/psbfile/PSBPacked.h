@@ -65,8 +65,8 @@ namespace PSB::PSBPacked {
         return size >= kHeaderSize && std::memcmp(data, "KPSW", 4) == 0;
     }
 
-    inline std::unique_ptr<std::uint8_t[]>
-    unpack(const std::uint8_t *data, size_t size, size_t &rawSizeOut) {
+    // The whole file again, or nothing if it is damaged.
+    inline std::vector<std::uint8_t> unpack(const std::uint8_t *data, size_t size) {
         struct Strip {
             size_t offset, bytes;
             int width, height;
@@ -75,16 +75,16 @@ namespace PSB::PSBPacked {
         };
 
         if(!isPacked(data, size) || readU32(data + 4) != 1)
-            return nullptr;
+            return {};
         const size_t rawSize = readU32(data + 8);
         const size_t count = readU32(data + 12);
         const size_t restSize = readU32(data + 16);
         const size_t restPacked = readU32(data + 20);
         if(count > (size - kHeaderSize) / kStripSize || restSize > rawSize)
-            return nullptr;
+            return {};
         size_t pos = kHeaderSize + count * kStripSize;
         if(restPacked > size - pos)
-            return nullptr;
+            return {};
         const std::uint8_t *rest = data + pos;
         pos += restPacked;
 
@@ -98,34 +98,34 @@ namespace PSB::PSBPacked {
             s.imageSize = readU32(e + 12);
             if(w == 0 || h == 0 || w > kMaxSide ||
                h > kMaxSide)
-                return nullptr;
+                return {};
             s.width = static_cast<int>(w);
             s.height = static_cast<int>(h);
             s.bytes = static_cast<size_t>(w) * h * 4;
             if(s.offset < end || s.offset > rawSize ||
                s.bytes > rawSize - s.offset || s.imageSize > size - pos)
-                return nullptr;
+                return {};
             s.image = data + pos;
             pos += s.imageSize;
             end = s.offset + s.bytes;
             stripBytes += s.bytes;
         }
         if(stripBytes + restSize != rawSize)
-            return nullptr;
+            return {};
 
-        std::unique_ptr<std::uint8_t[]> raw(new std::uint8_t[rawSize]);
+        std::vector<std::uint8_t> raw(rawSize);
 
         // The bytes between the strips, inflated straight to their places.
         z_stream z{};
         if(inflateInit(&z) != Z_OK)
-            return nullptr;
+            return {};
         z.next_in = const_cast<Bytef *>(rest);
         z.avail_in = static_cast<uInt>(restPacked);
         bool ok = true;
         size_t at = 0;
         for(size_t i = 0; ok && i <= count; ++i) {
             const size_t gapEnd = i < count ? strips[i].offset : rawSize;
-            z.next_out = raw.get() + at;
+            z.next_out = raw.data() + at;
             z.avail_out = static_cast<uInt>(gapEnd - at);
             while(z.avail_out > 0) {
                 const int r = inflate(&z, Z_NO_FLUSH);
@@ -139,7 +139,7 @@ namespace PSB::PSBPacked {
         }
         inflateEnd(&z);
         if(!ok)
-            return nullptr;
+            return {};
 
         std::atomic<size_t> next{ 0 };
         std::atomic<bool> good{ true };
@@ -147,7 +147,7 @@ namespace PSB::PSBPacked {
             for(size_t i; good && (i = next++) < strips.size();) {
                 const Strip &s = strips[i];
                 if(!decodeImage(s.image, s.imageSize, s.width, s.height,
-                                raw.get() + s.offset))
+                                raw.data() + s.offset))
                     good = false;
             }
         };
@@ -165,9 +165,8 @@ namespace PSB::PSBPacked {
         for(auto &t : pool)
             t.join();
         if(!good)
-            return nullptr;
+            return {};
 
-        rawSizeOut = rawSize;
         return raw;
     }
 

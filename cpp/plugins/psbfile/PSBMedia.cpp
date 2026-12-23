@@ -1246,7 +1246,8 @@ namespace PSB {
 
         try {
             ttstr archivePath(archiveKey.c_str());
-            if(auto cached = motion::ResourceManager::getLoadedFile(archivePath)) {
+            // models are kept without a tree of objects, see PSBFile::setKeepStructure
+            if(auto cached = motion::ResourceManager::getLoadedFile(archivePath); cached && cached->getRootValue()) {
                 LOGGER->info("PSB lazy-load archive(from cache): {}", archiveKey);
                 RegisterPSBResourcesIntoMedia(*this, *cached, archiveKey);
                 return true;

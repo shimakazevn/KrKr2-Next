@@ -1,11 +1,12 @@
 #include "PSBFile.h"
+#include "visual/PerfSwitch.h"
 
 #include <algorithm>
 #include <chrono>
 #include <iostream>
 #include <memory>
 #include <zlib.h>
-#include <lz4frame.h>
+#include "PSBContainer.h"
 
 #ifdef __ANDROID__
 #include <android/log.h>
@@ -15,54 +16,7 @@
 #include "PSBPacked.h"
 #include "ncbind.hpp"
 
-#include "TVPMmapAlloc.h"
-#ifdef TVP_USE_MMAP_TEMP
-static constexpr size_t kPSBMmapThreshold = 256 * 1024;
-#endif
-
 #define LOGGER spdlog::get("plugin")
-
-namespace {
-
-    // E-mote (.emtbytes / emotedx) PSB files are stored as a standard LZ4
-    // frame (magic 0x184D2204 = "\x04\x22\x4D\x18") wrapping a PSB whose
-    // header block is EMT-encrypted. Decompress the frame before parsing.
-    constexpr std::uint32_t kLZ4FrameMagic = 0x184D2204u;
-
-    bool lz4DecompressFrame(const std::uint8_t *src, size_t srcSize,
-                            std::vector<std::uint8_t> &dst) {
-        LZ4F_dctx *dctx = nullptr;
-        if(LZ4F_isError(LZ4F_createDecompressionContext(&dctx, LZ4F_VERSION))) {
-            return false;
-        }
-        bool ok = true;
-        size_t inPos = 0, outPos = 0;
-        dst.reserve(srcSize * 4);
-        while(inPos < srcSize) {
-            if(outPos == dst.size()) {
-                dst.resize(dst.size() ? dst.size() * 2 : size_t{ 1 } << 20);
-            }
-            size_t inChunk = srcSize - inPos;
-            size_t outChunk = dst.size() - outPos;
-            size_t ret = LZ4F_decompress(dctx, dst.data() + outPos, &outChunk,
-                                         src + inPos, &inChunk, nullptr);
-            if(LZ4F_isError(ret)) {
-                ok = false;
-                break;
-            }
-            inPos += inChunk;
-            outPos += outChunk;
-            if(ret == 0) {
-                break; // frame fully decoded
-            }
-        }
-        LZ4F_freeDecompressionContext(dctx);
-        if(ok) {
-            dst.resize(outPos);
-        }
-        return ok;
-    }
-}
 
 namespace PSB {
 
@@ -459,107 +413,66 @@ namespace PSB {
             return false;
         }
 
-        bool fileDataMmap = false;
-        uint8_t *fileData = nullptr;
-#ifdef TVP_USE_MMAP_TEMP
-        if(readSize >= kPSBMmapThreshold) {
-            fileData = (uint8_t *)TVPMmapAlloc(readSize);
-            fileDataMmap = true;
-        }
-#endif
-        if(!fileData)
-            fileData = new uint8_t[readSize];
-        s->Read(fileData, readSize);
+        PSB::Container::Bytes file(readSize);
+        s->Read(file.data(), static_cast<tjs_uint>(readSize));
         delete s;
 
-        auto freeFileData = [&]() {
-            if(fileDataMmap) {
-#ifdef TVP_USE_MMAP_TEMP
-                TVPMmapFree(fileData);
+        const auto unpackStart = std::chrono::steady_clock::now();
+        const auto refuse = [&](const char *why) {
+#ifdef __ANDROID__
+            __android_log_print(ANDROID_LOG_WARN, "krkr2-psb", "%s file=%s", why, filePath.AsStdString().c_str());
 #endif
-            } else {
-                delete[] fileData;
-            }
-            fileData = nullptr;
+            LOGGER->warn("{}: {}", why, filePath.AsStdString());
+            return false;
         };
 
+        // LZ4 frames and MDF come off first (PSBContainer.h), then the pack of the mobile assets (textures as WebP or AVIF, PSBPacked.h).
+        if(const auto e = PSB::Container::unwrap(file); e != PSB::Container::Error::None && e != PSB::Container::Error::TooShort)
+            return refuse(PSB::Container::text(e));
+        if(PSBPacked::isPacked(file.data(), file.size())) {
+            file = PSBPacked::unpack(file.data(), file.size());
+            if(file.size() < 16) return refuse("packed PSB is damaged");
+        }
+        if(file.size() < 16) return refuse("too short for a PSB file");
+        if(file.size() != readSize) {
+            [[maybe_unused]] const int ms = static_cast<int>(
+                std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - unpackStart).count());
+#ifdef __ANDROID__
+            __android_log_print(ANDROID_LOG_INFO, "krkr2-psb", "unpacked: %zu -> %zu bytes, %d ms", readSize, file.size(), ms);
+#endif
+            LOGGER->debug("unpacked: {} -> {} bytes ({})", readSize, file.size(), filePath.AsStdString());
+        }
+
+        // A model is read through its structure only, so no tree of objects is made of it: just the resources.
+        if(_keepStructure && !PERF_SWITCH("psbtree", 0)) {
+            PSB::Container::Model model;
+            if(PSB::Container::split(file, static_cast<std::uint32_t>(_seed), model)) {
+                _structure = std::move(model.structure);
+                for(const bool extra : { false, true }) {
+                    auto &from = extra ? model.extra : model.main;
+                    auto &all = extra ? extraResources : resources;
+                    all.reserve(from.size());
+                    for(size_t i = 0; i < from.size(); ++i) {
+                        auto res = std::make_shared<PSBResource>();
+                        res->isExtra = extra;
+                        res->index = static_cast<std::uint32_t>(i);
+                        res->data = std::move(from[i]);
+                        all.push_back(std::move(res));
+                    }
+                }
+                _type = PSBType::Motion;
+                return true;
+            }
+        } else if(_keepStructure) {
+            _structure = motion::core::PsbObject::structure(file.data(), file.size(), static_cast<std::uint32_t>(_seed));
+        }
+
+        // Everything else, and what the structure cannot be read of, goes on with the tree of objects.
+        readSize = file.size();
+        uint8_t *fileData = file.data();
+        const auto freeFileData = [&]() { file = PSB::Container::Bytes(); };
         char sign[4];
         memcpy(sign, fileData, 4);
-
-        const auto unpackStart = std::chrono::steady_clock::now();
-        [[maybe_unused]] auto unpackMs = [&]() {
-            return static_cast<int>(
-                std::chrono::duration_cast<std::chrono::milliseconds>(
-                    std::chrono::steady_clock::now() - unpackStart)
-                    .count());
-        };
-
-        // E-mote emotedata files are stored as a standard LZ4 frame
-        // (magic "\x04\x22\x4D\x18" = 0x184D2204) wrapping the PSB. The
-        // decompressed PSB may still carry an EMT-encrypted header block
-        // (handled below via the XorShift128 seed).
-        if(readSize >= 4 &&
-           std::memcmp(sign, &kLZ4FrameMagic, 4) == 0) {
-            std::vector<std::uint8_t> inflated;
-            if(!lz4DecompressFrame(fileData, readSize, inflated) ||
-               inflated.size() < 16) {
-#ifdef __ANDROID__
-                __android_log_print(ANDROID_LOG_WARN, "krkr2-psb",
-                    "LZ4 frame decompress failed file=%s",
-                    filePath.AsStdString().c_str());
-#endif
-                LOGGER->warn("LZ4 frame decompress failed: {}",
-                             filePath.AsStdString());
-                freeFileData();
-                return false;
-            }
-#ifdef __ANDROID__
-            __android_log_print(ANDROID_LOG_INFO, "krkr2-psb",
-                "LZ4 inflated: %zu -> %zu bytes, %d ms", readSize,
-                inflated.size(), unpackMs());
-#endif
-            LOGGER->debug("LZ4 inflated: {} -> {} bytes ({})", readSize,
-                          inflated.size(), filePath.AsStdString());
-            // swap the compressed buffer for the decompressed one
-            freeFileData();
-            readSize = inflated.size();
-            fileDataMmap = false;
-            fileData = new uint8_t[readSize];
-            std::memcpy(fileData, inflated.data(), readSize);
-            memcpy(sign, fileData, 4);
-        }
-
-        // Mobile asset pack: textures stored as WebP or AVIF (see PSBPacked.h).
-        if(PSBPacked::isPacked(fileData, readSize)) {
-            size_t rawSize = 0;
-            std::unique_ptr<std::uint8_t[]> raw =
-                PSBPacked::unpack(fileData, readSize, rawSize);
-            freeFileData();
-            if(!raw || rawSize < 16) {
-#ifdef __ANDROID__
-                __android_log_print(ANDROID_LOG_WARN, "krkr2-psb",
-                    "packed PSB is damaged file=%s",
-                    filePath.AsStdString().c_str());
-#endif
-                LOGGER->warn("packed PSB is damaged: {}",
-                             filePath.AsStdString());
-                return false;
-            }
-#ifdef __ANDROID__
-            __android_log_print(ANDROID_LOG_INFO, "krkr2-psb",
-                "packed PSB unpacked: %zu -> %zu bytes, %d ms", readSize, rawSize,
-                unpackMs());
-#endif
-            readSize = rawSize;
-            fileDataMmap = false;
-            fileData = raw.release();
-            memcpy(sign, fileData, 4);
-        }
-
-        if(_keepStructure) {
-            _structure = motion::core::PsbObject::structure(
-                fileData, readSize, static_cast<std::uint32_t>(_seed));
-        }
 
         // Legacy safety net: some E-mote exporters prepend a small
         // proprietary metadata block before the PSB signature.

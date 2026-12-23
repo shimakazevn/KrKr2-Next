@@ -94,7 +94,8 @@ namespace PSB {
 
         PSBType getType() const { return _type; }
 
-        // Models: also keep the file as emoteplayer.dll reads it, without pictures.
+        // Models: keep the file as emoteplayer.dll reads it, and its resources, but no tree of objects:
+        // getObjects() and getRootValue() are empty then. The tree is only made when the file cannot be read that way.
         void setKeepStructure(bool keep) { _keepStructure = keep; }
         [[nodiscard]] const std::shared_ptr<const motion::core::PsbObject> &
         getStructure() const {

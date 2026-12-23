@@ -138,8 +138,8 @@ namespace motion::core {
             }
             const uint32_t bodyEnd = _version < 4 ? _chunkOffsets : _extraOffsets;
             if((_flags & 2) && bodyEnd > _keys) cipher.apply(_data.data() + _keys, bodyEnd - _keys);
-            const uint8_t first = _data[_root];
-            if(first != 0x21) throw std::runtime_error("PSB body is damaged or has another key");
+            for(_lastZero = _data.size(); _lastZero > 0 && _data[_lastZero - 1] != 0;) --_lastZero; // no word goes on past the file
+            if(_root >= _data.size() || _data[_root] != 0x21) throw std::runtime_error("PSB body is damaged or has another key");
         }
         PsbObject(const PsbObject &) = delete;
         PsbObject &operator=(const PsbObject &) = delete;
@@ -152,9 +152,13 @@ namespace motion::core {
                     if(size < 0x28) return nullptr;
                     uint8_t head[0x38] = {};
                     std::memcpy(head, data, std::min<size_t>(size, sizeof head));
-                    if((read(head + 4, 2) >= 3) && (head[6] & 1)) PsbCipher(key).apply(head + 8, 0x24);
+                    const uint32_t version = read(head + 4, 2);
+                    if(version >= 3 && (head[6] & 1)) PsbCipher(key).apply(head + 8, version > 3 ? 0x30 : 0x24);
                     const uint32_t chunks = read(head + 0x20, 4), root = read(head + 0x24, 4);
-                    const size_t part = chunks <= size && root < chunks && read(head + 4, 2) < 4 ? chunks : size;
+                    bool last = chunks <= size && root < chunks; // do the pictures lie behind all the rest?
+                    for(size_t field = 0x08; last && field < 0x20; field += 4) last = read(head + field, 4) <= chunks;
+                    for(size_t field = 0x2C; last && version > 3 && field < 0x38; field += 4) last = read(head + field, 4) <= chunks;
+                    const size_t part = last ? chunks : size;
                     return std::make_shared<PsbObject>(std::vector<uint8_t>(data, data + part), key);
                 } catch(const std::exception &) {
                     // the other key, then
@@ -164,6 +168,16 @@ namespace motion::core {
         }
 
         int version() const { return _version; }
+
+        // The resources: how many, and where each of them lies in the whole file.
+        uint32_t resourceCount(bool extra) const {
+            if(extra && _version < 4) return 0;
+            return array(_data.data() + (extra ? _extraSizes : _chunkSizes)).count;
+        }
+        std::pair<size_t, size_t> resourceAt(uint32_t index, bool extra) const {
+            const Array offsets = array(_data.data() + (extra ? _extraOffsets : _chunkOffsets)), sizes = array(_data.data() + (extra ? _extraSizes : _chunkSizes));
+            return { static_cast<size_t>(extra ? _extras : _chunks) + offsets[index], sizes[index] };
+        }
         PsbValue root() const { return { this, _data.data() + _root }; }
 
     private:
@@ -178,16 +192,26 @@ namespace motion::core {
 
             uint32_t operator[](uint32_t i) const { return i < count ? read(items + size_t(i) * width, width) : 0; }
         };
-        static Array array(const uint8_t *p) {
+        // Is there room for so many bytes? A damaged file may point anywhere; the original reads on until it dies.
+        bool holds(const uint8_t *p, uint64_t size) const {
+            const uint8_t *from = _data.data();
+            return p >= from && p <= from + _data.size() && size <= static_cast<uint64_t>(from + _data.size() - p);
+        }
+        Array array(const uint8_t *p) const {
             Array a;
+            if(!holds(p, 1)) return a;
             const uint32_t n = p[0] - 0x0Cu; // width of the count
-            if(n < 1 || n > 4) return a;
-            a.count = read(p + 1, n);
-            a.width = p[n + 1] - 0x0Cu;
+            if(n < 1 || n > 4 || !holds(p, n + 2)) return a;
+            const uint32_t count = read(p + 1, n), width = p[n + 1] - 0x0Cu;
+            const uint64_t bytes = n + 2 + static_cast<uint64_t>(width) * count;
+            if(width > 4 || !holds(p, bytes)) return a;
+            a.count = count;
+            a.width = width;
             a.items = p + n + 2;
-            a.bytes = n + 2 + a.width * a.count;
+            a.bytes = static_cast<uint32_t>(bytes);
             return a;
         }
+        const char *word(uint64_t offset) const { return offset < _lastZero ? reinterpret_cast<const char *>(_data.data() + offset) : ""; }
         static uint32_t read(const uint8_t *p, uint32_t width) {
             uint32_t v = 0;
             for(uint32_t i = 0; i < width; ++i) v |= static_cast<uint32_t>(p[i]) << (8 * i);
@@ -203,7 +227,7 @@ namespace motion::core {
                 uint32_t lo = 0, hi = offsets.count;
                 while(lo < hi) {
                     const uint32_t mid = (lo + hi) >> 1;
-                    const int c = std::strcmp(key, reinterpret_cast<const char *>(base() + _names + offsets[mid]));
+                    const int c = std::strcmp(key, word(uint64_t(_names) + offsets[mid]));
                     if(c == 0) {
                         index = mid;
                         return true;
@@ -230,7 +254,7 @@ namespace motion::core {
 
         std::string name(uint32_t index) const {
             if(_version == 1) {
-                return reinterpret_cast<const char *>(base() + _names + array(base() + _keys)[index]);
+                return word(uint64_t(_names) + array(base() + _keys)[index]);
             }
             const Array next = array(base() + _names), parent = array(base() + _names + next.bytes),
                         ends = array(base() + _names + next.bytes + parent.bytes);
@@ -244,6 +268,7 @@ namespace motion::core {
         }
 
         std::vector<uint8_t> _data;
+        size_t _lastZero = 0;
         int _version = 0, _flags = 0;
         uint32_t _keys = 0, _names = 0, _stringOffsets = 0, _strings = 0, _chunkOffsets = 0, _chunkSizes = 0,
                  _chunks = 0, _root = 0, _extraOffsets = 0, _extraSizes = 0, _extras = 0;
@@ -253,7 +278,10 @@ namespace motion::core {
     inline int PsbValue::kind() const {
         static constexpr uint8_t kKinds[38] = { 0, 1, 2, 2, 3, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 6, 6,
                                                 6, 6, 7, 7, 7, 7, 8, 8, 8, 8, 10, 10, 11, 12, 13, 9, 9, 9, 9 };
-        return _at && *_at < sizeof kKinds ? kKinds[*_at] : 0;
+        if(!_at || !_file->holds(_at, 1) || *_at >= sizeof kKinds) return 0;
+        const int k = kKinds[*_at], type = *_at; // and all bytes of a number have to be there
+        const int more = k == 3 || k == 4 ? type - 4 : k == 7 ? type - 0x14 : k == 8 ? type - 0x18 : k == 9 ? type - 0x21 : type == 0x1E ? 4 : type == 0x1F ? 8 : 0;
+        return more == 0 || _file->holds(_at, 1 + static_cast<uint64_t>(more)) ? k : 0;
     }
 
     inline PsbValue::Type PsbValue::type() const {
@@ -314,8 +342,7 @@ namespace motion::core {
     inline const char *PsbValue::asString() const {
         if(kind() != 7) return "";
         const uint32_t index = PsbObject::read(_at + 1, *_at - 0x14u);
-        return reinterpret_cast<const char *>(_file->base() + _file->_strings +
-                                              PsbObject::array(_file->base() + _file->_stringOffsets)[index]);
+        return _file->word(uint64_t(_file->_strings) + _file->array(_file->base() + _file->_stringOffsets)[index]);
     }
 
     inline std::pair<uint32_t, bool> PsbValue::resource() const {
@@ -332,41 +359,41 @@ namespace motion::core {
         const uint8_t *b = _file->base();
         const uint32_t offset =
             (extra ? _file->_extras : _file->_chunks) +
-            PsbObject::array(b + (extra ? _file->_extraOffsets : _file->_chunkOffsets))[index];
-        const uint32_t size = PsbObject::array(b + (extra ? _file->_extraSizes : _file->_chunkSizes))[index];
+            _file->array(b + (extra ? _file->_extraOffsets : _file->_chunkOffsets))[index];
+        const uint32_t size = _file->array(b + (extra ? _file->_extraSizes : _file->_chunkSizes))[index];
         if(offset > _file->_data.size() || size > _file->_data.size() - offset) return { nullptr, 0 };
         return { b + offset, size };
     }
 
     inline size_t PsbValue::size() const {
         const int k = kind();
-        return k == 12 || k == 13 ? PsbObject::array(_at + 1).count : 0;
+        return k == 12 || k == 13 ? _file->array(_at + 1).count : 0;
     }
 
     inline PsbValue PsbValue::operator[](size_t index) const {
         if(kind() != 12 || index >= size()) return {};
-        const auto offsets = PsbObject::array(_at + 1);
+        const auto offsets = _file->array(_at + 1);
         return { _file, _at + 1 + offsets.bytes + offsets[static_cast<uint32_t>(index)] };
     }
 
     inline PsbValue PsbValue::find(const char *key) const {
         uint32_t name;
         if(kind() != 13 || !_file->findName(key, name)) return {};
-        const auto first = PsbObject::array(_at + 1);
+        const auto first = _file->array(_at + 1);
         uint32_t lo = 0, hi = first.count;
         if(_file->_version == 1) { // each value lies behind the number of its name
             const uint8_t *values = _at + 1 + first.bytes;
             while(lo < hi) {
                 const uint32_t mid = (lo + hi) >> 1;
                 const uint8_t *p = values + first[mid];
-                const uint32_t bytes = *p - 0x10u, at = PsbObject::read(p + 1, bytes);
+                const uint32_t bytes = _file->holds(p, 1) ? *p - 0x10u : 0u, at = bytes <= 4 && _file->holds(p, 1 + bytes) ? PsbObject::read(p + 1, bytes) : 0u;
                 if(at == name) return { _file, p + 1 + bytes };
                 if(at < name) lo = mid + 1;
                 else hi = mid;
             }
             return {};
         }
-        const auto offsets = PsbObject::array(_at + 1 + first.bytes);
+        const auto offsets = _file->array(_at + 1 + first.bytes);
         while(lo < hi) {
             const uint32_t mid = (lo + hi) >> 1, at = first[mid];
             if(at == name) return { _file, _at + 1 + first.bytes + offsets.bytes + offsets[mid] };
@@ -378,14 +405,15 @@ namespace motion::core {
 
     inline std::pair<std::string, PsbValue> PsbValue::entry(size_t index) const {
         if(kind() != 13 || index >= size()) return {};
-        const auto first = PsbObject::array(_at + 1);
+        const auto first = _file->array(_at + 1);
         const uint32_t i = static_cast<uint32_t>(index);
         if(_file->_version == 1) {
             const uint8_t *p = _at + 1 + first.bytes + first[i];
-            const uint32_t bytes = *p - 0x10u;
+            const uint32_t bytes = _file->holds(p, 1) ? *p - 0x10u : 5u;
+            if(bytes > 4 || !_file->holds(p, 1 + bytes)) return {};
             return { _file->name(PsbObject::read(p + 1, bytes)), { _file, p + 1 + bytes } };
         }
-        const auto offsets = PsbObject::array(_at + 1 + first.bytes);
+        const auto offsets = _file->array(_at + 1 + first.bytes);
         return { _file->name(first[i]), { _file, _at + 1 + first.bytes + offsets.bytes + offsets[i] } };
     }
 

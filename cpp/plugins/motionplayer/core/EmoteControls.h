@@ -6,6 +6,7 @@
 //
 #pragma once
 
+#include "MotionMath.h"
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -542,7 +543,7 @@ namespace motion::core {
         // the eye that is open to value, closed as far as the blink says
         float apply(float value) const {
             const float begin = static_cast<float>(_def->beginFrame), end = static_cast<float>(_def->endFrame);
-            if(value < begin || end < value || end == begin) return value;
+            if(value < begin || end < value) return value; // begin == end: not a number, as in the original (0x100c04f0)
             return (_cursor - begin) * (end - value) / (end - begin) + value;
         }
 
@@ -642,7 +643,9 @@ namespace motion::core {
                 const auto &opt = _def->options[i];
                 const float target = static_cast<int>(i) == index ? opt.on : opt.off;
                 const float distance = std::fabs(part->value() - target);
-                if(part->moving() || distance >= 1.1920929e-07f) part->set(target, distance * frames, power);
+                // 0x1001c880: the whole way from off to on takes this time, a part of it takes less
+                const float share = std::fabs((part->value() - target) / (opt.on - opt.off));
+                if(part->moving() || distance >= 1.1920929e-07f) part->set(target, share * frames, power);
             }
         }
 
@@ -656,7 +659,6 @@ namespace motion::core {
 
     inline void emoteClamp(const EmoteClampDef &def, double &lr, double &ud) {
         const double min = def.min, range = def.max - def.min;
-        if(range == 0.0) return;
         double u = (lr - min) / range * 2.0 - 1.0, v = (ud - min) / range * 2.0 - 1.0;
         if(u != 0.0 && v != 0.0) {
             constexpr double kHalfPi = 3.141592653589793 * 0.5;
@@ -667,13 +669,13 @@ namespace motion::core {
                 u *= onto;
                 v *= onto;
                 const double dist = std::sqrt(u * u + v * v);
-                const double round = (std::sin(dist * kHalfPi) / dist - 1.0) * (1.0 - std::cos(ratio * kHalfPi)) + 1.0;
+                const double round = (motionSin(dist * kHalfPi) / dist - 1.0) * (1.0 - motionCos(ratio * kHalfPi)) + 1.0;
                 u *= round;
                 v *= round;
             } else if(def.type == 1 && std::sqrt(u * u + v * v) > 1.0) {
-                const double angle = std::atan2(v, u);
-                u = std::cos(angle);
-                v = std::sin(angle);
+                const double angle = motionAtan2(v, u);
+                u = motionCos(angle);
+                v = motionSin(angle);
             }
         }
         lr = (u + 1.0) * 0.5 * range + min;

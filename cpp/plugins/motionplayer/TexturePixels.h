@@ -61,25 +61,21 @@ namespace motion {
     private:
         static TexturePixels read(PSB::PSBFile &file, const std::vector<std::string> &way) {
             TexturePixels t;
-            auto at = file.getObjects();
             auto value = file.getStructure() ? file.getStructure()->root() : core::PsbValue();
-            for(const auto &key : way) {
-                if(!at) return t;
-                const auto it = at->find(key);
-                at = it != at->end() ? std::dynamic_pointer_cast<PSB::PSBDictionary>(it->second) : nullptr;
-                value = value[key.c_str()];
-            }
-            if(!at || value.type() != core::PsbValue::Dict) return t;
-            const auto held = [&](const char *key) {
-                const auto it = at->find(key);
-                std::shared_ptr<PSB::PSBResource> r;
-                if(it == at->end()) return r;
-                r = std::dynamic_pointer_cast<PSB::PSBResource>(it->second);
-                if(const auto id = std::dynamic_pointer_cast<PSB::PSBString>(it->second); !r && id && id->value.rfind("#resource#", 0) == 0) {
-                    const int index = std::atoi(id->value.c_str() + 10);
-                    if(index >= 0 && index < static_cast<int>(file.resources.size())) r = file.resources[index];
+            for(const auto &key : way) value = value[key.c_str()];
+            if(value.type() != core::PsbValue::Dict) return t;
+            const auto held = [&](const char *key) -> std::shared_ptr<PSB::PSBResource> {
+                const core::PsbValue v = value[key];
+                if(v.type() == core::PsbValue::Resource) {
+                    const auto [index, extra] = v.resource();
+                    const auto &all = extra ? file.extraResources : file.resources;
+                    return index < all.size() ? all[index] : nullptr;
                 }
-                return r;
+                if(v.type() == core::PsbValue::String && std::strncmp(v.asString(), "#resource#", 10) == 0) {
+                    const int index = std::atoi(v.asString() + 10);
+                    if(index >= 0 && index < static_cast<int>(file.resources.size())) return file.resources[index];
+                }
+                return nullptr;
             };
             t.width = static_cast<int>(value.number("width"));
             t.height = static_cast<int>(value.number("height"));

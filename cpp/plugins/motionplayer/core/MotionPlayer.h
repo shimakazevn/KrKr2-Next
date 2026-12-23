@@ -7,7 +7,10 @@
 //
 #pragma once
 
+#include "MotionMath.h"
 #include <algorithm>
+#include <atomic>
+#include <climits>
 #include <array>
 #include <cmath>
 #include <cstdint>
@@ -128,7 +131,7 @@ namespace motion::core {
             if(!(v < x.back())) return y[x.size() - 1];
             const size_t i = before(x, v, 1);
             const double h = x[i + 1] - x[i], t = (v - x[i]) / h, u = 1.0 - t;
-            return ((t * t * t - t) * p[i + 1] + (u * u * u - u) * p[i]) * h * h / 6.0 + y[i + 1] * t + u * y[i];
+            return ((t * t * t - t) * p[i + 1] + (u * u * u - u) * p[i]) * (h * h) / 6.0 + (y[i + 1] * t + u * y[i]);
         }
     };
     // The way from one place to another, in the space where the one is 0, 0 and the other 1, 0.
@@ -152,6 +155,11 @@ namespace motion::core {
 
     // 0x100137c0
     inline double motionRound(double v) { return v >= 0.0 ? std::floor(v + 0.5) : std::ceil(v - 0.5); }
+    // maxsd and minsd: the second one when they are equal (0.0 and -0.0) or one of them is no number. std::fmax would drop it.
+    inline double motionMax(double a, double b) { return a > b ? a : b; }
+    inline double motionMin(double a, double b) { return a < b ? a : b; }
+    // As the original cuts a number: what does not fit, or is none, gives the lowest one on every processor. (ARM would answer 0 or the nearest.)
+    inline int motionInt(double v) { return v > -2147483649.0 && v < 2147483648.0 ? static_cast<int>(v) : INT_MIN; }
 
     // The files of one model. Both kinds of files are read: those for Kirikiri name a picture
     // "src/tex/0001", the others keep the group and the name in "src" and "icon".
@@ -300,9 +308,9 @@ namespace motion::core {
                 flags = f;
                 time = 0.0;
                 if(begin == end || !(division > 0.0)) return;
-                const double v = whole ? static_cast<double>(static_cast<int>(value)) : value;
-                const double hi = std::fmax(begin, end), at = std::fmax(std::fmin(begin, end), v);
-                time = ((at <= hi ? at : hi) - begin) * division / (end - begin);
+                const double v = whole ? static_cast<double>(motionInt(value)) : value;
+                const double hi = std::fmax(begin, end), lo = std::fmin(begin, end), at = lo > v ? lo : v; // what is not a number stays so
+                time = ((at > hi ? hi : at) - begin) * division / (end - begin);
             }
         };
 
@@ -335,6 +343,10 @@ namespace motion::core {
             double fov = 0.0;
             std::string cameraTarget;
             int anchor = 0;
+            // type 12, "stc": the shape fades in and out as a rule of a transition does
+            bool fade = false, fadeReversed = false;
+            double fadeAt = 0.0, fadeWidth = 0.0;
+            MotionCurve fadeCurve;
             // type 4: when particles come (0: again and again, 1: at the keyframe) and the
             // values of Emitter::Value
             int trigger = 0;
@@ -386,9 +398,10 @@ namespace motion::core {
             double angle = 0.0, zoomX = 1.0, zoomY = 1.0, slantX = 0.0, slantY = 0.0;
             uint32_t opacity = 255;
             bool operator==(const State &o) const {
-                return visible == o.visible && branchVisible == o.branchVisible && flipX == o.flipX && flipY == o.flipY && x == o.x &&
-                    y == o.y && z == o.z && angle == o.angle && zoomX == o.zoomX && zoomY == o.zoomY && slantX == o.slantX &&
-                    slantY == o.slantY && opacity == o.opacity;
+                const auto same = [](double a, double b) { return a == b || (a != a && b != b); }; // what is no number did not change by itself
+                return visible == o.visible && branchVisible == o.branchVisible && flipX == o.flipX && flipY == o.flipY && same(x, o.x) &&
+                    same(y, o.y) && same(z, o.z) && same(angle, o.angle) && same(zoomX, o.zoomX) && same(zoomY, o.zoomY) &&
+                    same(slantX, o.slantX) && same(slantY, o.slantY) && opacity == o.opacity;
             }
         };
 
@@ -442,6 +455,14 @@ namespace motion::core {
             // type 12: the layers whose pictures are the shape, and whether it cuts now
             std::vector<const Node *> masks;
             bool clips = false;
+            // While it fades, an alpha of m of the shape counts as m * fadeScale + fadeOffset. Reversed: inside and outside change places.
+            bool fade = false, fadeReversed = false;
+            double fadeScale = 1.0, fadeOffset = 0.0;
+            bool closed() const { return fade && fadeOffset + fadeScale < 0.00000011920928955078125; } // nothing comes through
+            int stencilWay() const { // 1 shows the inside, 2 the outside
+                const int way = stencilType & 3;
+                return fade && fadeReversed && (way == 1 || way == 2) ? (stencilType & ~3) | (3 - way) : stencilType;
+            }
             const Node *stencil = nullptr; // the nearest layer that cuts this one, 0x1003f210
             const Key &current() const { return key[active]; }
         };
@@ -560,6 +581,7 @@ namespace motion::core {
         const std::string &file() const { return _file; }
         bool playedOnce() const { return _updated; }
         std::string chara;
+        const uint64_t serial = nextSerial(); // tells the particles of a layer apart, whose places in the list change
         std::shared_ptr<void> script; // what belongs to the object of a script that shows this player
         const std::string &motion() const { return _motion; }
         void setFile(const std::string &file) { _file = file; } // asked first for motions
@@ -569,8 +591,8 @@ namespace motion::core {
         // 0x10047990
         void setTick(double frames) {
             _first = _init = true;
-            _tick = std::fmax(0.0, frames);
-            _time = std::fmin(_lastTime, _tick);
+            _tick = motionMax(0.0, frames);
+            _time = motionMin(_lastTime, _tick);
         }
         // 0x1002faf0
         bool allPlaying() const {
@@ -777,8 +799,8 @@ namespace motion::core {
                 break;
             }
             _first = _init = true;
-            _tick = std::fmax(0.0, to);
-            _time = std::fmin(_lastTime, _tick);
+            _tick = motionMax(0.0, to);
+            _time = motionMin(_lastTime, _tick);
         }
 
         // 0x10031070
@@ -827,7 +849,7 @@ namespace motion::core {
                 const MotionPoint corner[4] = { { -8.0, -8.0 }, { 8.0, -8.0 }, { 8.0, 8.0 }, { -8.0, 8.0 } };
                 for(size_t i = 0; i < 4; ++i) {
                     const MotionPoint q = n.matrix * corner[i];
-                    a.p[i] = { x + q.x - o.x, y + q.y - o.y };
+                    a.p[i] = { x + (q.x - o.x), y + (q.y - o.y) };
                 }
             }
             return a;
@@ -885,10 +907,11 @@ namespace motion::core {
             return r != ranges.end() ? &*r : nullptr;
         }
         // 0x10048640: in the order of the priority list of the motion. The places of the items
-        // of a layer go to ranges when they are wanted: masks are named by their layer.
+        // of a layer go to ranges when they are wanted: masks are named by their layer. blanks: with the
+        // empty pictures, which nobody draws, but the list of the script has them among the masks.
         void drawItems(std::vector<Item> &out,
                        std::vector<Range> *ranges = nullptr,
-                       uint32_t around = 0xFF808080u, bool prior = false) const {
+                       uint32_t around = 0xFF808080u, bool prior = false, bool blanks = false) const {
             const uint32_t passed = joinColors(around, _color);
             const size_t count = _nodes.size() - 1;
             for(size_t i = count; i-- > 0;) {
@@ -899,12 +922,12 @@ namespace motion::core {
                 const size_t first = out.size();
                 if(preview && (n.type == Motion || n.type == Particle)) continue;
                 if(n.type == Motion) {
-                    if(n.child) n.child->drawItems(out, ranges, (n.inheritMask & 0x200) ? passed : 0xFF808080u, prior || n.priorDraw);
+                    if(n.child) n.child->drawItems(out, ranges, (n.inheritMask & 0x200) ? passed : 0xFF808080u, prior || n.priorDraw, blanks);
                 } else if(n.type == Particle) {
                     if(n.emitter) {
-                        for(const auto &c : n.emitter->particles) c->drawItems(out, ranges, (n.inheritMask & 0x200) ? passed : 0xFF808080u, prior || n.priorDraw);
+                        for(const auto &c : n.emitter->particles) c->drawItems(out, ranges, (n.inheritMask & 0x200) ? passed : 0xFF808080u, prior || n.priorDraw, blanks);
                     }
-                } else if(((0x441 >> n.type) & 1) && n.picture.valid && !n.picture.blank && !n.hiddenByClip()) {
+                } else if(((0x441 >> n.type) & 1) && n.picture.valid && (blanks || !n.picture.blank) && !n.hiddenByClip()) {
                     // a picture that darkens or multiplies keeps its own colour
                     const int blend = n.current().blend & 0xFF0F;
                     const uint32_t with = blend == 2 || blend == 3 || blend == 5 ? 0xFF808080u : passed;
@@ -918,6 +941,10 @@ namespace motion::core {
             }
         }
 
+        // The division of a bent picture as it is used, 0x100586d0 too: with the ratio of the player, 50 at most.
+        uint32_t divisionOf(const Node &q) const {
+            return std::min<uint32_t>(50, static_cast<uint32_t>(static_cast<int64_t>(static_cast<double>(static_cast<uint32_t>(q.meshDivision)) * _world->meshDivisionRatio)));
+        }
         // The grids of all pictures, or only of those that show.
         void makeGrids(bool all = false) {
             for(size_t i = 1; i < _nodes.size(); ++i) {
@@ -972,7 +999,7 @@ namespace motion::core {
             cameraFOV = c.eye->fov;
             cameraPosition = place(*c.eye);
             if(c.target) cameraTarget = place(*c.target);
-            _cameraAngle = wrapped(90.0 - std::atan2(cameraPosition[2] - cameraTarget[2], cameraPosition[0] - cameraTarget[0]) * 360.0 / 6.283185307179586);
+            _cameraAngle = wrapped(90.0 - motionAtan2(cameraPosition[2] - cameraTarget[2], cameraPosition[0] - cameraTarget[0]) * 360.0 / 6.283185307179586);
         }
         bool hasCamera() const { // 0x100300c0
             return std::any_of(_nodes.begin() + 1, _nodes.end(), [](const auto &n) { return n->type == Camera; });
@@ -1197,7 +1224,7 @@ namespace motion::core {
             if((flags & Chain) == 0) {
                 _tick = 0.0;
                 _first = true;
-                _time = std::fmin(_lastTime, 0.0);
+                _time = motionMin(_lastTime, 0.0);
             }
         }
         Parameter *parameterAt(const PsbValue &v) const { // 0x1002d440
@@ -1353,12 +1380,21 @@ namespace motion::core {
                     for(size_t i = 0; i < parts.size(); ++i) k.path.parts.push_back(curveOf(parts[i]));
                 }
             }
+            if(m & 0x20000000) {
+                const PsbValue p = c["stc"];
+                k.fade = true;
+                k.fadeCurve = curveOf(p["wcc"]);
+                k.fadeReversed = truth(p["wrv"]);
+                k.fadeAt = p.number("wrt");
+                k.fadeWidth = p.number("wsf");
+            }
             if(m & 0x2000000) {
                 const PsbValue mesh = c["mesh"];
                 k.meshCurve = curveOf(mesh["cc"]);
                 const PsbValue p = mesh["bp"];
                 k.patch.reserve(16);
                 for(size_t i = 0; i + 1 < p.size() && i < 32; i += 2) k.patch.push_back({ p[i].asDouble(), p[i + 1].asDouble() });
+                if(!k.patch.empty()) k.patch.resize(16); // a damaged file may have fewer
             }
             if(m & 0x80000) {
                 const PsbValue p = c["motion"];
@@ -1395,7 +1431,11 @@ namespace motion::core {
         }
         static std::string sourceOf(const Node &n, const PsbValue &c) {
             const std::string src = c.text("src");
+#ifdef MOTION_KRKR_ONLY // for comparisons: emoteplayer.dll knows "src" alone, and finds nothing in a file that keeps the name in "icon"
+            const PsbValue icon;
+#else
             const PsbValue icon = c["icon"];
+#endif
             if(icon.type() == PsbValue::Void || src.find('/') != std::string::npos) return src;
             const std::string name = icon.asString();
             if(n.type == Motion) return "motion/" + src + "/" + name;
@@ -1446,7 +1486,7 @@ namespace motion::core {
             if(k.mask & 0x40000) _events.push_back({ false, true, n.label, k.content.text("act") });
         }
         bool nextKey(Node &n, double at) {
-            if(n.key[n.active].index >= n.frameCount - 2 || at < n.key[n.active ^ 1].time) return false;
+            if(n.key[n.active].index >= n.frameCount - 2 || !(at >= n.key[n.active ^ 1].time)) return false; // no number: stay
             n.active ^= 1;
             head(n, n.key[n.active ^ 1], n.key[n.active].index + 1);
             return true;
@@ -1507,7 +1547,7 @@ namespace motion::core {
             tags(fromStart);
             if(fromStart || _orderIndex < 0) takeOrder(0);
             while(_orderIndex < static_cast<int>(_priority.size()) - 2 &&
-                  !(_time < _priority[static_cast<size_t>(_orderIndex) + 1].number("time")))
+                  _time >= _priority[static_cast<size_t>(_orderIndex) + 1].number("time"))
                 takeOrder(_orderIndex + 1);
         }
         // ---- A variable that the motion itself moves ("variable" of its definition, 0x10032980)
@@ -1555,7 +1595,7 @@ namespace motion::core {
                 take(key[1], index + 1);
             }
             void ahead(double at) {
-                while(key[active].index < count - 2 && !(at < key[active ^ 1].time)) {
+                while(key[active].index < count - 2 && at >= key[active ^ 1].time) {
                     active ^= 1;
                     take(key[active ^ 1], key[active].index + 1);
                 }
@@ -1684,7 +1724,7 @@ namespace motion::core {
             const auto timeOf = [&](int i) { return _tags[static_cast<size_t>(i)].number("time"); };
             if(count == 0) return;
             if(!fromStart) {
-                while(_tagIndex >= 0 && _tagIndex < count - 2 && !(_time < timeOf(_tagIndex + 1))) {
+                while(_tagIndex >= 0 && _tagIndex < count - 2 && _time >= timeOf(_tagIndex + 1)) {
                     ++_tagIndex;
                     takeTag(_tagIndex, timeOf(_tagIndex));
                 }
@@ -1742,6 +1782,10 @@ namespace motion::core {
         void findMasks() {
             for(size_t i = 1; i < _nodes.size(); ++i) {
                 Node &n = *_nodes[i];
+                if(n.type != Stencil && n.stencilType != 0) { // a picture cuts what lies below it by its own shape
+                    n.masks.push_back(&n);
+                    continue;
+                }
                 if(n.type != Stencil || !(n.stencilType & 4)) continue;
                 for(size_t k = 0; k < n.maskNames.size(); ++k) {
                     const Node *m = find(n.maskNames[k].asString());
@@ -1757,6 +1801,7 @@ namespace motion::core {
                 const Node &p = *_nodes[static_cast<size_t>(n.parent)];
                 n.stencil = p.clips ? &p : p.stencil;
                 n.clips = !n.current().empty && n.stencilType != 0 && n.now.visible &&
+                    !(n.fade && (n.fadeOffset - 1.0 > -0.00000011920928955078125 || n.closed())) &&
                     !(((1 << n.type) & 0x1801) && !n.picture.valid);
             }
         }
@@ -1764,7 +1809,7 @@ namespace motion::core {
         void step() {
             if(!_first) {
                 _tick = _frames + _tick;
-                _time = std::fmin(_lastTime, _tick);
+                _time = motionMin(_lastTime, _tick);
             }
             const bool first = _first;
             if(_frames < 0.0) {
@@ -1822,7 +1867,7 @@ namespace motion::core {
             double share = 0.0;
             if(k.tween && !to.empty) {
                 double t = timeOf(n) - k.time;
-                if(k.quantize) t = static_cast<double>(static_cast<uint32_t>(k.quantize * static_cast<int>(t / k.quantize)));
+                if(k.quantize) t = static_cast<double>(static_cast<uint32_t>(k.quantize * motionInt(t / k.quantize)));
                 share = t / (to.time - k.time);
                 const double before = n.share;
                 if(std::fabs(share) < 0.0000001192092895507812) force = force || std::fabs(before - share) >= 0.0000001192092895507812;
@@ -1853,6 +1898,20 @@ namespace motion::core {
                     n.emitter->value[i] = mixes ? mix(k.emission[i], to.emission[i], share) : k.emission[i];
             }
             n.fov = k.fov;
+            if(n.type == Stencil) {
+                n.fade = k.fade;
+                if(k.fade) {
+                    n.fadeReversed = k.fadeReversed;
+                    double at = k.fadeAt, width = k.fadeWidth;
+                    if(k.tween && !to.empty && std::fabs(share) >= 0.0000001192092895507812) {
+                        const double by = k.fadeCurve.empty() ? share : k.fadeCurve.bezier(share);
+                        at = mix(at, to.fadeAt, by);
+                        width = mix(width, to.fadeWidth, by);
+                    }
+                    n.fadeScale = 1024.0 / (width * 1023.0 + 1.0);
+                    n.fadeOffset = 1.0 - (n.fadeScale + 1.0) * at;
+                }
+            }
             if(!k.tween || to.empty || std::fabs(share) < 0.0000001192092895507812) return true;
             const auto along = [share](const MotionCurve &curve) { return curve.empty() ? share : curve.bezier(share); };
             n.fov = mix(k.fov, to.fov, share);
@@ -1865,7 +1924,7 @@ namespace motion::core {
             travel(s, n.coordinate, k, to, along(k.coordCurve));
             for(size_t i = 0; i < 4; ++i) n.color[i] = mixColor(k.color[i], to.color[i], color);
             const double opacity = mix(k.opacity, to.opacity, share);
-            s.opacity = static_cast<uint32_t>(motionRound(opacity));
+            s.opacity = static_cast<uint32_t>(static_cast<int64_t>(motionRound(opacity))); // below 0 it wraps, on ARM too
             if(n.meshTransform == 1 && !(k.patch.empty() && to.patch.empty())) { // 0x100249a0
                 const auto &flat = motionFlatPatch();
                 const double share = along(k.meshCurve);
@@ -1902,7 +1961,7 @@ namespace motion::core {
         // 0x100243e0: each of the four bytes, with a share in 256 steps
         static uint32_t mixColor(uint32_t from, uint32_t to, double share) {
             if(from == to) return from;
-            const auto b = static_cast<uint32_t>(static_cast<int>(share * 256.0)), a = 0x100u - b;
+            const auto b = static_cast<uint32_t>(motionInt(share * 256.0)), a = 0x100u - b;
             const uint32_t high = ((from >> 8) & 0xFF00FFu) * a + ((to >> 8) & 0xFF00FFu) * b;
             const uint32_t low = ((from & 0xFF00FFu) * a + (to & 0xFF00FFu) * b) >> 8;
             return (high & 0xFF00FF00u) | (low & 0xFF00FFu);
@@ -1933,7 +1992,7 @@ namespace motion::core {
                     if(s.flipY) m.c = -m.c, m.d = -m.d;
                 } else if(step == 1) {
                     if(s.angle == 0.0) continue;
-                    const double r = s.angle * 6.283185307179586 / 360.0, si = std::sin(r), co = std::cos(r);
+                    const double r = s.angle * 6.283185307179586 / 360.0, si = motionSin(r), co = motionCos(r);
                     m = { m.a * co - m.c * si, m.b * co - m.d * si, m.a * si + m.c * co, m.b * si + m.d * co };
                 } else if(step == 2) {
                     m = { m.a * s.zoomX, m.b * s.zoomX, m.c * s.zoomY, m.d * s.zoomY };
@@ -1965,7 +2024,7 @@ namespace motion::core {
                 n.matrix = p->matrix;
                 return;
             }
-            s.branchVisible = n.own.branchVisible && p->now.branchVisible;
+            s.branchVisible = n.own.branchVisible && p->now.branchVisible && !_nodes[static_cast<size_t>(n.parent)]->closed();
             s.visible = n.own.visible && s.branchVisible;
             s.flipX ^= n.own.flipX;
             s.flipY ^= n.own.flipY;
@@ -1981,12 +2040,12 @@ namespace motion::core {
             if(p->meshTransform) followMesh(*p, n);
             if(p->coordinate) {
                 const double z = s.z * p->matrix.d + s.x * p->matrix.c;
-                s.x = p->now.x + s.z * p->matrix.b + s.x * p->matrix.a;
+                s.x = p->now.x + (s.z * p->matrix.b + s.x * p->matrix.a);
                 s.y = p->now.y + s.y;
                 s.z = p->now.z + z;
             } else {
                 const double y = s.x * p->matrix.c + s.y * p->matrix.d;
-                s.x = p->now.x + s.x * p->matrix.a + s.y * p->matrix.b;
+                s.x = p->now.x + (s.x * p->matrix.a + s.y * p->matrix.b);
                 s.y = p->now.y + y;
                 s.z = p->now.z + s.z;
             }
@@ -2006,7 +2065,6 @@ namespace motion::core {
             if(independentInherit) return makeMatrix(n);
             State &r = s;
             const State &b = base.now;
-            const State kept = s;
             if(in & 4) r.flipX ^= b.flipX;
             if(in & 8) r.flipY ^= b.flipY;
             if(in & 0x10) r.angle -= b.angle;
@@ -2015,7 +2073,7 @@ namespace motion::core {
             if(in & 0x80) r.slantX -= b.slantX;
             if(in & 0x100) r.slantY -= b.slantY;
             makeMatrix(n);
-            s = kept;
+            inherit(s, b, in); // the original puts it back by calculating, which is not always the same number
             n.matrix = n.matrix.in(base.matrix);
         }
         static void inherit(State &s, const State &p, int in) {
@@ -2042,7 +2100,7 @@ namespace motion::core {
             constexpr double e = 0.0001;
             const MotionPoint l = motionBezier(p.patch, { u - e, v }), r = motionBezier(p.patch, { u + e, v });
             const MotionPoint t = motionBezier(p.patch, { u, v - e }), b = motionBezier(p.patch, { u, v + e });
-            if(turn) n.now.angle += (std::atan2(-(b.x - t.x), b.y - t.y) + std::atan2(r.y - l.y, r.x - l.x)) * 0.5 * 360.0 / 6.283185307179586;
+            if(turn) n.now.angle += (motionAtan2(-(b.x - t.x), b.y - t.y) + motionAtan2(r.y - l.y, r.x - l.x)) * 0.5 * 360.0 / 6.283185307179586;
             if(!grow) return;
             const double dx = r.x - l.x, dy = r.y - l.y;
             const double area = std::fabs((t.y - l.y) * dx - (t.x - l.x) * dy) * 0.5 + std::fabs((b.y - l.y) * dx - (b.x - l.x) * dy) * 0.5;
@@ -2062,7 +2120,7 @@ namespace motion::core {
             for(size_t i = 1; i < _nodes.size(); ++i) {
                 const Node &n = *_nodes[i];
                 if(n.type != Anchor || n.current().empty) continue;
-                const Node *to = find(n.current().content["anchor"].text("target"));
+                const Node *to = n.current().mask & 0x800000 ? find(n.current().content["anchor"].text("target")) : nullptr;
                 if(!to) to = _nodes[0].get();
                 int kind = n.anchorType;
                 if(n.now.flipX) kind = kind == 0 ? 2 : kind == 2 ? 3 : kind;
@@ -2178,9 +2236,7 @@ namespace motion::core {
         bool divide(const Node &n, int &divX, int &divY) const {
             const double w = n.picture.width, h = n.picture.height;
             const uint32_t iw = static_cast<uint32_t>(w), ih = static_cast<uint32_t>(h);
-            const auto division = [&](const Node &q) {
-                return std::min<uint32_t>(50, static_cast<uint32_t>(static_cast<double>(static_cast<uint32_t>(q.meshDivision)) * _world->meshDivisionRatio));
-            };
+            const auto division = [&](const Node &q) { return divisionOf(q); };
             uint32_t count;
             if(n.meshTransform == 1) {
                 count = division(n);
@@ -2229,11 +2285,11 @@ namespace motion::core {
             const MotionPoint unit[4] = { { 0.0, 0.0 }, { 1.0, 0.0 }, { 1.0, 1.0 }, { 0.0, 1.0 } };
             const MotionPoint *q = own ? unit : n.corner.data();
             for(int j = 0; j <= n.divY; ++j) { // 0x10025160
-                const double v = static_cast<double>(j) / n.divY;
+                const double v = static_cast<float>(j) / static_cast<float>(n.divY); // in 32 bits, as the original has it
                 const MotionPoint l{ q[0].x * (1.0 - v) + q[3].x * v, q[0].y * (1.0 - v) + q[3].y * v };
                 const MotionPoint r{ q[1].x * (1.0 - v) + q[2].x * v, q[1].y * (1.0 - v) + q[2].y * v };
                 for(int i = 0; i <= n.divX; ++i) {
-                    const double u = static_cast<double>(i) / n.divX;
+                    const double u = static_cast<float>(i) / static_cast<float>(n.divX);
                     MotionPoint at{ l.x * (1.0 - u) + r.x * u, l.y * (1.0 - u) + r.y * u };
                     if(own) at = motionBezier(n.control, at);
                     n.mesh.push_back(at);
@@ -2306,10 +2362,10 @@ namespace motion::core {
                     if(!n.parameter && _frames < 0.0 && c._loopTime >= 0.0) {
                         while(t >= c._lastTime) t = t - c._lastTime + c._loopTime;
                     }
-                    t = std::fmax(0.0, t);
+                    t = motionMax(0.0, t);
                     c._first = c._init = true;
                     c._tick = t;
-                    c._time = std::fmin(c._lastTime, t);
+                    c._time = motionMin(c._lastTime, t);
                     if(!_first) c._catchUp = true;
                 }
             }
@@ -2324,7 +2380,7 @@ namespace motion::core {
                     offset = turn(k.directionOffset, to.directionOffset, k.angleCurve.empty() ? share : k.angleCurve.bezier(share));
                 const auto along = [&](double dx, double dy, double dz) {
                     if(n.coordinate > 1) return;
-                    angle = wrapped(std::atan2(n.coordinate ? dz : dy, dx) * 360.0 / 6.283185307179586 + offset);
+                    angle = wrapped(motionAtan2(n.coordinate ? dz : dy, dx) * 360.0 / 6.283185307179586 + offset);
                     turned = true;
                 };
                 if(k.direction == 1) {
@@ -2355,17 +2411,15 @@ namespace motion::core {
                 x = x + o.x;
                 (n.coordinate ? z : y) += o.y;
             }
-            base.own.x = x;
-            base.own.y = y;
-            base.own.z = z;
+            // Each group only when one of it is another number: 0.0 does not take the place of -0.0.
+            if(base.own.x != x || base.own.y != y || base.own.z != z) base.own.x = x, base.own.y = y, base.own.z = z;
             base.own.flipX = n.now.flipX;
             base.own.flipY = n.now.flipY;
-            base.own.zoomX = n.now.zoomX;
-            base.own.zoomY = n.now.zoomY;
-            base.own.slantX = n.now.slantX;
-            base.own.slantY = n.now.slantY;
+            if(base.own.zoomX != n.now.zoomX || base.own.zoomY != n.now.zoomY) base.own.zoomX = n.now.zoomX, base.own.zoomY = n.now.zoomY;
+            if(base.own.slantX != n.now.slantX || base.own.slantY != n.now.slantY) base.own.slantX = n.now.slantX, base.own.slantY = n.now.slantY;
             base.own.opacity = n.now.opacity;
             base.own.branchVisible = n.now.visible;
+            base.poked = true; // always (0x10042038): the matrix may be another one while all of these are the same
             c._color = n.color[0];
             c._cameraAngle = _cameraAngle;
             if(c._turns) c.face(Chain);
@@ -2374,7 +2428,7 @@ namespace motion::core {
             if(turned && angle != n.now.angle && !c._turns) {
                 double r = ((angle - n.now.angle) * 3.141592653589793 + (angle - n.now.angle) * 3.141592653589793) / 360.0;
                 if(n.now.flipX != n.now.flipY) r = -r;
-                const double si = std::sin(r), co = std::cos(r);
+                const double si = motionSin(r), co = motionCos(r);
                 const MotionMatrix &m = n.matrix;
                 base.matrix = { m.a * co + m.b * si, m.a * -si + m.b * co, m.c * co + m.d * si, m.c * -si + m.d * co };
             }
@@ -2435,7 +2489,7 @@ namespace motion::core {
                         if(!(next > 0.0)) break; // the original would never come back
                         e.wait += next;
                     }
-                    if(e.value[Emitter::FrequencyMin] > 0.0) e.wait = std::fmin(e.wait, 60.0 / e.value[Emitter::FrequencyMin]);
+                    if(e.value[Emitter::FrequencyMin] > 0.0) e.wait = motionMin(e.wait, 60.0 / e.value[Emitter::FrequencyMin]);
                 } else if(k.trigger == 1 && n.fresh) {
                     births = static_cast<int>(random(e.value[Emitter::FrequencyMin], e.value[Emitter::FrequencyMax]));
                 }
@@ -2459,6 +2513,8 @@ namespace motion::core {
                 base.clipped = n.clipped;
                 std::copy(std::begin(n.clip), std::end(n.clip), std::begin(base.clip));
                 base.stencil = n.stencil;
+                c->_cameraAngle = _cameraAngle;
+                if(c->_turns) c->face(Chain);
                 c->advance(_frames);
                 c->update();
                 passEvents(*c);
@@ -2488,7 +2544,7 @@ namespace motion::core {
             const double from[3] = { n.now.x - n.moved[0], n.now.y - n.moved[1], n.now.z - n.moved[2] };
             for(auto &c : e.particles) {
                 State &own = c->_nodes[0]->own;
-                own.angle = wrapped(own.angle + by);
+                c->setAngle(wrapped(c->angle() + by));
                 double &second = n.coordinate ? own.z : own.y;
                 const MotionPoint at = turn * MotionPoint{ own.x - from[0], second - from[n.coordinate ? 2 : 1] };
                 own.x = n.now.x + at.x;
@@ -2499,6 +2555,11 @@ namespace motion::core {
                 c->_velocity[0] = v.x;
                 speed = v.y;
             }
+        }
+
+        static uint64_t nextSerial() {
+            static std::atomic<uint64_t> last{ 0 };
+            return ++last;
         }
 
         // One more particle.
@@ -2522,14 +2583,14 @@ namespace motion::core {
             if(e.area == 1 && !e.volume) {
                 const double at = random(0.0, kTurn);
                 const double r = static_cast<double>(std::sqrt(static_cast<float>(random(0.0, 1.0))) * 16.0f);
-                x = std::cos(at) * r;
-                y = std::sin(at) * r;
+                x = motionCos(at) * r;
+                y = motionSin(at) * r;
             } else if(e.area == 1) {
                 const double at = random(0.0, kTurn), up = random(0.0, kTurn);
                 const double r = static_cast<double>(std::pow(static_cast<float>(random(0.0, 1.0)), 0.33333334f) * 16.0f);
-                x = std::cos(at) * r * std::cos(up);
-                y = std::sin(at) * r * std::cos(up);
-                z = std::sin(up) * r;
+                x = motionCos(at) * r * motionCos(up);
+                y = motionSin(at) * r * motionCos(up);
+                z = motionSin(up) * r;
             } else if(e.area == 2) {
                 x = random(-16.0, 16.0);
                 y = random(-16.0, 16.0);
@@ -2540,7 +2601,7 @@ namespace motion::core {
 
             // where it flies: along the layer, 1: away from its middle, 2: to its middle
             double speed = random(e.value[Emitter::SpeedMin], e.value[Emitter::SpeedMax]);
-            double way = (e.flyDirection == 1 || e.flyDirection == 2 ? std::atan2(from.y, from.x) : std::atan2(n.matrix.c, n.matrix.a)) * 360.0 / kTurn;
+            double way = (e.flyDirection == 1 || e.flyDirection == 2 ? motionAtan2(from.y, from.x) : motionAtan2(n.matrix.c, n.matrix.a)) * 360.0 / kTurn;
             if(e.flyDirection == 2) {
                 way += 180.0;
                 // so fast that it is there when its motion ends
@@ -2557,9 +2618,9 @@ namespace motion::core {
                 flat = level / length;
                 up = e.flyDirection == 2 ? -(z / length) : z / length;
             }
-            const double second = std::sin(way) * speed * flat, third = up * speed;
+            const double second = motionSin(way) * speed * flat, third = up * speed;
             own.x = n.now.x + from.x;
-            c->_velocity[0] = std::cos(way) * speed * flat;
+            c->_velocity[0] = motionCos(way) * speed * flat;
             if(n.coordinate) {
                 own.y = n.now.y + z;
                 own.z = n.now.z + from.y;
@@ -2577,7 +2638,7 @@ namespace motion::core {
             double angle = random(e.value[Emitter::AngleMin], e.value[Emitter::AngleMax]);
             if(n.now.flipX != n.now.flipY) angle = -angle;
             if(e.inheritAngle) angle += (n.now.flipX ? way + 3.141592653589793 : way) * 360.0 / kTurn;
-            own.angle = wrapped(angle);
+            c->setAngle(wrapped(angle)); // a motion with several directions does not turn, it takes another one
             const double zoom = random(e.value[Emitter::ZoomMin], e.value[Emitter::ZoomMax]);
             own.zoomX = _nodes[0]->now.zoomX * zoom;
             own.zoomY = _nodes[0]->now.zoomY * zoom;
@@ -2637,7 +2698,7 @@ namespace motion::core {
         mutable std::string _path; // of the motion that was looked for last
         bool _attached = false;
         double _tick = 0.0, _time = 0.0, _lastTime = 0.0, _loopTime = -1.0, _frames = 0.0;
-        bool _playing = false, _first = false, _init = false, _catchUp = false, _synced = false, _aligned = false;
+        bool _playing = false, _first = true, _init = false, _catchUp = false, _synced = false, _aligned = false;
         // of a particle: units per frame, the change of the speed in a second, was on the screen
         double _velocity[3] = {}, _accelRatio = 1.0;
         uint32_t _color = 0xFF808080u; // of the layer that shows this motion, 0x10032280

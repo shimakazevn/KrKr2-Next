@@ -6,6 +6,7 @@
 //
 #pragma once
 
+#include "MotionMath.h"
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -120,7 +121,10 @@ namespace motion::core {
                 _selectors.push_back({ EmoteSelector(d, std::move(parts)), true });
             }
             for(const auto &name : m.immediates) route(name, Route::Immediate, 0);
-            for(const auto &d : m.timelines) _timelines[d.label].def = &d;
+            for(const auto &d : m.timelines) { // of several with one name the first counts
+                auto &t = _timelines[d.label];
+                if(!t.def) t.def = &d;
+            }
 
             _mirror = m.mirror != _userMirror;
             _host->setRootFlipX(_mirror);
@@ -845,7 +849,7 @@ namespace motion::core {
             if(_cameraActive) {
                 const auto &p = _cameraCoord.step(frames);
                 const double zoom = _cameraScale.step(frames), angle = _cameraRotate.step(frames);
-                const double s = f(std::sin(angle)), k = f(std::cos(angle));
+                const double s = f(motionSin(angle)), k = f(motionCos(angle));
                 _host->setCamera(zoom * k, zoom * s, -(zoom * s), zoom * k, p[0], p[1]);
             }
         }
@@ -903,7 +907,7 @@ namespace motion::core {
                 double x, y;
                 if(!_host->pointOf(layer, x, y)) return nullptr;
                 if(std::fabs(push) > 2.220446049250313e-16) {
-                    const double cx = _coord.values()[0], cy = _coord.values()[1], s = std::sin(push), c = std::cos(push);
+                    const double cx = _coord.values()[0], cy = _coord.values()[1], s = motionSin(push), c = motionCos(push);
                     const double dx = x - cx, dy = y - cy;
                     x = cx + dx * c - dy * s;
                     y = cy + dy * c + dx * s;

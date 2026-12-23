@@ -86,6 +86,19 @@ namespace motion {
             bool _before;
         };
 
+        // Every picture is a layer of its own (SeparateLayerAdaptor, 0x10050d70): such a layer leaves the alpha of
+        // what is below it as it is, and shows nothing where nothing is.
+        class Layers {
+        public:
+            explicit Layers(bool on) : _before(layers()) { layers() = on; }
+            ~Layers() { layers() = _before; }
+            Layers(const Layers &) = delete;
+            Layers &operator=(const Layers &) = delete;
+
+        private:
+            bool _before;
+        };
+
         // premultiplied src OVER premultiplied dst
         static void drawPremultiplied(tTVPBaseBitmap *dst, const tTVPRect &clip,
                                       const tTVPBaseBitmap *src,
@@ -113,6 +126,22 @@ namespace motion {
             submit(method, dst, clip, src, tris, opacity);
         }
 
+        // The same times the alpha of a shape, which lies as dst does.
+        static void drawMasked(tTVPBaseBitmap *dst, const tTVPRect &clip, const tTVPBaseBitmap *src, const EmoteTriangles &tris,
+                               int opacity, const tTVPBaseBitmap *shape) {
+            static iTVPRenderMethod *variants[2] = {};
+            auto &m = variants[nearest()];
+            if(!m) {
+                const std::string script = std::string("uniform float opacity;\nuniform vec2 texels;\nvoid main() {\n"
+                    "    vec4 s = texture2D(tex0, ") + (nearest() ? "(floor(v_texCoord0 * texels) + 0.5) / texels" : "v_texCoord0") + ");\n"
+                    "    gl_FragColor = s * opacity * texture2D(tex1, v_texCoord1).a;\n}";
+                m = compile(nearest() ? "EmoteMaskedNear" : "EmoteMasked", script.c_str(), 2, 0)
+                        ->SetBlendFuncSeparate(kFuncAdd, kOne, kOneMinusSrcAlpha, kOne, kOneMinusSrcAlpha);
+            }
+            if(nearest()) tellTexels(m, src);
+            submit(m, dst, clip, src, tris, opacity, nullptr, shape);
+        }
+
         // content *= mask.a, or 1 - mask.a   (both bitmaps share the same origin)
         static void multiplyByAlpha(tTVPBaseBitmap *content, const tTVPRect &rect,
                                     const tTVPBaseBitmap *mask, bool outside = false) {
@@ -123,6 +152,21 @@ namespace motion {
                 compile("EmoteMaskOutside", kScaleShader, 1, 0)
                     ->SetBlendFuncSeparate(kFuncAdd, kZero, kOneMinusSrcAlpha, kZero, kOneMinusSrcAlpha);
             submit(outside ? around : inside, content, rect, mask, rectTriangles(rect, 0, 0), 255);
+        }
+
+        // dst.a = shape.a * scale + offset, or with 1 - shape.a: a shape that fades (0x100268b0). Both have the same origin.
+        static void ramp(tTVPBaseBitmap *dst, const tTVPRect &rect, const tTVPBaseBitmap *shape, float scale, float offset, bool reversed) {
+            static iTVPRenderMethod *method =
+                compile("EmoteRamp",
+                        "uniform vec4 line;\n"
+                        "void main() {\n"
+                        "    float a = texture2D(tex0, v_texCoord0).a;\n"
+                        "    a = clamp((a * line.x + line.y) * line.z + line.w, 0.0, 1.0);\n"
+                        "    gl_FragColor = vec4(floor(a * 255.0 + 0.001) / 255.0);\n"
+                        "}", 1, 0)->SetBlendFuncSeparate(kFuncAdd, kOne, kZero, kOne, kZero);
+            float line[4] = { reversed ? -1.0f : 1.0f, reversed ? 1.0f : 0.0f, scale, offset };
+            method->SetParameterFloatArray(method->EnumParameterID("line"), line, 4);
+            submit(method, dst, rect, shape, rectTriangles(rect, 0, 0), 255);
         }
 
         // Unscaled premultiplied copy of rect to (x, y) in dst.
@@ -171,9 +215,10 @@ namespace motion {
                                  const EmoteTriangles &tris, int opacity, int mode) {
             if(blendsAlone(mode)) return blendWithoutReading(dst, clip, src, tris, opacity, mode);
             static std::map<int, iTVPRenderMethod *> methods;
-            auto &method = methods[mode * 2 + nearest()];
+            auto &method = methods[mode * 4 + 2 * layers() + nearest()];
             if(!method) {
-                const std::string name = (nearest() ? "EmoteBlendNear" : "EmoteBlend") + std::to_string(mode);
+                const std::string name = std::string(layers() ? "EmoteLayer" : "EmoteBlend") + (nearest() ? "Near" : "") + std::to_string(mode);
+                const bool grey = layers() && mode == core::kBlendGray; // a picture of what is below in grey, laid over it
                 const bool scaled = mode == core::kBlendAdd || mode == core::kBlendBurn5;
                 const std::string script = std::string("uniform float opacity;\nuniform vec2 texels;\n"
                     "vec3 change(vec3 d, vec3 s, float a) { ") + formula(mode) + " }\n"
@@ -182,13 +227,13 @@ namespace motion {
                     "    vec4 d = texture2D(tex1, v_texCoord1);\n"
                     "    vec3 below = d.rgb / max(d.a, 0.001);\n"
                     "    vec3 c = clamp(change(below, s.rgb / max(s.a, 0.001), s.a), 0.0, 1.0);\n" +
-                    "    float a = mix(d.a, " + formulaOfAlpha(mode) + ", s.a);\n" +
-                    (scaled ? "    gl_FragColor = vec4(c * a, a);\n" : "    gl_FragColor = vec4(mix(below, c, s.a) * a, a);\n") +
+                    "    float a = " + (grey ? "s.a + d.a * (1.0 - s.a)" : layers() ? "d.a" : std::string("mix(d.a, ") + formulaOfAlpha(mode) + ", s.a)") + ";\n" +
+                    (grey ? "    gl_FragColor = vec4(c * s.a + d.rgb * (1.0 - s.a), a);\n" : scaled ? "    gl_FragColor = vec4(c * a, a);\n" : "    gl_FragColor = vec4(mix(below, c, s.a) * a, a);\n") +
                     "}";
                 method = compile(name.c_str(), script.c_str(), 2, RENDER_METHOD_FLAG_TARGET_AS_INPUT);
             }
             if(nearest()) tellTexels(method, src);
-            submit(method, dst, clip, src, tris, mode == core::kBlendGray ? 255 : opacity);
+            submit(method, dst, clip, src, tris, mode == core::kBlendGray && !layers() ? 255 : opacity);
         }
 
         // Modes that the GPU can mix by itself. The shader need not know what lies below, so nothing has to be
@@ -368,6 +413,10 @@ namespace motion {
             return on;
         }
         static bool &nearest() {
+            static bool on = false;
+            return on;
+        }
+        static bool &layers() {
             static bool on = false;
             return on;
         }

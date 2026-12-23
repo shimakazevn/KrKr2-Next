@@ -48,9 +48,15 @@ namespace motion::core {
     struct EmoteClip {
         std::vector<int> masks; // of EmotePose::pieces
         bool outside = false;
+        // The alpha m of the shape, or 1 - m when it is reversed, counts as m * scale + offset. That can be more than
+        // nothing where the shape is not, so its bounds say nothing.
+        bool ramped = false, reversed = false;
+        float scale = 1.0f, offset = 0.0f;
         int parent = -1; // cuts the same pieces, too
+        bool bounded() const { return !outside && !ramped; } // nothing shows beyond the shape
         bool operator==(const EmoteClip &o) const {
-            return masks == o.masks && outside == o.outside && parent == o.parent;
+            return masks == o.masks && outside == o.outside && parent == o.parent && ramped == o.ramped && reversed == o.reversed &&
+                scale == o.scale && offset == o.offset;
         }
     };
 
@@ -96,7 +102,9 @@ namespace motion::core {
                 c.masks = std::move(_spare.back());
                 _spare.pop_back();
             }
-            c.outside = (stencil->stencilType & 3) == 2;
+            c.outside = (stencil->stencilWay() & 3) == 2;
+            c.ramped = stencil->fade;
+            if(c.ramped) c.scale = static_cast<float>(stencil->fadeScale), c.offset = static_cast<float>(stencil->fadeOffset);
             for(const MotionPlayer::Node *m : stencil->masks) {
                 const auto *r = MotionPlayer::rangeOf(_ranges, m);
                 if(!r) continue; // not visible now
