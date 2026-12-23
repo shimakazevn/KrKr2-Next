@@ -36,7 +36,7 @@ jobs:
         include:
           # one iOS job only: two Mac jobs queue against each other for the
           # scarce free macOS runners and both starve
-          - { target: ios,   os: macos-15,     triplet: vcpkg/triplets/arm64-ios.cmake }
+          - { target: ios,   os: macos-14,     triplet: vcpkg/triplets/arm64-ios.cmake }
           - { target: linux, os: ubuntu-24.04, triplet: .devtools/vcpkg/triplets/x64-linux.cmake }
     name: ${{ matrix.target }}
     runs-on: ${{ matrix.os }}
