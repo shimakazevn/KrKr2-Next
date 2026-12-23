@@ -1,0 +1,66 @@
+# Codemagic: same iOS build as .github/workflows/build_apps.yml, on Codemagic
+# Mac runners instead of the scarce free GitHub macOS queue.
+workflows:
+  ios-release:
+    name: Build iOS (unsigned IPA)
+    max_build_duration: 120
+    instance_type: mac_mini_m2
+    environment:
+      vars:
+        VCPKG_COMMIT: d535fa1cc472c533f1d9a70bc3fd91868c03e773
+        JOBS: "4"
+        IOS_APP: maitetsu
+        HOMEBREW_NO_AUTO_UPDATE: "1"
+        HOMEBREW_NO_INSTALL_CLEANUP: "1"
+        HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK: "1"
+    cache:
+      cache_paths:
+        - $CM_BUILD_DIR/vcpkg-cache
+        - $CM_BUILD_DIR/ccache
+    scripts:
+      - name: Install build tools
+        script: |
+          missing=""
+          for f in ninja autoconf automake autoconf-archive libtool bison nasm ccache; do
+            brew list --versions "$f" >/dev/null 2>&1 || missing="$missing $f"
+          done
+          echo "to install:$missing"
+          [ -z "$missing" ] || brew install --formula $missing
+          if ! command -v xcodegen >/dev/null; then
+            curl -fsSL -o /tmp/xcodegen.zip https://github.com/yonaskolb/XcodeGen/releases/download/2.49.1/xcodegen.zip
+            unzip -q /tmp/xcodegen.zip -d /tmp/xcodegen
+            mkdir -p "$HOME/.local/bin"
+            cp /tmp/xcodegen/xcodegen/bin/xcodegen "$HOME/.local/bin/"
+            cp -R /tmp/xcodegen/xcodegen/share "$HOME/.local/" 2>/dev/null || true
+            echo "PATH=$HOME/.local/bin:$PATH" >> $CM_ENV
+          fi
+          export PATH="$(brew --prefix bison)/bin:$PATH"
+          echo "PATH=$(brew --prefix bison)/bin:$PATH" >> $CM_ENV
+          xcodebuild -version
+      - name: Set up vcpkg
+        script: |
+          export VCPKG_BINARY_SOURCES="clear;files,$CM_BUILD_DIR/vcpkg-cache,readwrite"
+          echo "VCPKG_BINARY_SOURCES=$VCPKG_BINARY_SOURCES" >> $CM_ENV
+          export CCACHE_DIR="$CM_BUILD_DIR/ccache" CCACHE_MAXSIZE=600M
+          export CCACHE_COMPILERCHECK=content
+          export CCACHE_SLOPPINESS=include_file_mtime,include_file_ctime
+          echo "CCACHE_DIR=$CCACHE_DIR" >> $CM_ENV
+          echo "CCACHE_MAXSIZE=600M" >> $CM_ENV
+          echo "CCACHE_COMPILERCHECK=content" >> $CM_ENV
+          echo "CCACHE_SLOPPINESS=include_file_mtime,include_file_ctime" >> $CM_ENV
+          git clone -q https://github.com/microsoft/vcpkg.git .devtools/vcpkg
+          git -C .devtools/vcpkg checkout -q "$VCPKG_COMMIT"
+          .devtools/vcpkg/bootstrap-vcpkg.sh -disableMetrics
+          printf '\nset(VCPKG_BUILD_TYPE release)\n' >> vcpkg/triplets/arm64-ios.cmake
+          mkdir -p vcpkg-cache ccache
+      - name: Build iOS app
+        script: bash build/build_ios.sh release
+      - name: Package unsigned IPA
+        script: |
+          mkdir -p dist/Payload
+          cp -R apps/maitetsu_ios/build/Build/Products/Release-iphoneos/Maitetsu.app dist/Payload/
+          (cd dist && zip -qry Maitetsu-unsigned.ipa Payload)
+          rm -rf dist/Payload
+          ls -la dist
+    artifacts:
+      - dist/*.ipa
