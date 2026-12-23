@@ -6,6 +6,7 @@ workflows:
     max_build_duration: 120
     instance_type: mac_mini_m2
     environment:
+      xcode: 16.4
       vars:
         VCPKG_COMMIT: d535fa1cc472c533f1d9a70bc3fd91868c03e773
         JOBS: "4"
@@ -54,7 +55,15 @@ workflows:
           printf '\nset(VCPKG_BUILD_TYPE release)\n' >> vcpkg/triplets/arm64-ios.cmake
           mkdir -p vcpkg-cache ccache
       - name: Build iOS app
-        script: bash build/build_ios.sh release
+        script: |
+          if ! bash build/build_ios.sh release; then
+            echo "=== vcpkg failure logs ==="
+            mkdir -p dist/vcpkg-logs
+            for f in .devtools/vcpkg/buildtrees/*/install-*-out.log .devtools/vcpkg/buildtrees/*/config-*-err.log .devtools/vcpkg/buildtrees/*/config-*-config.log .devtools/vcpkg/buildtrees/*/make-*-err.log out/ios/release/vcpkg-manifest-install.log; do
+              [ -f "$f" ] && cp "$f" "dist/vcpkg-logs/$(echo $f | tr / _)" && echo "--- $f ---" && tail -n 60 "$f"
+            done
+            exit 1
+          fi
       - name: Package unsigned IPA
         script: |
           mkdir -p dist/Payload
@@ -64,3 +73,4 @@ workflows:
           ls -la dist
     artifacts:
       - dist/*.ipa
+      - dist/vcpkg-logs/*
