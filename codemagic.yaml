@@ -56,8 +56,7 @@ workflows:
           mkdir -p vcpkg-cache ccache
       - name: Build iOS app
         script: |
-          export SDKROOT="$(xcrun --sdk iphoneos --show-sdk-path)"
-          echo "SDKROOT=$SDKROOT"
+          unset SDKROOT
           if ! bash build/build_ios.sh release; then
             echo "=== vcpkg failure logs ==="
             mkdir -p dist/vcpkg-logs
