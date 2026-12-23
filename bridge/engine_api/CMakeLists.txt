@@ -117,3 +117,7 @@ if(ANDROID)
     target_link_libraries(engine_api PRIVATE EGL GLESv3 log android)
     message(STATUS "engine_api: Android using system EGL/GLES3")
 endif()
+
+if("$ENV{KRKR_COUNT_ALLOCATIONS}")
+    target_compile_definitions(engine_api PRIVATE KRKR_COUNT_ALLOCATIONS)
+endif()

@@ -517,6 +517,9 @@ static std::unordered_map<GLuint, tClearColor> _pendingClears;
 static GLint _prevRenderBuffer;
 static GLint _screenFrameBuffer = 0;
 unsigned int TVPRenderTargetChanges = 0; // for performance statistics
+unsigned int TVPDrawCalls = 0;
+unsigned long long TVPUploadedBytes = 0;
+unsigned long long TVPVertexBytes = 0;
 // Time spent handing frames to the screen; long when the GPU is behind.
 double TVPPresentMs = 0;
 static unsigned int _stencilBufferW = 0, _stencilBufferH = 0;
@@ -1075,6 +1078,7 @@ protected:
         TVPCheckMemory();
         _pendingClears.erase(texture);
         _glBindTexture2D(texture);
+        if(pixel) TVPUploadedBytes += 4ull * intw * inth;
         glTexImage2D(GL_TEXTURE_2D, 0, internalfmt, intw, inth, 0, pixfmt,
                      GL_UNSIGNED_BYTE, pixel);
 
@@ -1125,6 +1129,7 @@ protected:
                 memcpy(p, src, arrpitch);
             src = arr;
         }
+        TVPUploadedBytes += 4ull * w * h;
         glTexSubImage2D(GL_TEXTURE_2D, 0, x, y, w, h, pixfmt, GL_UNSIGNED_BYTE,
                         src);
         if(GL_CHECK_unpack_subimage)
@@ -2162,8 +2167,19 @@ public:
         glUniform4f(id, (clr & 0xFF) / 255.0f, ((clr >> 8) & 0xFF) / 255.0f,
                     ((clr >> 16) & 0xFF) / 255.0f, (clr >> 24) / 255.0f);
     };
+    std::vector<std::pair<std::string, int>> uniforms; // of the program uniformsOf
+    GLuint uniformsOf = 0;
     int EnumParameterID(const char *name) override {
+        // Asked for at every draw, and the driver has to look it up or even waits for the GPU.
+        if(uniformsOf != program) {
+            uniforms.clear();
+            uniformsOf = program;
+        }
+        for(const auto &known : uniforms) {
+            if(known.first == name) return known.second;
+        }
         int ret = glGetUniformLocation(program, name);
+        uniforms.emplace_back(name, ret);
 #ifdef _DEBUG
         // assert(ret >= 0);
 #endif
@@ -2234,6 +2250,7 @@ public:
     }
 
     void Rebuild() override {
+        uniformsOf = 0;
         try {
             program =
                 CombineProgram(GetVertShader(m_nTex, m_bESSL3),
@@ -2606,6 +2623,7 @@ bool tTVPOGLTexture2D::RestoreNormalSize() {
         krkr::gl::BindTexture2D(texture);
         glVertexAttribPointer(method->GetTexCoordAttr(0), 2, GL_FLOAT, GL_FALSE,
                               0, &vtx.vtx.front());
+        ++TVPDrawCalls;
         glDrawArrays(GL_TRIANGLES, 0, 6);
         CHECK_GL_ERROR_DEBUG();
 
@@ -4740,6 +4758,7 @@ public:
 
         glVertexAttribPointer(method->GetTexCoordAttr(0), 2, GL_FLOAT, GL_FALSE,
                               0, &vtx.vtx.front());
+        ++TVPDrawCalls;
         glDrawArrays(GL_TRIANGLES, 0, 6);
         method->onFinish();
         CHECK_GL_ERROR_DEBUG();
@@ -4887,6 +4906,7 @@ public:
         for(unsigned int i = 0; i < texlist.size(); ++i) {
             method->ApplyTexture(i, texlist[i]);
         }
+        ++TVPDrawCalls;
         glDrawArrays(GL_TRIANGLES, 0, 6);
         //}
         method->onFinish();
@@ -4929,6 +4949,18 @@ public:
                           iTVPTexture2D *_tar, iTVPTexture2D *reftar,
                           const tTVPRect &rcclip, const tTVPPointD *_pttar,
                           const tRenderTexQuadArray &textures) override {
+        DrawTriangles(_method, nTriangles * 3, nullptr, 0, _tar, reftar, rcclip, _pttar, textures);
+    }
+    void OperateIndexedTriangles(iTVPRenderMethod *_method, int nPoints, const tjs_uint16 *index, int nIndex,
+                                 iTVPTexture2D *_tar, iTVPTexture2D *reftar, const tTVPRect &rcclip,
+                                 const tTVPPointD *_pttar, const tRenderTexQuadArray &textures) override {
+        DrawTriangles(_method, nPoints, index, nIndex, _tar, reftar, rcclip, _pttar, textures);
+    }
+
+    // index: which of the points make the triangles, three for each. Without it they lie in this order.
+    void DrawTriangles(iTVPRenderMethod *_method, int ptcount, const tjs_uint16 *index, int nIndex,
+                       iTVPTexture2D *_tar, iTVPTexture2D *reftar, const tTVPRect &rcclip,
+                       const tTVPPointD *_pttar, const tRenderTexQuadArray &textures) {
         ++_drawCount;
         tTVPOGLRenderMethod *method = (tTVPOGLRenderMethod *)_method;
         tTVPOGLTexture2D *tar = (tTVPOGLTexture2D *)_tar;
@@ -4936,9 +4968,10 @@ public:
             reftar = nullptr;
         if(reftar)
             static_cast<tTVPOGLTexture2D *>(reftar)->SyncPixel();
-        int ptcount = nTriangles * 3;
 
-        std::vector<GLVertexInfo> texlist;
+        // kept, so that the memory of the last call is used again
+        static std::vector<GLVertexInfo> texlist;
+        static std::vector<GLfloat> pttar;
         texlist.resize(textures.size() + (method->tar_as_src ? 1 : 0));
         for(unsigned int i = 0; i < textures.size(); ++i) {
             tTVPOGLTexture2D *tex = (tTVPOGLTexture2D *)(textures[i].first);
@@ -4996,7 +5029,6 @@ public:
                 }
             }
         }
-        std::vector<GLfloat> pttar;
         float rcw = rcclip.get_width(), rch = rcclip.get_height();
         float rcl = rcclip.left, rct = rcclip.top;
         pttar.resize(ptcount * 2);
@@ -5053,7 +5085,12 @@ public:
             // tex->SyncPixel();
             method->ApplyTexture(i, texlist[i]);
         }
-        glDrawArrays(GL_TRIANGLES, 0, ptcount);
+        ++TVPDrawCalls;
+        TVPVertexBytes += 8ull * ptcount * (1 + texlist.size()) + 2ull * nIndex;
+        if(index)
+            glDrawElements(GL_TRIANGLES, nIndex, GL_UNSIGNED_SHORT, index);
+        else
+            glDrawArrays(GL_TRIANGLES, 0, ptcount);
         method->onFinish();
         CHECK_GL_ERROR_DEBUG();
         // #ifdef _DEBUG
@@ -5094,6 +5131,7 @@ public:
         int id_Matrix;
 
         void Rebuild() override {
+        uniformsOf = 0;
             program =
                 CombineProgram(GetVertShader(m_nTex, m_bESSL3),
                                CompileShader(GL_FRAGMENT_SHADER, m_strScript));

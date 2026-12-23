@@ -1021,6 +1021,7 @@ private:
     void InternalComplete2(tTVPComplexRect &updateregion,
                            tTVPDrawable *drawable);
     void InternalComplete2_GPU(tTVPRect updateregion, tTVPDrawable *drawable);
+    void DrawWhole(tTVPDrawable *drawable) { Draw_GPU(drawable, 0, 0, Rect, false); }
     void InternalComplete(tTVPComplexRect &updateregion,
                           tTVPDrawable *drawable);
     void CompleteForWindow(tTVPDrawable *drawable);

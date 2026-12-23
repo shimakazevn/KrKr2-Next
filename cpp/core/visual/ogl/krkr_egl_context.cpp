@@ -612,6 +612,7 @@ bool EGLContextManager::InitializeWithWindow(void* window,
 
     // Store state — no Pbuffer surface_ is created; window_surface_ is primary
     native_window_ = nativeWindow;
+    MarkPictureLost();
     window_width_ = width;
     window_height_ = height;
     width_ = width;
@@ -685,6 +686,7 @@ bool EGLContextManager::AttachNativeWindow(void* window,
     eglSwapInterval(display_, 0);
 
     native_window_ = window;
+    MarkPictureLost();
     window_width_ = width;
     window_height_ = height;
 

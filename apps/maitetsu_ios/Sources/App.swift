@@ -6,6 +6,7 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
     func application(_ application: UIApplication,
                      didFinishLaunchingWithOptions options: [UIApplication.LaunchOptionsKey: Any]?) -> Bool {
         Log.start()
+        Switches.read()
         let session = AVAudioSession.sharedInstance()
         do {
             try session.setCategory(.playback)
@@ -62,6 +63,25 @@ enum Log {
         var info = utsname()
         uname(&info)
         return withUnsafeBytes(of: &info.machine) { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) }
+    }
+}
+
+/// For measuring, what "adb shell setprop debug.krkr2.partial 0" is on Android: lines like KRKR2_partial=0 in
+/// switches.txt beside the log. They become environment variables before the engine starts (PerfSwitch.h).
+/// The log also says when the device gets warm, because iOS slows it down then.
+enum Switches {
+    static func read() {
+        let file = Game.documents.appendingPathComponent("switches.txt")
+        for line in ((try? String(contentsOf: file, encoding: .utf8)) ?? "").split(whereSeparator: \.isNewline) {
+            let parts = line.split(separator: "=", maxSplits: 1).map { $0.trimmingCharacters(in: .whitespaces) }
+            guard parts.count == 2, parts[0].hasPrefix("KRKR2_") else { continue }
+            setenv(parts[0], parts[1], 1)
+            Log.write("switch \(parts[0])=\(parts[1])")
+        }
+        Log.write("thermal state \(ProcessInfo.processInfo.thermalState.rawValue)")
+        NotificationCenter.default.addObserver(forName: ProcessInfo.thermalStateDidChangeNotification, object: nil, queue: .main) { _ in
+            Log.write("thermal state \(ProcessInfo.processInfo.thermalState.rawValue)")
+        }
     }
 }
 

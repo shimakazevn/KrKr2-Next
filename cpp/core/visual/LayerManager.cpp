@@ -9,6 +9,16 @@
 // Layer Management
 //---------------------------------------------------------------------------
 
+#include <algorithm>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <vector>
+#include <spdlog/spdlog.h>
+#ifdef __ANDROID__
+#include <android/log.h>
+#endif
+#include "PerfSwitch.h"
 #include "tjsCommHead.h"
 
 #include "tjsArray.h"
@@ -201,6 +211,7 @@ void tTVPLayerManager::AttachPrimary(tTJSNI_BaseLayer *pri) {
         EnabledWorkRefCount = 0;
         OverallOrderIndexValid = false;
         UpdateRegion.Clear();
+        WholeUpdate = true;
         pri->SetVisible(true);
         pri->SetOpacity(255);
     }
@@ -1086,6 +1097,70 @@ void tTVPLayerManager::UpdateToDrawDevice() {
     if(!Primary)
         return;
     Primary->CompleteForWindow(this);
+}
+//---------------------------------------------------------------------------
+// Set when the picture of a window has changed since it was last put on the screen.
+bool TVPWindowPictureChanged = true;
+// For the statistics: what part of the window was composed, summed up over the frames.
+double TVPComposedShare = 0;
+
+bool tTVPLayerManager::TakeUpdateArea(tTVPRect &area) {
+    const tTVPRect &rect = Primary->GetRect();
+    const tTVPRect whole(0, 0, rect.get_width(), rect.get_height());
+    // A new or resized buffer holds nothing yet.
+    if(!DrawBuffer || (tjs_int)DrawBuffer->GetWidth() < whole.right || (tjs_int)DrawBuffer->GetHeight() < whole.bottom ||
+       !PERF_SWITCH("partial", 1))
+        WholeUpdate = true;
+    bool any = true;
+    if(WholeUpdate)
+        area = whole;
+    else
+        any = UpdateRegion.GetCount() > 0 && TVPIntersectRect(&area, UpdateRegion.GetBound(), whole);
+    WholeUpdate = false;
+    UpdateRegion.Clear();
+    if(!any)
+        return false;
+    TVPWindowPictureChanged = true;
+    TVPComposedShare += (double)area.get_width() * area.get_height() / whole.right / whole.bottom;
+    return true;
+}
+//---------------------------------------------------------------------------
+void tTVPLayerManager::VerifyDrawBuffer() {
+    const int every = PERF_SWITCH("verify", 0);
+    static int count = 0;
+    if(!every || ++count % every || !DrawBuffer)
+        return;
+    tTVPBaseTexture *partial = DrawBuffer;
+    DrawBuffer = nullptr;
+    Primary->DrawWhole(this);
+    tTVPBaseTexture *full = DrawBuffer;
+    DrawBuffer = partial;
+    iTVPTexture2D *a = partial->GetTexture(), *b = full->GetTexture();
+    int bad = 0, worst = 0, l = 1 << 30, t = 1 << 30, r = -1, d = -1;
+    std::vector<tjs_uint8> line(b->GetWidth() * 4);
+    for(tjs_uint y = 0; y < b->GetHeight(); ++y) {
+        memcpy(line.data(), a->GetScanLineForRead(y), line.size());
+        const auto *q = (const tjs_uint8 *)b->GetScanLineForRead(y);
+        for(tjs_uint x = 0; x < b->GetWidth(); ++x) {
+            int diff = 0;
+            for(int c = 0; c < 3; ++c)
+                diff = std::max(diff, std::abs(line[x * 4 + c] - q[x * 4 + c]));
+            if(diff <= 2) // rounding at the edge of what was drawn again
+                continue;
+            ++bad;
+            worst = std::max(worst, diff);
+            l = std::min(l, (int)x), r = std::max(r, (int)x);
+            t = std::min(t, (int)y), d = std::max(d, (int)y);
+        }
+    }
+    char text[160];
+    snprintf(text, sizeof(text), "%s: %d pixels differ, worst %d, in %d,%d-%d,%d", bad ? "BAD" : "ok", bad, worst, l, t, r, d);
+#ifdef __ANDROID__
+    __android_log_print(ANDROID_LOG_INFO, "krkr2-verify", "%s", text);
+#else
+    spdlog::info("krkr2-verify: {}", text);
+#endif
+    delete full;
 }
 //---------------------------------------------------------------------------
 void tTVPLayerManager::NotifyUpdateRegionFixed() {

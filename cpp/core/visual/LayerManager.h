@@ -285,6 +285,7 @@ class tTVPLayerManager : public iTVPLayerManager, public tTVPDrawable {
     // hold overall nodes;
     // use GetAllNodes to retrieve the newest information of this
     tTVPComplexRect UpdateRegion; // window update region
+    bool WholeUpdate = true; // DrawBuffer has to be drawn completely
 
     bool FocusChangeLock;
 
@@ -355,6 +356,13 @@ public:
                                             // from its parent
 
     tTVPComplexRect &GetUpdateRegionForCompletion() { return UpdateRegion; }
+
+    // The next completion with the GPU draws the whole window.
+    void SetWholeUpdate() { WholeUpdate = true; }
+    // Takes the rectangle around the update region. False if there is nothing to draw.
+    bool TakeUpdateArea(tTVPRect &area);
+    // With debug.krkr2.verify = n every n-th picture is composed again as a whole and compared.
+    void VerifyDrawBuffer();
 
 private:
     void _RecreateOverallOrderIndex(tjs_uint &index,

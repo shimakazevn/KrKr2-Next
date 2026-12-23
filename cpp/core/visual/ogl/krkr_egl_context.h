@@ -177,6 +177,18 @@ public:
     void MarkFrameDirty() { frame_dirty_ = true; }
 
     /**
+     * The window does not show the last picture: its surface is new, or the
+     * picture could not be handed over. The next one has to be drawn even if
+     * nothing in it has changed. The same on all platforms.
+     */
+    void MarkPictureLost() { picture_lost_ = true; }
+    bool ConsumePictureLost() {
+        const bool lost = picture_lost_;
+        picture_lost_ = false;
+        return lost;
+    }
+
+    /**
      * Check and consume the dirty flag.
      * @return true if the frame was dirty (and flag is now cleared).
      */
@@ -244,6 +256,7 @@ private:
     // UpdateDrawBuffer() was not called, avoiding double-buffer
     // flicker (alternating between current and stale back-buffer).
     bool       frame_dirty_         = false;
+    bool       picture_lost_        = true;
 };
 
 /**

@@ -305,6 +305,14 @@ public:
                                   const tTVPPointD *pttar,
                                   const tRenderTexQuadArray &textures) = 0;
 
+    // The same with every point once: three numbers of points for each triangle.
+    virtual void OperateIndexedTriangles(iTVPRenderMethod *method, int nPoints,
+                                         const tjs_uint16 *index, int nIndex,
+                                         iTVPTexture2D *target, iTVPTexture2D *reftar,
+                                         const tTVPRect &rcclip,
+                                         const tTVPPointD *pttar,
+                                         const tRenderTexQuadArray &textures);
+
     // src -> tar
     virtual void
     OperatePerspective(iTVPRenderMethod *method, int nQuads,

@@ -483,6 +483,7 @@ void TVPForceSwapBuffer() {
     auto &egl = krkr::GetEngineEGLContext();
     if(egl.HasNativeWindow() && egl.ConsumeFrameDirty() &&
        !Present(egl.GetDisplay(), egl.GetWindowSurface())) {
+        egl.MarkPictureLost();
         spdlog::warn("eglSwapBuffers failed: 0x{:x}", eglGetError());
     }
 }

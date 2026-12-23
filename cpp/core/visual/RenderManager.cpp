@@ -4978,3 +4978,20 @@ public:
         TVPRegisterRenderManager("software", TVPGetSoftwareRenderManager);
     }
 } __tTVPSoftwareRenderManagerAutoReigster_instance;
+
+//---------------------------------------------------------------------------
+void iTVPRenderManager::OperateIndexedTriangles(iTVPRenderMethod *method, int, const tjs_uint16 *index, int nIndex,
+                                                iTVPTexture2D *target, iTVPTexture2D *reftar, const tTVPRect &rcclip,
+                                                const tTVPPointD *pttar, const tRenderTexQuadArray &textures) {
+    const auto flat = [&](const tTVPPointD *from) {
+        std::vector<tTVPPointD> to(nIndex);
+        for(int i = 0; i < nIndex; ++i) to[i] = from[index[i]];
+        return to;
+    };
+    const std::vector<tTVPPointD> points = flat(pttar);
+    std::vector<std::vector<tTVPPointD>> texels;
+    std::vector<tRenderTexQuadArray::Element> elements;
+    for(size_t i = 0; i < textures.size(); ++i) texels.push_back(flat(textures[i].second));
+    for(size_t i = 0; i < textures.size(); ++i) elements.emplace_back(textures[i].first, texels[i].data());
+    OperateTriangles(method, nIndex / 3, target, reftar, rcclip, points.data(), tRenderTexQuadArray(elements.data(), elements.size()));
+}

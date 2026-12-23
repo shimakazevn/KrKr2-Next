@@ -71,6 +71,24 @@ static krkr::PerformanceHint& FramePerformanceHint() {
 #endif
 extern unsigned int TVPRenderTargetChanges;
 extern double TVPPresentMs;
+extern unsigned int TVPDrawCalls;
+extern unsigned long long TVPUploadedBytes;
+extern unsigned long long TVPVertexBytes;
+extern double TVPComposedShare;
+extern unsigned int TVPShownPictures;
+#if defined(KRKR_COUNT_ALLOCATIONS)
+// Only for measuring: every allocation of the engine is counted (KRKR_COUNT_ALLOCATIONS=1 in the
+// environment when CMake runs).
+static std::atomic<unsigned long long> g_allocations{0}, g_allocated_bytes{0};
+void* operator new(std::size_t n) {
+  g_allocations.fetch_add(1, std::memory_order_relaxed);
+  g_allocated_bytes.fetch_add(n, std::memory_order_relaxed);
+  if (void* p = std::malloc(n ? n : 1)) return p;
+  throw std::bad_alloc();
+}
+void operator delete(void* p) noexcept { std::free(p); }
+void operator delete(void* p, std::size_t) noexcept { std::free(p); }
+#endif
 
 extern "C" void TVPRegisterKrkrGLESPluginAnchor();
 extern "C" void TVPRegisterKrkrLive2DPluginAnchor();
@@ -1517,7 +1535,7 @@ static engine_result_t EngineTickImpl(engine_handle_s* impl,
 #if defined(KRKR_FRAME_STATISTICS)
   if (impl->tick_count % 120 == 0) {
     AndroidInfoLog("engine_tick: tick=%llu rendered=%d serial=%llu native_window=%d iosurface=%d frame_ready=%d "
-                   "fps=%.1f busy_avg=%.1fms busy_max=%.1fms slow_frames=%d passes=%.1f present_avg=%.1fms",
+                   "fps=%.1f busy_avg=%.2fms busy_max=%.1fms slow_frames=%d passes=%.1f present_avg=%.1fms draws=%.1f upload=%.1fKB composed=%.0f shown=%.2f vertices=%.1fKB",
                    static_cast<unsigned long long>(impl->tick_count),
                    impl->frame.rendered_this_tick ? 1 : 0,
                    static_cast<unsigned long long>(impl->frame.serial),
@@ -1530,7 +1548,22 @@ static engine_result_t EngineTickImpl(engine_handle_s* impl,
                    tick_stats.slow,
                    TVPRenderTargetChanges /
                        static_cast<double>(std::max(tick_stats.count, 1)),
-                   TVPPresentMs / std::max(tick_stats.count, 1));
+                   TVPPresentMs / std::max(tick_stats.count, 1),
+                   TVPDrawCalls / static_cast<double>(std::max(tick_stats.count, 1)),
+                   TVPUploadedBytes / 1024.0 / std::max(tick_stats.count, 1),
+                   100.0 * TVPComposedShare / std::max(tick_stats.count, 1),
+                   TVPShownPictures / static_cast<double>(std::max(tick_stats.count, 1)),
+                   TVPVertexBytes / 1024.0 / std::max(tick_stats.count, 1));
+    TVPVertexBytes = 0;
+    TVPComposedShare = 0;
+    TVPShownPictures = 0;
+#if defined(KRKR_COUNT_ALLOCATIONS)
+    AndroidInfoLog("engine_tick: allocations=%.1f bytes=%.0f per frame",
+                   g_allocations.exchange(0) / static_cast<double>(std::max(tick_stats.count, 1)),
+                   g_allocated_bytes.exchange(0) / static_cast<double>(std::max(tick_stats.count, 1)));
+#endif
+    TVPDrawCalls = 0;
+    TVPUploadedBytes = 0;
     TVPPresentMs = 0;
     tick_stats = {};
     TVPRenderTargetChanges = 0;

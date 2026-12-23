@@ -603,8 +603,10 @@ void tTJSNI_BaseLayer::Join(tTJSNI_BaseLayer *parent) {
     if(Parent)
         Part();
     Parent = parent;
-    if(Parent)
+    if(Parent) {
         parent->AddChild(this);
+        Update(); // it shows at its new place
+    }
 }
 
 //---------------------------------------------------------------------------
@@ -6161,6 +6163,8 @@ void tTJSNI_BaseLayer::BeforeCompletion() {
     // for transition
     if(InTransition) {
         // transition is processing
+        if(Manager)
+            Manager->SetWholeUpdate();
 
         if(DivisibleTransHandler) {
             // notify start of processing unit
@@ -7427,6 +7431,8 @@ void tTJSNI_BaseLayer::InternalComplete(tTVPComplexRect &updateregion,
 }
 
 //---------------------------------------------------------------------------
+extern bool TVPWindowPictureChanged;
+
 void tTJSNI_BaseLayer::CompleteForWindow(tTVPDrawable *drawable) {
     BeforeCompletion();
 
@@ -7439,8 +7445,19 @@ void tTJSNI_BaseLayer::CompleteForWindow(tTVPDrawable *drawable) {
         Manager->GetLayerTreeOwner()->StartBitmapCompletion(Manager);
     try {
         if(IsGPU()) {
-            InternalComplete2_GPU(Rect, drawable);
+            // Only what changed since the last frame, usually a character or a line of text and not the whole window.
+            tTVPRect area;
+            if(!Manager) {
+                InternalComplete2_GPU(Rect, drawable);
+            } else if(Manager->TakeUpdateArea(area)) {
+                Manager->QueryUpdateExcludeRect();
+                tTVPRect source(area);
+                source.add_offsets(Rect.left, Rect.top);
+                Draw_GPU(drawable, area.left, area.top, source, false);
+                Manager->VerifyDrawBuffer();
+            }
         } else {
+            TVPWindowPictureChanged = true;
             InternalComplete2(Manager->GetUpdateRegionForCompletion(),
                               drawable);
         }

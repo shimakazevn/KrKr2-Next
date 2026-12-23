@@ -114,6 +114,7 @@ void TVPForceSwapBuffer() {
                             std::chrono::steady_clock::now() - begin)
                             .count();
         if (ok != EGL_TRUE) {
+            egl.MarkPictureLost();
             __android_log_print(ANDROID_LOG_WARN, "krkr2",
                                 "TVPForceSwapBuffer: eglSwapBuffers failed err=0x%x",
                                 eglGetError());

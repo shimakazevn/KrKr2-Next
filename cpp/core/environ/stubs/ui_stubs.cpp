@@ -11,6 +11,7 @@
  * but their functionality will be provided by the Flutter host layer.
  */
 
+#include "../../visual/PerfSwitch.h"
 #include <spdlog/spdlog.h>
 #include <string>
 #include <vector>
@@ -35,6 +36,8 @@
 // Live2D post-draw hook — called after scene blit in UpdateDrawBuffer
 // ---------------------------------------------------------------------------
 static void (*g_postDrawHook)() = nullptr;
+extern bool TVPWindowPictureChanged;
+unsigned int TVPShownPictures = 0; // for performance statistics
 void TVPSetPostDrawHook(void (*hook)()) { g_postDrawHook = hook; }
 
 // ---------------------------------------------------------------------------
@@ -186,6 +189,20 @@ public:
         if (!egl.IsValid()) {
             return; // EGL context isn't ready or failed to initialize
         }
+
+        // Scripts that draw while the window is being composed ask for another
+        // update, so every frame of an animation comes here twice.
+        const bool lost = egl.ConsumePictureLost();
+        if (!TVPWindowPictureChanged && !lost && egl.HasNativeWindow() && !g_postDrawHook &&
+            shown_w_ == egl.GetNativeWindowWidth() &&
+            shown_h_ == egl.GetNativeWindowHeight() &&
+            PERF_SWITCH("skipshow", 1)) {
+            return;
+        }
+        TVPWindowPictureChanged = false;
+        ++TVPShownPictures;
+        shown_w_ = egl.GetNativeWindowWidth();
+        shown_h_ = egl.GetNativeWindowHeight();
 
         EnsureBlitResources();
 
@@ -551,6 +568,9 @@ private:
     // Updated by EngineLoop on pointer events, read by GetCursorPos().
     tjs_int last_mouse_x_ = 0;
     tjs_int last_mouse_y_ = 0;
+
+    // The size of the window that shows the picture
+    uint32_t shown_w_ = 0, shown_h_ = 0;
 
     // Blit resources for rendering to EGL pbuffer
     GLuint blit_program_ = 0;
