@@ -46,13 +46,28 @@ jobs:
 
       - name: Install build tools (macOS)
         if: runner.os == 'macOS'
+        timeout-minutes: 20
         run: |
+          # Homebrew ships no Intel bottles any more: brew would compile
+          # xcodegen (Swift) and ccache from source for an hour on Intel.
           missing=""
-          for f in ninja autoconf automake autoconf-archive libtool bison nasm xcodegen ccache; do
+          for f in ninja autoconf automake autoconf-archive libtool bison nasm; do
             brew list --versions "$f" >/dev/null 2>&1 || missing="$missing $f"
           done
+          if [ "$(uname -m)" = "arm64" ]; then
+            brew list --versions ccache >/dev/null 2>&1 || missing="$missing ccache"
+          fi
           echo "to install:$missing"
-          [ -z "$missing" ] || brew install $missing
+          [ -z "$missing" ] || brew install --formula $missing
+          if ! command -v xcodegen >/dev/null; then
+            curl -fsSL -o "$RUNNER_TEMP/xcodegen.zip" https://github.com/yonaskolb/XcodeGen/releases/download/2.49.1/xcodegen.zip
+            unzip -q "$RUNNER_TEMP/xcodegen.zip" -d "$RUNNER_TEMP/xcodegen"
+            mkdir -p "$HOME/.local/bin"
+            cp "$RUNNER_TEMP/xcodegen/xcodegen/bin/xcodegen" "$HOME/.local/bin/"
+            cp -R "$RUNNER_TEMP/xcodegen/xcodegen/share" "$HOME/.local/" 2>/dev/null || true
+            echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          fi
+          xcodegen --version || "$HOME/.local/bin/xcodegen" --version
           echo "$(brew --prefix bison)/bin" >> "$GITHUB_PATH"
           xcodebuild -version
 
