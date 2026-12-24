@@ -567,13 +567,25 @@ void tTVPApplication::Run() {
 }
 
 void tTVPApplication::ProcessMessages() {
-    std::vector<std::tuple<void *, int, tMsg>> lstUserMsg;
     {
         std::lock_guard<std::mutex> cs(m_msgQueueLock);
-        m_lstUserMsg.swap(lstUserMsg);
+        m_lstDueMsg.insert(m_lstDueMsg.end(),
+                           std::make_move_iterator(m_lstUserMsg.begin()),
+                           std::make_move_iterator(m_lstUserMsg.end()));
+        m_lstUserMsg.clear();
     }
-    for(std::tuple<void *, int, tMsg> &it : lstUserMsg) {
-        std::get<2>(it)();
+    // Each stays in the list until its turn: one may destroy the object that a
+    // later one calls, and FilterUserMessage then takes that one back.
+    while(true) {
+        tMsg message;
+        {
+            std::lock_guard<std::mutex> cs(m_msgQueueLock);
+            if(m_lstDueMsg.empty())
+                break;
+            message = std::move(std::get<2>(m_lstDueMsg.front()));
+            m_lstDueMsg.erase(m_lstDueMsg.begin());
+        }
+        message();
     }
     TVPTimer::ProgressAllTimer();
 }
@@ -755,6 +767,7 @@ void tTVPApplication::FilterUserMessage(
     const std::function<void(std::vector<std::tuple<void *, int, tMsg>> &)>
         &func) {
     std::lock_guard<std::mutex> cs(m_msgQueueLock);
+    func(m_lstDueMsg);
     func(m_lstUserMsg);
 }
 

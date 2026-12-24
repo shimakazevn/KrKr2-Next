@@ -139,7 +139,13 @@ void tTVPAsyncImageLoader::HandleLoadedImage() {
                 loading = true;
             }
         }
-        if(cmd != nullptr) {
+        if(cmd != nullptr && cmd->owner_ &&
+           cmd->owner_->IsValid(0, nullptr, nullptr, cmd->owner_) !=
+               TJS_S_TRUE) {
+            // Its bitmap was invalidated while the picture was read: there is
+            // nothing left to show it.
+            delete cmd;
+        } else if(cmd != nullptr) {
             cmd->bmp_->SetLoading(false);
             if(cmd->result_.length() > 0) {
                 // error

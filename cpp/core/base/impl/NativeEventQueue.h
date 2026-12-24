@@ -56,7 +56,9 @@ public:
     void Allocate() {}
 
     // Queue の削除
-    void Deallocate() {}
+    // Every owner calls this before it goes, after its threads have ended:
+    // what is still under way would call an object that is no more.
+    void Deallocate() { Clear(); }
 
     void PostEvent(const NativeEvent &event);
 

@@ -60,6 +60,10 @@ android {
                     "-DCMAKE_TOOLCHAIN_FILE=${vcpkgRoot}/scripts/buildsystems/vcpkg.cmake",
                     "-DVCPKG_CHAINLOAD_TOOLCHAIN_FILE=${ndkDir}/build/cmake/android.toolchain.cmake"
                 )
+                // For tests: a debug APK with the engine as a release has it, because a debug
+                // engine hides faults (its stack tracer keeps running scripts alive):
+                //   flutter build apk --debug -P krkrNativeType=Release
+                (project.findProperty("krkrNativeType") as String?)?.let { arguments += "-DKRKR_NATIVE_TYPE=$it" }
             }
         }
     }

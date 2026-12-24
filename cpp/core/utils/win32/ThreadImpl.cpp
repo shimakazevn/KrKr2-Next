@@ -57,7 +57,7 @@ tTVPThread::~tTVPThread() {
     // This is a safety net to avoid std::terminate().
     if(Handle.joinable()) {
         Terminated = true;
-        _cond.notify_one(); // wake up if suspended
+        Resume(); // wake up if suspended
         Handle.join();
     }
 }
@@ -65,9 +65,9 @@ tTVPThread::~tTVPThread() {
 //---------------------------------------------------------------------------
 void *tTVPThread::StartProc(void *arg) {
     auto *_this = (tTVPThread *)arg;
-    if(_this->Suspended) {
+    {
         std::unique_lock lk(_this->_mutex);
-        _this->_cond.wait(lk);
+        _this->_cond.wait(lk, [_this] { return !_this->Suspended; });
     }
     _this->Execute();
     _this->Finished.store(true, std::memory_order_release);
@@ -105,6 +105,7 @@ void tTVPThread::SetPriority(tTVPThreadPriority pri) {
 // }
 //---------------------------------------------------------------------------
 void tTVPThread::Resume() {
+    std::unique_lock lk(_mutex);
     Suspended = false;
     _cond.notify_one();
     // while((tjs_int32)ResumeThread(Handle) > 1) ;
@@ -116,6 +117,7 @@ void tTVPThread::Resume() {
 //---------------------------------------------------------------------------
 void tTVPThreadEvent::Set() {
     std::unique_lock lk(Mutex);
+    Signaled = true;
     Handle.notify_one();
 }
 
@@ -127,10 +129,12 @@ void tTVPThreadEvent::WaitFor(tjs_uint timeout) {
 
     std::unique_lock lk(Mutex);
     if(timeout != 0) {
-        Handle.wait_for(lk, std::chrono::milliseconds(timeout));
+        Handle.wait_for(lk, std::chrono::milliseconds(timeout),
+                        [this] { return Signaled; });
     } else {
-        Handle.wait(lk);
+        Handle.wait(lk, [this] { return Signaled; });
     }
+    Signaled = false;
 }
 //---------------------------------------------------------------------------
 

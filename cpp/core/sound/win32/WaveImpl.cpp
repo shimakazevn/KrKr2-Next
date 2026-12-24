@@ -1518,11 +1518,11 @@ tTVPWaveSoundBufferThread::tTVPWaveSoundBufferThread() :
 //---------------------------------------------------------------------------
 tTVPWaveSoundBufferThread::~tTVPWaveSoundBufferThread() {
     SetPriority(ttpNormal);
+    Terminate();
     Resume();
     Event.Set();
     WaitFor();
     EventQueue.Deallocate();
-    Terminate();
 }
 
 //---------------------------------------------------------------------------
@@ -1833,12 +1833,15 @@ void tTVPWaveSoundBufferDecodeThread::Execute() {
         // decoder thread main loop
         DWORD st = TVPGetTickCount();
         while(Running) {
-            bool wait;
+            bool wait = false;
             DWORD et;
 
-            if(Running && !GetTerminated()) {
+            {
+                // Ask only while the section is held: Interrupt() returns when
+                // it has been, and its caller then frees what is read here.
                 volatile tTJSCriticalSectionHolder cs_holder(OneLoopCS);
-                wait = !Owner->FillL2Buffer(false, true); // fill
+                if(Running && !GetTerminated())
+                    wait = !Owner->FillL2Buffer(false, true); // fill
             }
 
             if(GetTerminated())

@@ -199,6 +199,8 @@ private:
     std::mutex m_msgQueueLock;
 
     std::vector<std::tuple<void *, int, tMsg>> m_lstUserMsg;
+    // the part of them that ProcessMessages is delivering
+    std::vector<std::tuple<void *, int, tMsg>> m_lstDueMsg;
     std::map<void *, std::function<void(void *, eTVPActiveEvent)>>
         m_activeEvents;
 };

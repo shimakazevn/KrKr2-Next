@@ -75,7 +75,8 @@ namespace TJS {
         tScriptBlockHolder *holder = Cache.FindAndTouchWithHash(data, hash);
         if(holder) {
             sExecCacheHit.fetch_add(1, std::memory_order_relaxed);
-            holder->GetObjectNoAddRef()->ExecuteTopLevelScript(result, context);
+            const tScriptBlockHolder running(*holder); // may leave the cache meanwhile
+            running.GetObjectNoAddRef()->ExecuteTopLevelScript(result, context);
             return;
         }
 
@@ -121,7 +122,8 @@ namespace TJS {
         tScriptBlockHolder *holder = Cache.FindAndTouchWithHash(data, hash);
         if(holder) {
             sExecCacheHit.fetch_add(1, std::memory_order_relaxed);
-            holder->GetObjectNoAddRef()->ExecuteTopLevelScript(result, context);
+            const tScriptBlockHolder running(*holder); // may leave the cache meanwhile
+            running.GetObjectNoAddRef()->ExecuteTopLevelScript(result, context);
             return;
         }
 
@@ -175,7 +177,8 @@ namespace TJS {
 
         if(holder) {
             sEvalCacheHit.fetch_add(1, std::memory_order_relaxed);
-            holder->GetObjectNoAddRef()->ExecuteTopLevelScript(result, context);
+            const tScriptBlockHolder running(*holder); // may leave the cache meanwhile
+            running.GetObjectNoAddRef()->ExecuteTopLevelScript(result, context);
             return;
         }
 
@@ -233,7 +236,8 @@ namespace TJS {
 
         if(holder) {
             sEvalCacheHit.fetch_add(1, std::memory_order_relaxed);
-            holder->GetObjectNoAddRef()->ExecuteTopLevelScript(result, context);
+            const tScriptBlockHolder running(*holder); // may leave the cache meanwhile
+            running.GetObjectNoAddRef()->ExecuteTopLevelScript(result, context);
             return;
         }
 

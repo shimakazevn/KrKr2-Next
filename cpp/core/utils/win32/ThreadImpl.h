@@ -21,7 +21,7 @@
 // tTVPThread
 //---------------------------------------------------------------------------
 class tTVPThread {
-    bool Terminated;
+    std::atomic<bool> Terminated;
     std::thread Handle;
     // DWORD ThreadId;
     std::mutex _mutex; // for suspend
@@ -67,6 +67,9 @@ public:
 class tTVPThreadEvent {
     std::condition_variable Handle;
     std::mutex Mutex;
+    // A signal waits for the thread that will wait for it, and wakes one, as
+    // an auto-reset event of Windows does.
+    bool Signaled = false;
 
 public:
     void Set();

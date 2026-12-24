@@ -14,6 +14,12 @@ add_compile_definitions(
         $<$<NOT:$<CONFIG:Debug>>:NDEBUG>
 )
 
+# The build type of the engine, whatever Gradle asks for: a debug APK for tests with
+# the engine of a release (see build.gradle.kts of apps/flutter_app).
+if(KRKR_NATIVE_TYPE)
+    set(CMAKE_BUILD_TYPE "${KRKR_NATIVE_TYPE}" CACHE STRING "" FORCE)
+endif()
+
 # Detect Android build: Gradle may set CMAKE_SYSTEM_NAME=Android or VCPKG_TARGET_ANDROID=ON
 # before project() is called; the ANDROID variable is only set after project().
 if(VCPKG_TARGET_ANDROID OR CMAKE_SYSTEM_NAME STREQUAL "Android")
