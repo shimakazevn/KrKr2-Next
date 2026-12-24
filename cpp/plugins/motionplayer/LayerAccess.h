@@ -631,11 +631,12 @@ namespace motion::script {
                     chain.push_back(dictionary({ { TJS_W("type"), whole(s->stencilWay()) }, { TJS_W("mesh"), mesh } }));
                     continue;
                 }
-                // first the layer of the mask itself, then the pictures that it names
-                std::vector<tTJSVariant> masks{ command({ s, items[i].file, joined(s->color, m.color()) }, root, m.divisionOf(*s), true) };
+                // first the layer of the mask itself, then the pictures that it names. A picture whose type says "mask" names none.
+                std::vector<tTJSVariant> masks;
+                if(s->type == Model::Stencil) masks.push_back(command({ s, items[i].file, joined(s->color, m.color()) }, root, m.divisionOf(*s), true));
                 std::vector<size_t> named;
                 for(const Model::Node *mask : s->masks) {
-                    const auto *r = Model::rangeOf(ranges, mask);
+                    const auto *r = s->type == Model::Stencil ? Model::rangeOf(ranges, mask) : nullptr;
                     if(!r) continue;
                     for(size_t k = r->first; k < r->last; ++k) named.push_back(k);
                 }

@@ -5,6 +5,9 @@
 
 #include <cstring>
 #include <spdlog/spdlog.h>
+#ifdef __ANDROID__
+#include <android/log.h>
+#endif
 
 #include "PSBExtension.h"
 #include "tjsArray.h"
@@ -224,7 +227,22 @@ namespace PSB {
 
     tTJSVariant PSBString::toTJSVal() const { return ttstr{ this->value }; }
 
+    const std::vector<std::uint8_t> &PSBResource::bytes() {
+        if(later) {
+            const auto get = std::exchange(later, nullptr);
+            if(const char *why = get(data)) {
+                data = {};
+#ifdef __ANDROID__
+                __android_log_print(ANDROID_LOG_WARN, "krkr2-psb", "%sresource %u: %s", isExtra ? "extra " : "", index.value_or(0), why);
+#endif
+                if(const auto log = spdlog::get("plugin")) log->error("psb {}resource {}: {}", isExtra ? "extra " : "", index.value_or(0), why);
+            }
+        }
+        return data;
+    }
+
     tTJSVariant PSBResource::toTJSVal() const {
+        const_cast<PSBResource *>(this)->bytes();
         tTJSVariant result(this->data.data(), this->data.size());
         return result;
     }

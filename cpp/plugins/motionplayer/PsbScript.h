@@ -43,7 +43,7 @@ namespace motion::script {
                     const auto &all = extra ? file->extraResources : file->resources;
                     // sorted by their numbers; those that nothing uses are missing
                     const auto at = std::lower_bound(all.begin(), all.end(), index, [](const auto &r, uint32_t n) { return r->index.value_or(0) < n; });
-                    if(at != all.end() && (*at)->index == index) return tTJSVariant((*at)->data.data(), static_cast<tjs_uint>((*at)->data.size()));
+                    if(at != all.end() && (*at)->index == index) return tTJSVariant((*at)->bytes().data(), static_cast<tjs_uint>((*at)->bytes().size()));
                     return tTJSVariant();
                 }
                 default: {

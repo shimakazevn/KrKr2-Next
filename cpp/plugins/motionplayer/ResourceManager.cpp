@@ -173,12 +173,14 @@ tTJSVariant motion::ResourceManager::load(ttstr path) const {
         }
         if(!loadOk) {
             LOGGER->error("emote load file: {} (resolved {}) failed", path.AsStdString(), actualPath.AsStdString());
-            _state->failed.insert(canonical);
-            iTJSDispatch2 *empty = TJSCreateCustomObject();
-            tTJSVariant result{ empty, empty };
-            empty->Release();
-            return result;
+            TVPThrowExceptionMessage(TJS_W("invalid psb file '%1'."), path);
         }
+        // 0x10063b23, for instance the pictures of a PIMG. The original also wants "spec" to be krkr and "version" to be 3.03; files
+        // for its sister of Windows ("win") are read here as well, so those two are only told.
+        const auto root = file->getStructure()->root();
+        if(root.text("id") != "motion") TVPThrowExceptionMessage(TJS_W("this psb file is not motion file: %1.\n"), path);
+        if(const float version = static_cast<float>(root.number("version")); version != 3.03f)
+            LOGGER->warn("motion file '{}' version is too {}.", actualPath.AsStdString(), version < 3.03f ? "old" : "new");
         {
             std::lock_guard<std::mutex> lock(_mutex);
             _lastLoadedPath = canonical;
@@ -216,10 +218,7 @@ std::string motion::ResourceManager::nameOf(const ttstr &key) const {
 void motion::ResourceManager::unload(const ttstr &_path) const {
     auto canonical = nameOf(_path);
     if(canonical.empty()) {
-        canonical = canonicalizeKey(_path);
-        // Loading a broken file throws in the original. Here it does not, and then neither does this.
-        if(!_state->failed.count(canonical)) TVPThrowExceptionMessage(TJS_W("no such file loaded '%1'"), _path);
-        return;
+        TVPThrowExceptionMessage(TJS_W("no such file loaded '%1'"), _path);
     }
     std::lock_guard<std::mutex> lock(_mutex);
     ++_state->version;

@@ -138,7 +138,7 @@ namespace motion::core {
     struct EmoteModelMetadata {
         bool mirror = false;                    // the whole model is drawn mirrored
         std::vector<std::string> mirroredNames; // parts of the names of variables that change sign then
-        float scale = 1.0f;
+        double scale = 1.0;
         std::vector<EmoteTimelineDef> timelines;
         std::vector<std::string> instants; // variables that difference timelines do not mix
         std::unordered_map<std::string, std::vector<EmoteVariableFrameItem>> variableFrames;

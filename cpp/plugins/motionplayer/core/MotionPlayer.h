@@ -155,11 +155,6 @@ namespace motion::core {
 
     // 0x100137c0
     inline double motionRound(double v) { return v >= 0.0 ? std::floor(v + 0.5) : std::ceil(v - 0.5); }
-    // maxsd and minsd: the second one when they are equal (0.0 and -0.0) or one of them is no number. std::fmax would drop it.
-    inline double motionMax(double a, double b) { return a > b ? a : b; }
-    inline double motionMin(double a, double b) { return a < b ? a : b; }
-    // As the original cuts a number: what does not fit, or is none, gives the lowest one on every processor. (ARM would answer 0 or the nearest.)
-    inline int motionInt(double v) { return v > -2147483649.0 && v < 2147483648.0 ? static_cast<int>(v) : INT_MIN; }
 
     // The files of one model. Both kinds of files are read: those for Kirikiri name a picture
     // "src/tex/0001", the others keep the group and the name in "src" and "icon".
@@ -1469,7 +1464,7 @@ namespace motion::core {
                     break;
                 }
             }
-            index = std::max(0, std::min(index, n.frameCount - 2));
+            if(index < 0 || index > n.frameCount - 2) index = std::max(0, n.frameCount - 2); // before the first one: -1 without a sign is the largest number
             head(n, n.key[0], index);
             if(index + 1 < n.frameCount) head(n, n.key[1], index + 1);
             else {
@@ -1589,7 +1584,7 @@ namespace motion::core {
                     else continue;
                     break;
                 }
-                index = std::max(0, std::min(index, count - 2));
+                if(index < 0 || index > count - 2) index = std::max(0, count - 2); // as for the layers
                 active = 0;
                 take(key[0], index);
                 take(key[1], index + 1);

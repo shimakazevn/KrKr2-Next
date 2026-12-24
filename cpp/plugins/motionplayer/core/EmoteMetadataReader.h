@@ -20,7 +20,7 @@ namespace motion::core {
         static EmoteModelMetadata read(const Value &md) {
             EmoteModelMetadata m;
             m.mirror = md["mirror"] && md["mirror"].asBool();
-            m.scale = static_cast<float>(md.number("scale", 1.0));
+            m.scale = md.number("scale", 1.0); // not cut to 32 bits: it goes into every anchor
             for(const auto &name : each(md["instantVariableList"])) m.instants.push_back(name.asString());
             for(const auto &v : each(md["variableList"])) variable(m, v);
             for(const auto &v : enabled(md["bustControl"])) m.busts.push_back(bust(v));

@@ -32,15 +32,15 @@ namespace motion {
         }
         // The bytes, unpacked to keep when they are not as they should be. Null when there are none.
         const uint8_t *bytes(std::vector<uint8_t> &keep) const {
-            if(!resource || resource->data.empty() || width <= 0 || height <= 0) return nullptr;
+            if(!resource || resource->bytes().empty() || width <= 0 || height <= 0) return nullptr;
             const size_t count = static_cast<size_t>(width) * height, size = count * (_palette ? 1 : 4);
-            const uint8_t *from = resource->data.size() >= size ? resource->data.data() : nullptr;
+            const uint8_t *from = resource->bytes().size() >= size ? resource->bytes().data() : nullptr;
             std::vector<uint8_t> raw;
             if(_packed) {
                 raw.resize(size);
                 from = nullptr;
                 for(size_t align : _palette ? std::vector<size_t>{ 1 } : std::vector<size_t>{ 4, 3, 2, 1 }) {
-                    if(!PSB::DecompressRLPixel(resource->data, raw, align)) continue;
+                    if(!PSB::DecompressRLPixel(resource->bytes(), raw, align)) continue;
                     from = raw.data();
                     break;
                 }
@@ -49,7 +49,7 @@ namespace motion {
             if(_palette) {
                 keep.assign(count * 4, 0);
                 for(size_t i = 0; i < count; ++i) {
-                    if(from[i] * size_t{ 4 } + 4 <= _palette->data.size()) std::memcpy(&keep[i * 4], &_palette->data[from[i] * size_t{ 4 }], 4);
+                    if(from[i] * size_t{ 4 } + 4 <= _palette->bytes().size()) std::memcpy(&keep[i * 4], &_palette->bytes()[from[i] * size_t{ 4 }], 4);
                 }
                 return keep.data();
             }

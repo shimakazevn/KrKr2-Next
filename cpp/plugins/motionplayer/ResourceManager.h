@@ -73,7 +73,6 @@ namespace motion {
             unsigned version = 1;
             tjs_uint32 nextId = 1;
             std::set<tjs_uint32> layerIds;
-            std::set<std::string> failed;
             iTJSDispatch2 *window = nullptr; // lives longer than its resource managers
             tjs_int cacheSize = 0;
             std::shared_ptr<void> sources; // a SourceCache, made when a script asks for it

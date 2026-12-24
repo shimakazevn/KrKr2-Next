@@ -150,23 +150,27 @@ namespace motion::core {
             for(const uint32_t key : { seed ? seed : PsbCipher::kSeed, PsbCipher::kSeed }) {
                 try {
                     if(size < 0x28) return nullptr;
-                    uint8_t head[0x38] = {};
-                    std::memcpy(head, data, std::min<size_t>(size, sizeof head));
-                    const uint32_t version = read(head + 4, 2);
-                    if(version >= 3 && (head[6] & 1)) PsbCipher(key).apply(head + 8, version > 3 ? 0x30 : 0x24);
-                    const uint32_t chunks = read(head + 0x20, 4), root = read(head + 0x24, 4);
-                    bool last = chunks <= size && root < chunks; // do the pictures lie behind all the rest?
-                    for(size_t field = 0x08; last && field < 0x20; field += 4) last = read(head + field, 4) <= chunks;
-                    for(size_t field = 0x2C; last && version > 3 && field < 0x38; field += 4) last = read(head + field, 4) <= chunks;
-                    const size_t part = last ? chunks : size;
-                    return std::make_shared<PsbObject>(std::vector<uint8_t>(data, data + part), key);
+                    const size_t part = structureSize(data, size, size, key);
+                    return std::make_shared<PsbObject>(std::vector<uint8_t>(data, data + (part ? part : size)), key);
                 } catch(const std::exception &) {
                     // the other key, then
                 }
             }
             return nullptr;
         }
-
+        // How many bytes from the start hold all but the pictures, when these come last; 0 if they do not. have: so much of
+        // the file is there, 0x38 bytes are enough.
+        static size_t structureSize(const uint8_t *data, size_t have, size_t size, uint32_t key) {
+            uint8_t head[0x38] = {};
+            std::memcpy(head, data, std::min<size_t>(have, sizeof head));
+            const uint32_t version = read(head + 4, 2);
+            if(version >= 3 && (head[6] & 1)) PsbCipher(key).apply(head + 8, version > 3 ? 0x30 : 0x24);
+            const uint32_t chunks = read(head + 0x20, 4), root = read(head + 0x24, 4);
+            bool last = chunks <= size && root < chunks;
+            for(size_t field = 0x08; last && field < 0x20; field += 4) last = read(head + field, 4) <= chunks;
+            for(size_t field = 0x2C; last && version > 3 && field < 0x38; field += 4) last = read(head + field, 4) <= chunks;
+            return last ? chunks : 0;
+        }
         int version() const { return _version; }
 
         // The resources: how many, and where each of them lies in the whole file.

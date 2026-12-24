@@ -7,6 +7,7 @@
 //
 #pragma once
 
+#include <climits>
 #include <cmath>
 #include <cstdint>
 
@@ -115,5 +116,11 @@ namespace motion::core {
         const double unit = std::ldexp(1.0, std::ilogb(r.hi) - 63), v = r.hi + std::nearbyint(r.lo / unit) * unit;
         return y < 0.0 ? -v : v;
     }
+
+    // maxsd and minsd: the second one when they are equal (0.0 and -0.0) or one of them is no number. std::fmax would drop it.
+    inline double motionMax(double a, double b) { return a > b ? a : b; }
+    inline double motionMin(double a, double b) { return a < b ? a : b; }
+    // As the original cuts a number: what does not fit, or is none, gives the lowest one on every processor. (ARM would answer 0 or the nearest.)
+    inline int motionInt(double v) { return v > -2147483649.0 && v < 2147483648.0 ? static_cast<int>(v) : INT_MIN; }
 
 } // namespace motion::core

@@ -7,6 +7,7 @@
 //
 #pragma once
 
+#include <algorithm>
 #include <cstdint>
 #include <cstring>
 #include <memory>
@@ -14,6 +15,7 @@
 #include <utility>
 #include <vector>
 
+#include <lz4.h>
 #include <lz4frame.h>
 #include <zlib.h>
 
@@ -23,10 +25,11 @@ namespace PSB::Container {
 
     using Bytes = std::vector<std::uint8_t>;
 
-    enum class Error { None, TooShort, BadFrame, CutFrame, FrameTooBig, BadMdf, MdfTooBig, NotPsb };
+    enum class Error { None, TooShort, BadFrame, CutFrame, FrameTooBig, BadMdf, MdfTooBig, NotPsb, NoResource };
     inline const char *text(Error e) {
         static const char *const words[] = { "ok", "too short", "damaged LZ4 frame", "LZ4 frame is cut off", "LZ4 frame claims an impossible size",
-                                             "damaged MDF", "MDF claims an impossible size", "not a PSB file" };
+                                             "damaged MDF", "MDF claims an impossible size", "not a PSB file",
+                                             "resource is not in the file" };
         return words[static_cast<int>(e)];
     }
 
@@ -99,10 +102,112 @@ namespace PSB::Container {
         return Error::NotPsb;
     }
 
+    // An LZ4 frame that is unpacked only where somebody reads: its blocks do not need each other, and all but the last have the same
+    // size. The checksum over everything is not looked at then; a damaged block is noticed when it is read.
+    class Frame {
+    public:
+        // Takes the bytes over if they are such a frame, or leaves them alone.
+        static std::shared_ptr<const Frame> open(Bytes &b) {
+            if(!isLz4(b) || b.size() < 19) return nullptr;
+            LZ4F_dctx *raw = nullptr;
+            if(LZ4F_isError(LZ4F_createDecompressionContext(&raw, LZ4F_VERSION))) return nullptr;
+            const std::unique_ptr<LZ4F_dctx, void (*)(LZ4F_dctx *)> context(raw, [](LZ4F_dctx *c) { LZ4F_freeDecompressionContext(c); });
+            LZ4F_frameInfo_t info{};
+            size_t at = b.size();
+            if(LZ4F_isError(LZ4F_getFrameInfo(raw, &info, b.data(), &at)) || info.blockMode != LZ4F_blockIndependent || !info.contentSize || info.dictID ||
+               info.contentSize > static_cast<std::uint64_t>(b.size()) * 255 + 64)
+                return nullptr;
+            auto f = std::make_shared<Frame>();
+            f->_size = static_cast<size_t>(info.contentSize);
+            f->_block = size_t{ 1 } << (8 + 2 * static_cast<int>(info.blockSizeID)); // 4: 64 KB to 7: 4 MB
+            for(;;) {
+                if(b.size() - at < 4) return nullptr;
+                const std::uint32_t size = word(b, at), bytes = size & 0x7FFFFFFFu;
+                at += 4;
+                if(size == 0) break;
+                if(bytes > b.size() - at) return nullptr;
+                f->_blocks.push_back({ at, bytes, size >> 31 != 0 });
+                at += bytes + (info.blockChecksumFlag ? 4 : 0);
+                if(at > b.size()) return nullptr;
+            }
+            if(f->_blocks.size() != (f->_size + f->_block - 1) / f->_block) return nullptr;
+            f->_bytes = std::move(b);
+            b = Bytes();
+            return f;
+        }
+        size_t size() const { return _size; }
+        bool read(size_t at, size_t size, std::uint8_t *out) const {
+            if(at > _size || size > _size - at) return false;
+            Bytes whole;
+            while(size) {
+                const size_t n = at / _block, skip = at % _block, length = std::min(_block, _size - n * _block), take = std::min(size, length - skip);
+                const Block &k = _blocks[n];
+                const auto *from = reinterpret_cast<const char *>(_bytes.data() + k.at);
+                if(k.plain) {
+                    if(k.size != length) return false;
+                    std::memcpy(out, from + skip, take);
+                } else if(skip == 0) {
+                    const int got = LZ4_decompress_safe_partial(from, reinterpret_cast<char *>(out), static_cast<int>(k.size), static_cast<int>(take), static_cast<int>(take));
+                    if(got < 0 || static_cast<size_t>(got) != take) return false;
+                } else {
+                    whole.resize(length);
+                    if(LZ4_decompress_safe(from, reinterpret_cast<char *>(whole.data()), static_cast<int>(k.size), static_cast<int>(length)) != static_cast<int>(length)) return false;
+                    std::memcpy(out, whole.data() + skip, take);
+                }
+                at += take, out += take, size -= take;
+            }
+            return true;
+        }
+
+    private:
+        struct Block {
+            size_t at;
+            std::uint32_t size;
+            bool plain;
+        };
+        Bytes _bytes;
+        std::vector<Block> _blocks;
+        size_t _size = 0, _block = 0;
+    };
+
     struct Model {
         std::shared_ptr<const motion::core::PsbObject> structure;
         std::vector<Bytes> main, extra;
+        // Of a frame that is still packed: where each resource lies in it. The big ones are not in "main" and "extra" then.
+        std::shared_ptr<const Frame> frame;
+        std::vector<std::pair<size_t, size_t>> mainAt, extraAt;
     };
+    inline Error fetch(const Frame &f, std::pair<size_t, size_t> place, Bytes &out) {
+        if(place.first > f.size() || place.second > f.size() - place.first) return Error::NoResource;
+        out.resize(place.second);
+        return f.read(place.first, place.second, out.data()) ? Error::None : Error::BadFrame;
+    }
+    // As split(), but of the frame only what the structure needs, and small resources.
+    inline bool splitLazily(const std::shared_ptr<const Frame> &f, std::uint32_t seed, Model &m) {
+        using motion::core::PsbObject;
+        std::uint8_t head[0x38] = {};
+        if(f->size() < sizeof head || !f->read(0, sizeof head, head) || std::memcmp(head, "PSB", 4) != 0) return false;
+        for(const std::uint32_t key : { seed ? seed : motion::core::PsbCipher::kSeed, motion::core::PsbCipher::kSeed }) {
+            const size_t part = PsbObject::structureSize(head, sizeof head, f->size(), key);
+            if(part < 0x28) continue;
+            Bytes b(part);
+            if(!f->read(0, part, b.data())) return false;
+            try {
+                m.structure = std::make_shared<const PsbObject>(std::move(b), key);
+            } catch(const std::exception &) {
+                continue;
+            }
+            m.frame = f;
+            for(const bool extra : { false, true }) {
+                const std::uint32_t count = m.structure->resourceCount(extra);
+                (extra ? m.extra : m.main).resize(count);
+                auto &places = extra ? m.extraAt : m.mainAt;
+                for(std::uint32_t i = 0; i < count; ++i) places.push_back(m.structure->resourceAt(i, extra));
+            }
+            return true;
+        }
+        return false;
+    }
     // Takes a plain file apart. False, and the bytes stay as they are, if it is none that can be read.
     inline bool split(Bytes &b, std::uint32_t seed, Model &m) {
         m.structure = motion::core::PsbObject::structure(b.data(), b.size(), seed);

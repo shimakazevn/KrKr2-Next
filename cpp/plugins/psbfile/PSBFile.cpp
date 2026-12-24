@@ -426,6 +426,44 @@ namespace PSB {
             return false;
         };
 
+        // The resources of a model; its bytes come when they are wanted for the first time.
+        const auto keep = [&](PSB::Container::Model &model) {
+            _structure = std::move(model.structure);
+            for(const bool extra : { false, true }) {
+                auto &from = extra ? model.extra : model.main;
+                auto &all = extra ? extraResources : resources;
+                all.reserve(from.size());
+                for(size_t i = 0; i < from.size(); ++i) {
+                    auto res = std::make_shared<PSBResource>();
+                    res->isExtra = extra;
+                    res->index = static_cast<std::uint32_t>(i);
+                    if(model.frame) {
+                        res->later = [frame = model.frame, place = (extra ? model.extraAt : model.mainAt)[i]](std::vector<std::uint8_t> &out) -> const char * {
+                            const auto e = PSB::Container::fetch(*frame, place, out);
+                            return e == PSB::Container::Error::None ? nullptr : PSB::Container::text(e);
+                        };
+                    } else {
+                        res->data = std::move(from[i]);
+                        if(res->data.empty() && _structure->resourceAt(static_cast<std::uint32_t>(i), extra).second != 0)
+                            res->later = [](std::vector<std::uint8_t> &) { return PSB::Container::text(PSB::Container::Error::NoResource); };
+                    }
+                    all.push_back(std::move(res));
+                }
+            }
+            _type = PSBType::Motion;
+        };
+        if(_keepStructure && PERF_SWITCH("lazychunk", 1) && !PERF_SWITCH("psbtree", 0)) {
+            if(const auto frame = PSB::Container::Frame::open(file)) {
+                PSB::Container::Model model;
+                if(PSB::Container::splitLazily(frame, static_cast<std::uint32_t>(_seed), model)) {
+                    keep(model);
+                    return true;
+                }
+                file.resize(frame->size()); // something else is in it: all of it, then
+                if(!frame->read(0, file.size(), file.data())) return refuse(PSB::Container::text(PSB::Container::Error::BadFrame));
+            }
+        }
+
         // LZ4 frames and MDF come off first (PSBContainer.h), then the pack of the mobile assets (textures as WebP or AVIF, PSBPacked.h).
         if(const auto e = PSB::Container::unwrap(file); e != PSB::Container::Error::None && e != PSB::Container::Error::TooShort)
             return refuse(PSB::Container::text(e));
@@ -447,20 +485,7 @@ namespace PSB {
         if(_keepStructure && !PERF_SWITCH("psbtree", 0)) {
             PSB::Container::Model model;
             if(PSB::Container::split(file, static_cast<std::uint32_t>(_seed), model)) {
-                _structure = std::move(model.structure);
-                for(const bool extra : { false, true }) {
-                    auto &from = extra ? model.extra : model.main;
-                    auto &all = extra ? extraResources : resources;
-                    all.reserve(from.size());
-                    for(size_t i = 0; i < from.size(); ++i) {
-                        auto res = std::make_shared<PSBResource>();
-                        res->isExtra = extra;
-                        res->index = static_cast<std::uint32_t>(i);
-                        res->data = std::move(from[i]);
-                        all.push_back(std::move(res));
-                    }
-                }
-                _type = PSBType::Motion;
+                keep(model);
                 return true;
             }
         } else if(_keepStructure) {

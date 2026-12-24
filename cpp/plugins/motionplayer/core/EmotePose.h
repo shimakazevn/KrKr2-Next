@@ -88,11 +88,22 @@ namespace motion::core {
                 _place[_sorted[i]] = static_cast<int>(i);
                 pieces.push_back({ item.node, item.file, -1, item.node->now.opacity, item.color, item.prior });
             }
-            for(size_t i = 0; i < pieces.size(); ++i) pieces[i].clip = clip(pieces[i].node->stencil);
+            for(size_t i = 0; i < _sorted.size(); ++i) {
+                const int index = clip(pieces[i].node->stencil, pieces[i].file); // may add to pieces
+                pieces[i].clip = index;
+            }
         }
 
     private:
-        int clip(const MotionPlayer::Node *stencil) {
+        // Only the inside (1) and the outside (2) cut; 0 and 3 do nothing. A layer of type 12 cuts by its own picture, if that is not
+        // an empty one, and with bit 4 by those that it names as well; without either, and below an empty picture, nothing is cut.
+        static bool cuts(const MotionPlayer::Node &s) {
+            const int way = s.stencilWay() & 3;
+            if(way != 1 && way != 2) return false;
+            return (s.type == MotionPlayer::Stencil && (s.stencilWay() & 4)) || (s.picture.valid && !s.picture.blank);
+        }
+        int clip(const MotionPlayer::Node *stencil, const std::string *file) {
+            while(stencil && !cuts(*stencil)) stencil = stencil->stencil;
             if(!stencil) return -1;
             for(const auto &known : _clipOf) {
                 if(known.first == stencil) return known.second;
@@ -110,7 +121,11 @@ namespace motion::core {
                 if(!r) continue; // not visible now
                 for(size_t i = r->first; i < r->last; ++i) c.masks.push_back(_place[i]);
             }
-            c.parent = clip(stencil->stencil);
+            if(stencil->type == MotionPlayer::Stencil && stencil->picture.valid && !stencil->picture.blank) {
+                c.masks.push_back(static_cast<int>(pieces.size())); // it is not drawn itself, so without opacity
+                pieces.push_back({ stencil, file, -1, 0, stencil->color, false });
+            }
+            c.parent = clip(stencil->stencil, file);
             const int index = static_cast<int>(clips.size());
             clips.push_back(std::move(c));
             _clipOf.push_back({ stencil, index });

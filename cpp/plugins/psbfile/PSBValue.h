@@ -3,6 +3,7 @@
 //
 #pragma once
 
+#include <functional>
 #include <optional>
 #include <utility>
 #include <unordered_map>
@@ -327,6 +328,9 @@ namespace PSB {
         bool isExtra = false;
         std::optional<std::uint32_t> index{};
         std::vector<std::uint8_t> data{};
+        // Of a model that is still packed: gets the bytes, or says what is wrong. Asked once, by bytes().
+        std::function<const char *(std::vector<std::uint8_t> &)> later;
+        const std::vector<std::uint8_t> &bytes();
 
         explicit PSBResource() = default;
         explicit PSBResource(int n, TJS::tTJSBinaryStream *stream) {

@@ -209,7 +209,7 @@ namespace motion::core {
         }
         double variableComposited(const std::string &name) const {
             const auto it = _raw.find(name);
-            return (it != _raw.end() ? it->second : variable(name)) + difference(name);
+            return withDifferences(it != _raw.end() ? it->second : variable(name), name);
         }
         bool variableRange(const std::string &name, EmoteRange &range) const {
             const auto it = _metadata->variableRanges.find(name);
@@ -790,19 +790,19 @@ namespace motion::core {
                 const EmoteOrbitDef &d = _metadata->orbits[i];
                 Orbit &o = _orbits[i];
                 const double count = static_cast<double>(d.values.size());
-                if(d.values.empty() || d.interval <= 0.0) continue;
+                if(d.values.empty()) continue;
                 int now = 0;
                 if(!o.begun) {
                     o.begun = true;
                     o.time = 0.0;
                 } else {
-                    const int before = static_cast<int>(count * o.time / d.interval);
+                    const int before = motionInt(count * o.time / d.interval);
                     o.time = std::fmod(o.time + frames, d.interval);
-                    now = static_cast<int>(count * o.time / d.interval);
+                    now = motionInt(count * o.time / d.interval);
                     if(now == before) continue;
                 }
                 const double travel = d.tween ? d.interval / count * (now + 1) - o.time : 0.0;
-                impl_setVariable(d.label, d.values[std::min<size_t>(now, d.values.size() - 1)], travel, 1.0f);
+                impl_setVariable(d.label, d.values[std::min<size_t>(static_cast<size_t>(now), d.values.size() - 1)], travel, 1.0f);
             }
         }
 
@@ -855,8 +855,8 @@ namespace motion::core {
         }
 
         // What the difference timelines add (0x1007ec80).
-        double difference(const std::string &name) const {
-            double sum = 0.0;
+        // They are added one after the other to what is there, which is not always the same as their sum.
+        double withDifferences(double sum, const std::string &name) const {
             for(const Timeline *t : _playing) {
                 if(!(t->flags & Difference)) continue;
                 for(size_t n = 0; n < t->tracks.size(); ++n) {
@@ -882,13 +882,13 @@ namespace motion::core {
         // 0x1007a930 and 0x1007a1e0
         void sendVariables() {
             for(const auto &[name, value] : _values) {
-                const double v = value + difference(name);
+                const double v = withDifferences(value, name);
                 _host->setVariable(name, isMirrored(name) ? -v : v);
             }
             for(const auto &c : _metadata->clamps) {
                 const auto lr = _values.find(c.lr), ud = _values.find(c.ud);
-                double x = (lr != _values.end() ? lr->second : 0.0) + difference(c.lr);
-                double y = (ud != _values.end() ? ud->second : 0.0) + difference(c.ud);
+                double x = withDifferences(lr != _values.end() ? lr->second : 0.0, c.lr);
+                double y = withDifferences(ud != _values.end() ? ud->second : 0.0, c.ud);
                 emoteClamp(c, x, y);
                 _host->setVariable(c.lr, isMirrored(c.lr) ? -x : x);
                 _host->setVariable(c.ud, y);
