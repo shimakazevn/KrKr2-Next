@@ -179,10 +179,24 @@ namespace motion {
             drawPremultiplied(dst, clip, src, rectTriangles(rect, x - rect.left, y - rect.top), 255);
         }
 
-        // premultiplied src OVER a straight-alpha Kirikiri layer image
+        // premultiplied src OVER a straight-alpha Kirikiri layer image. opaque: the alpha of the layer says nothing (ltOpaque and
+        // its like), and the original does not weigh the colours below by it. The GPU can do that without reading the layer.
         static void blendToLayer(iTVPBaseBitmap *layer, const tTVPRect &clip,
                                  const tTVPBaseBitmap *src,
-                                 const EmoteTriangles &tris, int opacity, tjs_uint32 tint = 0xFF808080) {
+                                 const EmoteTriangles &tris, int opacity, tjs_uint32 tint = 0xFF808080, bool opaque = false) {
+            if(opaque) {
+                static iTVPRenderMethod *plain =
+                    compile("EmotePremulToOpaque",
+                            "uniform float opacity;\n"
+                            "uniform vec4 tint;\n"
+                            "void main() {\n"
+                            "    vec4 s = texture2D(tex0, v_texCoord0) * opacity;\n"
+                            "    gl_FragColor = vec4(min(s.rgb * tint.bgr * 1.9921875, s.aaa), s.a) * tint.a;\n"
+                            "}", 1, 0)->SetBlendFuncSeparate(kFuncAdd, kOne, kOneMinusSrcAlpha, kOne, kOneMinusSrcAlpha);
+                plain->SetParameterColor4B(plain->EnumParameterID("tint"), tint);
+                submit(plain, layer, clip, src, tris, opacity);
+                return;
+            }
             static iTVPRenderMethod *method =
                 compile("EmotePremulToLayer",
                         "uniform float opacity;\n"
@@ -213,15 +227,30 @@ namespace motion {
             submit(method, layer, clip, src, tris, opacity, onCleared);
         }
 
+        // While one of these lives, the bitmap that effects change holds STRAIGHT alpha: the pixels of a layer as they are. The original
+        // changes those. Multiplied by an alpha of 0 to 7 and divided again, 8 bits would lose their colours, which an opaque layer shows.
+        class Straight {
+        public:
+            explicit Straight(bool on) : _before(straight()) { straight() = on; }
+            ~Straight() { straight() = _before; }
+            Straight(const Straight &) = delete;
+            Straight &operator=(const Straight &) = delete;
+
+        private:
+            bool _before;
+        };
+
+        static bool isStraight() { return straight(); }
+
         // Changes the colours of dst below the triangles by src, a premultiplied picture, and the alpha
         // of dst as core::emoteBlendAlpha(). The original does not weigh the colours by the alpha below.
         static void blendColours(tTVPBaseBitmap *dst, const tTVPRect &clip, const tTVPBaseBitmap *src,
                                  const EmoteTriangles &tris, int opacity, int mode) {
             if(blendsAlone(mode)) return blendWithoutReading(dst, clip, src, tris, opacity, mode);
             static std::map<int, iTVPRenderMethod *> methods;
-            auto &method = methods[mode * 4 + 2 * layers() + nearest()];
+            auto &method = methods[mode * 8 + 4 * straight() + 2 * layers() + nearest()];
             if(!method) {
-                const std::string name = std::string(layers() ? "EmoteLayer" : "EmoteBlend") + (nearest() ? "Near" : "") + std::to_string(mode);
+                const std::string name = std::string(layers() ? "EmoteLayer" : "EmoteBlend") + (nearest() ? "Near" : "") + (straight() ? "Straight" : "") + std::to_string(mode);
                 const bool grey = layers() && mode == core::kBlendGray; // a picture of what is below in grey, laid over it
                 const bool scaled = mode == core::kBlendAdd || mode == core::kBlendBurn5;
                 const std::string script = std::string("uniform float opacity;\nuniform vec2 texels;\n"
@@ -229,10 +258,12 @@ namespace motion {
                     "void main() {\n"
                     "    vec4 own = texture2D(tex0, " + (nearest() ? "(floor(v_texCoord0 * texels) + 0.5) / texels" : "v_texCoord0") + "), s = own * opacity;\n"
                     "    vec4 d = texture2D(tex1, v_texCoord1);\n"
-                    "    vec3 below = d.rgb / max(d.a, 0.001);\n"
+                    "    vec3 below = " + (straight() ? "d.rgb" : "d.rgb / max(d.a, 0.001)") + ";\n"
                     "    vec3 c = clamp(change(below, s.rgb / max(s.a, 0.001), s.a), 0.0, 1.0);\n" +
                     "    float a = " + (grey ? "s.a + d.a * (1.0 - s.a)" : layers() ? "d.a" : std::string("mix(d.a, ") + formulaOfAlpha(mode) + ", s.a)") + ";\n" +
-                    (grey ? "    gl_FragColor = vec4(c * s.a + d.rgb * (1.0 - s.a), a);\n" : scaled ? "    gl_FragColor = vec4(c * a, a);\n" : "    gl_FragColor = vec4(mix(below, c, s.a) * a, a);\n") +
+                    (straight() ? (grey ? "    gl_FragColor = vec4((c * s.a + d.rgb * d.a * (1.0 - s.a)) / max(a, 0.001), a);\n" :
+                                   scaled ? "    gl_FragColor = vec4(c, a);\n" : "    gl_FragColor = vec4(mix(below, c, s.a), a);\n") :
+                     grey ? "    gl_FragColor = vec4(c * s.a + d.rgb * (1.0 - s.a), a);\n" : scaled ? "    gl_FragColor = vec4(c * a, a);\n" : "    gl_FragColor = vec4(mix(below, c, s.a) * a, a);\n") +
                     "}";
                 method = compile(name.c_str(), script.c_str(), 2, RENDER_METHOD_FLAG_TARGET_AS_INPUT);
             }
@@ -247,17 +278,18 @@ namespace motion {
         }
         // With D = d * A below and S = s * a above, both premultiplied, the alpha A below staying as it is:
         // multiply d (1 - a + s a) = D (1 - a + S), add D + S A, screen D (1 - S) + S A, burn D - (a - S) A.
+        // Below as straight colours A is left out.
         static void blendWithoutReading(tTVPBaseBitmap *dst, const tTVPRect &clip, const tTVPBaseBitmap *src,
                                         const EmoteTriangles &tris, int opacity, int mode) {
             static std::map<int, iTVPRenderMethod *> methods;
-            auto &method = methods[mode * 2 + nearest()];
+            auto &method = methods[mode * 4 + 2 * straight() + nearest()];
             if(!method) {
                 const std::string script = std::string("uniform float opacity;\nuniform vec2 texels;\nvoid main() {\n"
                     "    vec4 s = texture2D(tex0, ") + (nearest() ? "(floor(v_texCoord0 * texels) + 0.5) / texels" : "v_texCoord0") + ") * opacity;\n"
                     "    gl_FragColor = " + (mode == core::kBlendMultiply ? "vec4(1.0 - s.a + s.rgb, s.a)" : mode == core::kBlendBurn5 ? "vec4(s.a - s.rgb, s.a)" : "s") + ";\n}";
-                method = compile(((nearest() ? "EmoteMixNear" : "EmoteMix") + std::to_string(mode)).c_str(), script.c_str(), 1, 0)
+                method = compile((std::string(nearest() ? "EmoteMixNear" : "EmoteMix") + (straight() ? "Straight" : "") + std::to_string(mode)).c_str(), script.c_str(), 1, 0)
                              ->SetBlendFuncSeparate(mode == core::kBlendBurn5 ? kFuncReverseSubtract : kFuncAdd,
-                                                    mode == core::kBlendMultiply ? kZero : kDstAlpha,
+                                                    mode == core::kBlendMultiply ? kZero : straight() ? kOne : kDstAlpha,
                                                     mode == core::kBlendMultiply ? kSrcColor : mode == core::kBlendScreen ? kOneMinusSrcColor : kOne,
                                                     kZero, kOne);
             }
@@ -268,7 +300,7 @@ namespace motion {
         // Shows other where the triangles of shape are opaque. other lies as dst does.
         static void replaceBelow(tTVPBaseBitmap *dst, const tTVPRect &clip, const tTVPBaseBitmap *shape,
                                  const EmoteTriangles &tris, const tTVPBaseBitmap *other) {
-            static iTVPRenderMethod *method =
+            static iTVPRenderMethod *weighed =
                 compile("EmoteReplaceBelow",
                         "void main() {\n"
                         "    float a = texture2D(tex0, v_texCoord0).a;\n"
@@ -277,29 +309,42 @@ namespace motion {
                         "    gl_FragColor = vec4(mix(d.rgb / max(d.a, 0.001), o.rgb / max(o.a, 0.001), a) * both, both);\n"
                         "}",
                         3, RENDER_METHOD_FLAG_TARGET_AS_INPUT);
-            submit(method, dst, clip, shape, tris, 255, nullptr, other);
+            static iTVPRenderMethod *plain =
+                compile("EmoteReplaceStraight",
+                        "void main() {\n"
+                        "    float a = texture2D(tex0, v_texCoord0).a;\n"
+                        "    gl_FragColor = mix(texture2D(tex2, v_texCoord2), texture2D(tex1, v_texCoord1), a);\n"
+                        "}",
+                        3, RENDER_METHOD_FLAG_TARGET_AS_INPUT);
+            submit(straight() ? plain : weighed, dst, clip, shape, tris, 255, nullptr, other);
         }
 
         // dst as it was before (all three lie alike), but for what the shape lets through:
         // its inside, or all around it. An effect below a mask needs what it lies on.
         static void keepWithin(tTVPBaseBitmap *dst, const tTVPRect &rect, const tTVPBaseBitmap *shape,
                                const tTVPBaseBitmap *before, bool outside) {
-            const auto make = [](const char *name, const char *first, const char *second) {
+            // Straight colours count by their alpha, too, and where there is none as they are.
+            const auto make = [](const char *name, const char *first, const char *second, bool weigh) {
                 const std::string script = std::string("uniform float opacity;\n"
                     "void main() {\n"
                     "    float a = texture2D(tex0, v_texCoord0).a * opacity;\n"
-                    "    gl_FragColor = mix(texture2D(") + first + "), texture2D(" + second + "), a);\n"
+                    "    vec4 p = texture2D(") + first + "), q = texture2D(" + second + ");\n" +
+                    (weigh ? "    float both = mix(p.a, q.a, a), part = both > 0.0 ? q.a * a / both : a;\n"
+                             "    gl_FragColor = vec4(mix(p.rgb, q.rgb, part), both);\n"
+                           : "    gl_FragColor = mix(p, q, a);\n") +
                     "}";
                 return compile(name, script.c_str(), 3, RENDER_METHOD_FLAG_TARGET_AS_INPUT);
             };
-            static iTVPRenderMethod *inside = make("EmoteKeepInside", "tex1, v_texCoord1", "tex2, v_texCoord2");
-            static iTVPRenderMethod *around = make("EmoteKeepAround", "tex2, v_texCoord2", "tex1, v_texCoord1");
-            submit(outside ? around : inside, dst, rect, shape, rectTriangles(rect, 0, 0), 255, nullptr, before);
+            static iTVPRenderMethod *inside[2] = { make("EmoteKeepInside", "tex1, v_texCoord1", "tex2, v_texCoord2", false),
+                                                   make("EmoteKeepInsideStraight", "tex1, v_texCoord1", "tex2, v_texCoord2", true) };
+            static iTVPRenderMethod *around[2] = { make("EmoteKeepAround", "tex2, v_texCoord2", "tex1, v_texCoord1", false),
+                                                   make("EmoteKeepAroundStraight", "tex2, v_texCoord2", "tex1, v_texCoord1", true) };
+            submit((outside ? around : inside)[straight()], dst, rect, shape, rectTriangles(rect, 0, 0), 255, nullptr, before);
         }
         static void copyRect(tTVPBaseBitmap *dst, const tTVPRect &rect, const tTVPBaseBitmap *src) {
             copyTriangles(dst, rect, src, rectTriangles(rect, 0, 0));
         }
-        // The same rectangle of a Kirikiri layer, whose alpha is straight, and back again.
+        // From straight alpha.
         static iTVPRenderMethod *premultiply() {
             static iTVPRenderMethod *method =
                 compile("EmoteFromLayer",
@@ -309,8 +354,32 @@ namespace motion {
                         "}", 1, 0)->SetBlendFuncSeparate(kFuncAdd, kOne, kZero, kOne, kZero);
             return method;
         }
+        // The same rectangle of a Kirikiri layer whose alpha counts, and back again.
         static void fromLayer(tTVPBaseBitmap *dst, const tTVPRect &rect, const iTVPBaseBitmap *layer) {
             submit(premultiply(), dst, rect, layer, rectTriangles(rect, 0, 0), 255);
+        }
+        static void toLayer(iTVPBaseBitmap *layer, const tTVPRect &rect, const tTVPBaseBitmap *src) {
+            static iTVPRenderMethod *method =
+                compile("EmoteToLayer",
+                        "void main() {\n"
+                        "    vec4 s = texture2D(tex0, v_texCoord0);\n"
+                        "    gl_FragColor = vec4(s.rgb / max(s.a, 0.001), s.a);\n"
+                        "}", 1, 0)->SetBlendFuncSeparate(kFuncAdd, kOne, kZero, kOne, kZero);
+            submit(method, layer, rect, src, rectTriangles(rect, 0, 0), 255);
+        }
+        // The same rectangle of another bitmap, pixel by pixel.
+        static void copyPixels(iTVPBaseBitmap *dst, const tTVPRect &rect, const iTVPBaseBitmap *src) {
+            submit(copying(), dst, rect, src, rectTriangles(rect, 0, 0), 255);
+        }
+        // Straight pixels as the original weighs them for a blur (tTVPARGB_AA): whole numbers, rounded down.
+        static void weighForBlur(tTVPBaseBitmap *dst, const tTVPRect &rect, const tTVPBaseBitmap *src) {
+            static iTVPRenderMethod *method =
+                compile("EmoteWeighForBlur",
+                        "void main() {\n"
+                        "    vec4 s = floor(texture2D(tex0, v_texCoord0) * 255.0 + 0.5);\n"
+                        "    gl_FragColor = vec4(floor(s.rgb * (s.a + step(127.5, s.a)) / 256.0 + 0.0005), s.a) / 255.0;\n"
+                        "}", 1, 0)->SetBlendFuncSeparate(kFuncAdd, kOne, kZero, kOne, kZero);
+            submit(method, dst, rect, src, rectTriangles(rect, 0, 0), 255);
         }
         // Blocks of ASTC (4 x 4) into a bitmap: the pixels from (left, top) on to "to". The card unpacks each pixel by itself, in the middle of
         // it, so no filter sees the blocks; beyond the picture its outermost pixels come again. premultiplied: or straight, for a layer.
@@ -333,25 +402,14 @@ namespace motion {
             submit(premultiplied ? premultiply() : straight, dst, to, &from, tris, 255);
             return true;
         }
-        static void toLayer(iTVPBaseBitmap *layer, const tTVPRect &rect, const tTVPBaseBitmap *src) {
-            static iTVPRenderMethod *method =
-                compile("EmoteToLayer",
-                        "void main() {\n"
-                        "    vec4 s = texture2D(tex0, v_texCoord0);\n"
-                        "    gl_FragColor = vec4(s.rgb / max(s.a, 0.001), s.a);\n"
-                        "}", 1, 0)->SetBlendFuncSeparate(kFuncAdd, kOne, kZero, kOne, kZero);
-            submit(method, layer, rect, src, rectTriangles(rect, 0, 0), 255);
-        }
-        static void overLayer(iTVPBaseBitmap *layer, const tTVPRect &rect, const tTVPBaseBitmap *src, tjs_uint32 tint) {
-            blendToLayer(layer, rect, src, rectTriangles(rect, 0, 0), 255, tint);
+        static void overLayer(iTVPBaseBitmap *layer, const tTVPRect &rect, const tTVPBaseBitmap *src, tjs_uint32 tint, bool opaque) {
+            blendToLayer(layer, rect, src, rectTriangles(rect, 0, 0), 255, tint, opaque);
         }
 
         // A premultiplied picture without blending: cells and samples for effects.
         static void copyTriangles(tTVPBaseBitmap *dst, const tTVPRect &clip, const tTVPBaseBitmap *src,
                                   const EmoteTriangles &tris) {
-            static iTVPRenderMethod *method =
-                compile("EmoteCopy", kScaleShader, 1, 0)->SetBlendFuncSeparate(kFuncAdd, kOne, kZero, kOne, kZero);
-            submit(method, dst, clip, src, tris, 255);
+            submit(copying(), dst, clip, src, tris, 255);
         }
 
         // A picture of an atlas in the colours of its corners, 0x10025950, premultiplied as before.
@@ -407,10 +465,14 @@ namespace motion {
         // outside of the first size pixels does not count, as in tTVPBaseBitmap::DoBoxBlur. Two pixels
         // are read at once, from the middle between them. One loop for all sizes: a radius that changes with every
         // frame must not compile a shader each time.
-        static void average(tTVPBaseBitmap *dst, const tTVPRect &area, const tTVPBaseBitmap *src, bool rows, int radius, int size) {
-            static iTVPRenderMethod *methods[2] = {};
+        // as: the last step of a blur of straight pixels divides by the alpha as the original does, in whole numbers for less than 256 pixels
+        // (TVPDoBoxBlurAvg16_d), else with a half on both sides (its TVPDoBoxBlurAvg32_d).
+        enum Straightened { kWeighed, kOfFew, kOfMany };
+        static void average(tTVPBaseBitmap *dst, const tTVPRect &area, const tTVPBaseBitmap *src, bool rows, int radius, int size,
+                            Straightened as = kWeighed) {
+            static iTVPRenderMethod *methods[2][3] = {};
             const int wide = radius > 254; // a loop needs a fixed end
-            auto &method = methods[wide];
+            auto &method = methods[wide][as];
             if(!method) {
                 const std::string script = std::string(
                     "uniform vec2 texels;\n"
@@ -425,9 +487,16 @@ namespace motion {
                     "        float two = step(q + 0.5, last);\n"
                     "        sum += texture2D(tex0, (across + along * (q + 0.5 + 0.5 * two)) / texels) * (1.0 + two);\n"
                     "    }\n"
-                    "    gl_FragColor = sum / (last - first + 1.0);\n"
+                    "    sum /= last - first + 1.0;\n" +
+                    (as == kWeighed ? "    gl_FragColor = sum;\n"
+                     : as == kOfFew ? "    sum = floor(sum * 255.0 + 0.5);\n"
+                                      "    vec3 c = sum.a > 0.5 ? min(floor(sum.rgb * 255.0 / max(sum.a, 1.0) + 0.0005), 255.0) : vec3(0.0);\n"
+                                      "    gl_FragColor = vec4(c, sum.a) / 255.0;\n"
+                                    : "    sum *= 255.0;\n"
+                                      "    vec3 c = min(floor((sum.rgb + 0.5) / (sum.a + 0.5) * 255.0 + 0.002), 255.0);\n"
+                                      "    gl_FragColor = vec4(c, sum.a) / 255.0;\n") +
                     "}";
-                method = compile(wide ? "EmoteAverageWide" : "EmoteAverage", script.c_str(), 1, 0)->SetBlendFuncSeparate(kFuncAdd, kOne, kZero, kOne, kZero);
+                method = compile(((wide ? "EmoteAverageWide" : "EmoteAverage") + std::to_string(as)).c_str(), script.c_str(), 1, 0)->SetBlendFuncSeparate(kFuncAdd, kOne, kZero, kOne, kZero);
             }
             tellTexels(method, src);
             float reach[4] = { rows ? 1.0f : 0.0f, rows ? 0.0f : 1.0f, static_cast<float>(radius), static_cast<float>(size) };
@@ -447,6 +516,15 @@ namespace motion {
         static bool &layers() {
             static bool on = false;
             return on;
+        }
+        static bool &straight() {
+            static bool on = false;
+            return on;
+        }
+        static iTVPRenderMethod *copying() {
+            static iTVPRenderMethod *method =
+                compile("EmoteCopy", kScaleShader, 1, 0)->SetBlendFuncSeparate(kFuncAdd, kOne, kZero, kOne, kZero);
+            return method;
         }
         static void tellTexels(iTVPRenderMethod *method, const iTVPBaseBitmap *src) {
             iTVPTexture2D *t = src->GetTexture();
