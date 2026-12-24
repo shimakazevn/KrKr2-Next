@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "core/PsbObject.h"
+#include "core/MotionPixels.h"
 #include "psbfile/PSBFile.h"
 #include "psbfile/PSBMedia.h"
 
@@ -33,13 +34,13 @@ namespace motion {
         // The bytes, unpacked to keep when they are not as they should be. Null when there are none.
         const uint8_t *bytes(std::vector<uint8_t> &keep) const {
             if(!resource || resource->bytes().empty() || width <= 0 || height <= 0) return nullptr;
-            const size_t count = static_cast<size_t>(width) * height, size = count * (_palette ? 1 : 4);
+            const size_t count = static_cast<size_t>(width) * height, size = count * (_palette ? 1 : _grey ? 2 : 4);
             const uint8_t *from = resource->bytes().size() >= size ? resource->bytes().data() : nullptr;
             std::vector<uint8_t> raw;
             if(_packed) {
                 raw.resize(size);
                 from = nullptr;
-                for(size_t align : _palette ? std::vector<size_t>{ 1 } : std::vector<size_t>{ 4, 3, 2, 1 }) {
+                for(size_t align : _palette ? std::vector<size_t>{ 1 } : _grey ? std::vector<size_t>{ 2 } : std::vector<size_t>{ 4, 3, 2, 1 }) {
                     if(!PSB::DecompressRLPixel(resource->bytes(), raw, align)) continue;
                     from = raw.data();
                     break;
@@ -51,6 +52,11 @@ namespace motion {
                 for(size_t i = 0; i < count; ++i) {
                     if(from[i] * size_t{ 4 } + 4 <= _palette->bytes().size()) std::memcpy(&keep[i * 4], &_palette->bytes()[from[i] * size_t{ 4 }], 4);
                 }
+                return keep.data();
+            }
+            if(_grey) {
+                keep.resize(count * 4);
+                core::motionFromA8L8(from, count, keep.data());
                 return keep.data();
             }
             if(!_packed) return from;
@@ -83,10 +89,11 @@ namespace motion {
             t._packed = packed == "rl" || packed == "RL";
             t.resource = held("pixel");
             t._palette = held("pal");
+            t._grey = !t._palette && value.text("type") == "A8L8";
             return t;
         }
 
-        bool _packed = false;
+        bool _packed = false, _grey = false; // _grey: A8L8
         std::shared_ptr<PSB::PSBResource> _palette;
     };
 
