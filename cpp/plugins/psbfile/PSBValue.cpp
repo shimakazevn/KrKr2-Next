@@ -228,10 +228,11 @@ namespace PSB {
     tTJSVariant PSBString::toTJSVal() const { return ttstr{ this->value }; }
 
     const std::vector<std::uint8_t> &PSBResource::bytes() {
-        if(later) {
-            const auto get = std::exchange(later, nullptr);
-            if(const char *why = get(data)) {
-                data = {};
+        if(later && !_here) {
+            _here = true;
+            if(const char *why = later(data)) {
+                data = std::vector<std::uint8_t>();
+                later = nullptr; // said once
 #ifdef __ANDROID__
                 __android_log_print(ANDROID_LOG_WARN, "krkr2-psb", "%sresource %u: %s", isExtra ? "extra " : "", index.value_or(0), why);
 #endif
@@ -239,6 +240,11 @@ namespace PSB {
             }
         }
         return data;
+    }
+    void PSBResource::release() {
+        if(!later || !_here) return;
+        data = std::vector<std::uint8_t>(); // "= {}" would keep the memory
+        _here = false;
     }
 
     tTJSVariant PSBResource::toTJSVal() const {

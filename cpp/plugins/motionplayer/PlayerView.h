@@ -411,7 +411,8 @@ namespace motion::script {
         std::vector<Model::Item> items;
         m->makeGrids();
         m->drawItems(items);
-        std::stable_sort(items.begin(), items.end(), [](const Model::Item &a, const Model::Item &b) { return a.node->now.z < b.node->now.z; });
+        std::vector<Model::Item> buffer;
+        core::motionSort(items, buffer, [](const Model::Item &a, const Model::Item &b) { return a.node->now.z < b.node->now.z; });
         for(const bool cutting : { false, true }) { // pictures of the blend mode 6 come last
             for(const auto &item : items) {
                 if(((item.node->current().blend & 0xFF0F) == 6) == cutting) lines(*item.node);

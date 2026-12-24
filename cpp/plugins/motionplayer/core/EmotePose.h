@@ -11,8 +11,13 @@
 #include <vector>
 
 #include "MotionPlayer.h"
+#include "MotionSort.h"
 
 namespace motion::core {
+
+    // What pieces and clips mean, for whoever draws them. Goes up when a field changes its meaning, or when one comes that must not be
+    // left out; a renderer that was not looked over then does not compile.
+    inline constexpr int kDrawListVersion = 1;
 
     struct EmotePiece {
         const MotionPlayer::Node *node = nullptr;
@@ -80,8 +85,7 @@ namespace motion::core {
             // 0x1008c3c0: by depth; what is equally deep stays in the order of the priorities
             _sorted.resize(_items.size());
             std::iota(_sorted.begin(), _sorted.end(), size_t{ 0 });
-            std::stable_sort(_sorted.begin(), _sorted.end(),
-                             [&](size_t a, size_t b) { return _items[a].node->now.z < _items[b].node->now.z; });
+            motionSort(_sorted, _sorting, [&](size_t a, size_t b) { return _items[a].node->now.z < _items[b].node->now.z; });
             _place.resize(_items.size());
             for(size_t i = 0; i < _sorted.size(); ++i) {
                 const auto &item = _items[_sorted[i]];
@@ -133,7 +137,7 @@ namespace motion::core {
         }
 
         std::vector<MotionPlayer::Item> _items;
-        std::vector<size_t> _sorted; // items by depth
+        std::vector<size_t> _sorted, _sorting; // items by depth
         std::vector<int> _place;     // of an item in pieces
         std::vector<MotionPlayer::Range> _ranges;
         std::vector<std::pair<const MotionPlayer::Node *, int>> _clipOf;

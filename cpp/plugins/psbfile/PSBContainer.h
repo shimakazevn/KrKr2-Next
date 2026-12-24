@@ -102,9 +102,17 @@ namespace PSB::Container {
         return Error::NotPsb;
     }
 
+    // A plain PSB image of which any part can be had, again and again: only what is asked for comes into memory.
+    class Source {
+    public:
+        virtual ~Source() = default;
+        virtual size_t size() const = 0;
+        virtual bool read(size_t at, size_t size, std::uint8_t *out) const = 0; // false: there is no such part, or it is damaged
+    };
+
     // An LZ4 frame that is unpacked only where somebody reads: its blocks do not need each other, and all but the last have the same
     // size. The checksum over everything is not looked at then; a damaged block is noticed when it is read.
-    class Frame {
+    class Frame : public Source {
     public:
         // Takes the bytes over if they are such a frame, or leaves them alone.
         static std::shared_ptr<const Frame> open(Bytes &b) {
@@ -135,8 +143,8 @@ namespace PSB::Container {
             b = Bytes();
             return f;
         }
-        size_t size() const { return _size; }
-        bool read(size_t at, size_t size, std::uint8_t *out) const {
+        size_t size() const override { return _size; }
+        bool read(size_t at, size_t size, std::uint8_t *out) const override {
             if(at > _size || size > _size - at) return false;
             Bytes whole;
             while(size) {
@@ -173,17 +181,17 @@ namespace PSB::Container {
     struct Model {
         std::shared_ptr<const motion::core::PsbObject> structure;
         std::vector<Bytes> main, extra;
-        // Of a frame that is still packed: where each resource lies in it. The big ones are not in "main" and "extra" then.
-        std::shared_ptr<const Frame> frame;
+        // Of a model whose resources are read when they are wanted: where each lies. They are not in "main" and "extra" then.
+        std::shared_ptr<const Source> source;
         std::vector<std::pair<size_t, size_t>> mainAt, extraAt;
     };
-    inline Error fetch(const Frame &f, std::pair<size_t, size_t> place, Bytes &out) {
+    inline Error fetch(const Source &f, std::pair<size_t, size_t> place, Bytes &out) {
         if(place.first > f.size() || place.second > f.size() - place.first) return Error::NoResource;
         out.resize(place.second);
         return f.read(place.first, place.second, out.data()) ? Error::None : Error::BadFrame;
     }
-    // As split(), but of the frame only what the structure needs, and small resources.
-    inline bool splitLazily(const std::shared_ptr<const Frame> &f, std::uint32_t seed, Model &m) {
+    // As split(), but it reads only what the structure needs.
+    inline bool splitLazily(const std::shared_ptr<const Source> &f, std::uint32_t seed, Model &m) {
         using motion::core::PsbObject;
         std::uint8_t head[0x38] = {};
         if(f->size() < sizeof head || !f->read(0, sizeof head, head) || std::memcmp(head, "PSB", 4) != 0) return false;
@@ -197,7 +205,7 @@ namespace PSB::Container {
             } catch(const std::exception &) {
                 continue;
             }
-            m.frame = f;
+            m.source = f;
             for(const bool extra : { false, true }) {
                 const std::uint32_t count = m.structure->resourceCount(extra);
                 (extra ? m.extra : m.main).resize(count);

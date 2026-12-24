@@ -21,6 +21,7 @@
 #include "visual/LayerBitmapIntf.h"
 #include "visual/RenderManager.h"
 #include "core/EmoteEffects.h"
+#include "core/EmotePose.h"
 
 namespace motion {
 
@@ -55,6 +56,8 @@ namespace motion {
         }
         int triangleCount() const { return static_cast<int>((index.empty() ? dst.size() : index.size()) / 3); }
     };
+
+    static_assert(core::kDrawListVersion == 1, "this renderer was written for another draw list");
 
     class EmoteGpuCompositor {
     public:

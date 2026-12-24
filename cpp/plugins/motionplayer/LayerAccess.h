@@ -554,10 +554,10 @@ namespace motion::script {
 
     // One picture to draw, 0x100586d0. "id" is the first number that its layer has from the ResourceManager. The layer
     // of a mask has no "stencilChain" at all.
-    inline tTJSVariant command(const Model::Item &item, const Player::RootPlace &root, uint32_t division, bool mask = false) {
+    inline tTJSVariant command(const Model::Item &item, const Player::RootPlace &root, double zFactor, uint32_t division, bool mask = false) {
         const Model::Node &n = *item.node;
         const auto &k = n.current();
-        const core::MotionPoint at = root.apply(core::MotionPoint{ n.now.x, n.now.y });
+        const core::MotionPoint at = root.apply(core::MotionPoint{ n.now.x, zFactor * n.now.z + n.now.y }); // also when the factor is 0: an infinite depth gives NaN
         const core::MotionMatrix m = n.matrix.in(root.matrix());
         std::vector<tTJSVariant> colors, patch;
         for(uint32_t c : item.color) colors.push_back(whole(c));
@@ -610,15 +610,15 @@ namespace motion::script {
         m.drawItems(items, &ranges, 0xFF808080u, false, true);
         std::vector<tTJSVariant> all;
         const auto byDepth = [&](std::vector<size_t> &which) {
-            std::stable_sort(which.begin(), which.end(),
-                             [&](size_t a, size_t b) { return items[a].node->now.z < items[b].node->now.z; });
+            std::vector<size_t> buffer;
+            core::motionSort(which, buffer, [&](size_t a, size_t b) { return items[a].node->now.z < items[b].node->now.z; });
         };
         std::vector<size_t> order(items.size());
         std::iota(order.begin(), order.end(), size_t{ 0 });
         byDepth(order);
         // One object for each picture: where it is a mask as well, its own masks are seen there too.
         std::vector<tTJSVariant> made;
-        for(const auto &item : items) made.push_back(command(item, root, m.divisionOf(*item.node)));
+        for(const auto &item : items) made.push_back(command(item, root, m.zFactor, m.divisionOf(*item.node)));
         for(size_t i : order) {
             if(items[i].node->now.opacity == 0) continue; // as a mask it counts, but without masks of its own
             const tTJSVariant &one = made[i];
@@ -627,13 +627,13 @@ namespace motion::script {
                 if(!(s->stencilWay() & 4)) { // a picture that cuts by itself: its own object, no list
                     size_t k = 0;
                     while(k < items.size() && items[k].node != s) ++k;
-                    const tTJSVariant mesh = k < items.size() ? made[k] : command({ s, items[i].file, joined(s->color, m.color()) }, root, m.divisionOf(*s));
+                    const tTJSVariant mesh = k < items.size() ? made[k] : command({ s, items[i].file, joined(s->color, m.color()) }, root, m.zFactor, m.divisionOf(*s));
                     chain.push_back(dictionary({ { TJS_W("type"), whole(s->stencilWay()) }, { TJS_W("mesh"), mesh } }));
                     continue;
                 }
                 // first the layer of the mask itself, then the pictures that it names. A picture whose type says "mask" names none.
                 std::vector<tTJSVariant> masks;
-                if(s->type == Model::Stencil) masks.push_back(command({ s, items[i].file, joined(s->color, m.color()) }, root, m.divisionOf(*s), true));
+                if(s->type == Model::Stencil) masks.push_back(command({ s, items[i].file, joined(s->color, m.color()) }, root, m.zFactor, m.divisionOf(*s), true));
                 std::vector<size_t> named;
                 for(const Model::Node *mask : s->masks) {
                     const auto *r = s->type == Model::Stencil ? Model::rangeOf(ranges, mask) : nullptr;

@@ -390,6 +390,32 @@ namespace PSB {
         }
     }
 
+    // A plain file where it lies. While it is being loaded there is one stream; later it is opened for each part, so that no handle stays
+    // open for a model that has its textures. (In an archive, opening can mean to unpack megabytes.)
+    class StorageSource : public PSB::Container::Source {
+    public:
+        StorageSource(const ttstr &name, size_t size, TJS::tTJSBinaryStream *loading) : _name(TVPGetPlacedPath(name)), _size(size), _loading(loading) {}
+        void loaded() { _loading = nullptr; }
+        size_t size() const override { return _size; }
+        bool read(size_t at, size_t size, std::uint8_t *out) const override {
+            if(at > _size || size > _size - at) return false;
+            try {
+                const std::unique_ptr<TJS::tTJSBinaryStream> own(_loading || _name.IsEmpty() ? nullptr : TVPCreateStream(_name));
+                auto *s = _loading ? _loading : own.get();
+                if(!s || s->GetSize() != _size) return false; // another file by now
+                if(s->Seek(static_cast<tjs_int64>(at), TJS_BS_SEEK_SET) != at) return false;
+                return s->Read(out, static_cast<tjs_uint>(size)) == size;
+            } catch(...) { // the storage is gone
+                return false;
+            }
+        }
+
+    private:
+        ttstr _name;
+        size_t _size;
+        TJS::tTJSBinaryStream *_loading;
+    };
+
     bool PSBFile::loadPSBFile(const ttstr &_filePath) {
         ttstr filePath = _filePath;
         if(filePath.StartsWith(TJS_W("lzfs://./"))) {
@@ -413,6 +439,54 @@ namespace PSB {
             return false;
         }
 
+        // The resources of a model; its bytes come when they are wanted.
+        const auto keep = [&](PSB::Container::Model &model) {
+            _structure = std::move(model.structure);
+            for(const bool extra : { false, true }) {
+                auto &from = extra ? model.extra : model.main;
+                auto &all = extra ? extraResources : resources;
+                all.reserve(from.size());
+                for(size_t i = 0; i < from.size(); ++i) {
+                    auto res = std::make_shared<PSBResource>();
+                    res->isExtra = extra;
+                    res->index = static_cast<std::uint32_t>(i);
+                    if(model.source) {
+                        res->later = [source = model.source, place = (extra ? model.extraAt : model.mainAt)[i]](std::vector<std::uint8_t> &out) -> const char * {
+                            const auto e = PSB::Container::fetch(*source, place, out);
+                            return e == PSB::Container::Error::None ? nullptr : PSB::Container::text(e);
+                        };
+                    } else {
+                        res->data = std::move(from[i]);
+                        if(res->data.empty() && _structure->resourceAt(static_cast<std::uint32_t>(i), extra).second != 0)
+                            res->later = [](std::vector<std::uint8_t> &) { return PSB::Container::text(PSB::Container::Error::NoResource); };
+                    }
+                    all.push_back(std::move(res));
+                }
+            }
+            _type = PSBType::Motion;
+        };
+        const auto readInParts = [&](const std::shared_ptr<const PSB::Container::Source> &source) {
+            PSB::Container::Model model;
+            if(!source || !PSB::Container::splitLazily(source, static_cast<std::uint32_t>(_seed), model)) return false;
+            keep(model);
+            return true;
+        };
+        const bool inParts = _keepStructure && PERF_SWITCH("lazychunk", 1) && !PERF_SWITCH("psbtree", 0);
+        if(inParts) { // a plain file: what is not wanted stays in the storage
+            char mark[4] = {};
+            s->Read(mark, 4);
+            if(std::memcmp(mark, "PSB", 4) == 0) {
+                const auto source = std::make_shared<StorageSource>(filePath, readSize, s);
+                const bool done = readInParts(source);
+                source->loaded();
+                if(done) {
+                    delete s;
+                    return true;
+                }
+            }
+            s->SetPosition(0);
+        }
+
         PSB::Container::Bytes file(readSize);
         s->Read(file.data(), static_cast<tjs_uint>(readSize));
         delete s;
@@ -426,39 +500,9 @@ namespace PSB {
             return false;
         };
 
-        // The resources of a model; its bytes come when they are wanted for the first time.
-        const auto keep = [&](PSB::Container::Model &model) {
-            _structure = std::move(model.structure);
-            for(const bool extra : { false, true }) {
-                auto &from = extra ? model.extra : model.main;
-                auto &all = extra ? extraResources : resources;
-                all.reserve(from.size());
-                for(size_t i = 0; i < from.size(); ++i) {
-                    auto res = std::make_shared<PSBResource>();
-                    res->isExtra = extra;
-                    res->index = static_cast<std::uint32_t>(i);
-                    if(model.frame) {
-                        res->later = [frame = model.frame, place = (extra ? model.extraAt : model.mainAt)[i]](std::vector<std::uint8_t> &out) -> const char * {
-                            const auto e = PSB::Container::fetch(*frame, place, out);
-                            return e == PSB::Container::Error::None ? nullptr : PSB::Container::text(e);
-                        };
-                    } else {
-                        res->data = std::move(from[i]);
-                        if(res->data.empty() && _structure->resourceAt(static_cast<std::uint32_t>(i), extra).second != 0)
-                            res->later = [](std::vector<std::uint8_t> &) { return PSB::Container::text(PSB::Container::Error::NoResource); };
-                    }
-                    all.push_back(std::move(res));
-                }
-            }
-            _type = PSBType::Motion;
-        };
-        if(_keepStructure && PERF_SWITCH("lazychunk", 1) && !PERF_SWITCH("psbtree", 0)) {
+        if(inParts) {
             if(const auto frame = PSB::Container::Frame::open(file)) {
-                PSB::Container::Model model;
-                if(PSB::Container::splitLazily(frame, static_cast<std::uint32_t>(_seed), model)) {
-                    keep(model);
-                    return true;
-                }
+                if(readInParts(frame)) return true;
                 file.resize(frame->size()); // something else is in it: all of it, then
                 if(!frame->read(0, file.size(), file.data())) return refuse(PSB::Container::text(PSB::Container::Error::BadFrame));
             }
@@ -468,7 +512,15 @@ namespace PSB {
         if(const auto e = PSB::Container::unwrap(file); e != PSB::Container::Error::None && e != PSB::Container::Error::TooShort)
             return refuse(PSB::Container::text(e));
         if(PSBPacked::isPacked(file.data(), file.size())) {
-            file = PSBPacked::unpack(file.data(), file.size());
+            if(inParts) {
+                if(const auto packed = PSBPacked::Packed::open(file)) {
+                    if(readInParts(packed)) return true;
+                    file.resize(packed->size()); // something else is in it: all of it, then
+                    if(!packed->read(0, file.size(), file.data())) file.clear();
+                }
+            } else {
+                file = PSBPacked::unpack(std::move(file));
+            }
             if(file.size() < 16) return refuse("packed PSB is damaged");
         }
         if(file.size() < 16) return refuse("too short for a PSB file");

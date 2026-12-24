@@ -2215,14 +2215,16 @@ namespace motion::core {
             if(n.type != Clip || !n.now.visible) return;
             const MotionPoint o = n.matrix * MotionPoint{ n.current().ox, n.current().oy };
             const MotionPoint a = n.matrix * MotionPoint{ -16.0, -16.0 }, b = n.matrix * MotionPoint{ 16.0, 16.0 };
-            const double x = n.now.x - o.x, y = n.now.y - o.y + zFactor * n.now.z;
-            n.clip[0] = std::min(a.x, b.x) + x;
-            n.clip[1] = std::min(a.y, b.y) + y;
-            n.clip[2] = std::max(a.x, b.x) + x;
-            n.clip[3] = std::max(a.y, b.y) + y;
+            // in the order of the original, the depth last; as there a NaN gives way to the second one
+            const MotionPoint u{ (b.x - o.x) + n.now.x, (b.y - o.y) + n.now.y }, v{ (a.x - o.x) + n.now.x, (a.y - o.y) + n.now.y };
+            const double depth = zFactor * n.now.z;
+            n.clip[0] = motionMin(u.x, v.x);
+            n.clip[1] = motionMin(u.y, v.y) + depth;
+            n.clip[2] = motionMax(u.x, v.x);
+            n.clip[3] = motionMax(u.y, v.y) + depth;
             if(p.clipped) {
-                for(int i = 0; i < 2; ++i) n.clip[i] = std::max(n.clip[i], p.clip[i]);
-                for(int i = 2; i < 4; ++i) n.clip[i] = std::min(n.clip[i], p.clip[i]);
+                for(int i = 0; i < 2; ++i) n.clip[i] = motionMax(n.clip[i], p.clip[i]);
+                for(int i = 2; i < 4; ++i) n.clip[i] = motionMin(n.clip[i], p.clip[i]);
             }
             n.clipped = true;
         }

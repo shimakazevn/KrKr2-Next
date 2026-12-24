@@ -30,6 +30,7 @@
 #include <zlib.h>
 
 #include "../../core/visual/AvifDecode.h"
+#include "PSBContainer.h"
 
 namespace PSB::PSBPacked {
 
@@ -65,108 +66,135 @@ namespace PSB::PSBPacked {
         return size >= kHeaderSize && std::memcmp(data, "KPSW", 4) == 0;
     }
 
-    // The whole file again, or nothing if it is damaged.
-    inline std::vector<std::uint8_t> unpack(const std::uint8_t *data, size_t size) {
-        struct Strip {
-            size_t offset, bytes;
-            int width, height;
-            const std::uint8_t *image;
-            size_t imageSize;
-        };
+    // The PSB image in it, of which any part can be had: a texture is decoded when it is asked for, the other bytes are kept.
+    class Packed : public Container::Source {
+    public:
+        // Takes the bytes over, or leaves them alone if they are damaged.
+        static std::shared_ptr<const Packed> open(std::vector<std::uint8_t> &file) {
+            const std::uint8_t *data = file.data();
+            const size_t size = file.size();
+            if(!isPacked(data, size) || readU32(data + 4) != 1)
+                return nullptr;
+            auto p = std::make_shared<Packed>();
+            p->_size = readU32(data + 8);
+            const size_t count = readU32(data + 12);
+            const size_t restSize = readU32(data + 16);
+            const size_t restPacked = readU32(data + 20);
+            if(count > (size - kHeaderSize) / kStripSize || restSize > p->_size)
+                return nullptr;
+            size_t pos = kHeaderSize + count * kStripSize;
+            if(restPacked > size - pos)
+                return nullptr;
+            const size_t rest = pos;
+            pos += restPacked;
 
-        if(!isPacked(data, size) || readU32(data + 4) != 1)
-            return {};
-        const size_t rawSize = readU32(data + 8);
-        const size_t count = readU32(data + 12);
-        const size_t restSize = readU32(data + 16);
-        const size_t restPacked = readU32(data + 20);
-        if(count > (size - kHeaderSize) / kStripSize || restSize > rawSize)
-            return {};
-        size_t pos = kHeaderSize + count * kStripSize;
-        if(restPacked > size - pos)
-            return {};
-        const std::uint8_t *rest = data + pos;
-        pos += restPacked;
-
-        std::vector<Strip> strips(count);
-        size_t end = 0, stripBytes = 0;
-        for(size_t i = 0; i < count; ++i) {
-            const std::uint8_t *e = data + kHeaderSize + i * kStripSize;
-            const std::uint32_t w = readU32(e + 4), h = readU32(e + 8);
-            Strip &s = strips[i];
-            s.offset = readU32(e);
-            s.imageSize = readU32(e + 12);
-            if(w == 0 || h == 0 || w > kMaxSide ||
-               h > kMaxSide)
-                return {};
-            s.width = static_cast<int>(w);
-            s.height = static_cast<int>(h);
-            s.bytes = static_cast<size_t>(w) * h * 4;
-            if(s.offset < end || s.offset > rawSize ||
-               s.bytes > rawSize - s.offset || s.imageSize > size - pos)
-                return {};
-            s.image = data + pos;
-            pos += s.imageSize;
-            end = s.offset + s.bytes;
-            stripBytes += s.bytes;
+            p->_strips.resize(count);
+            size_t end = 0, stripBytes = 0;
+            for(size_t i = 0; i < count; ++i) {
+                const std::uint8_t *e = data + kHeaderSize + i * kStripSize;
+                const std::uint32_t w = readU32(e + 4), h = readU32(e + 8);
+                Strip &s = p->_strips[i];
+                s.offset = readU32(e);
+                s.imageSize = readU32(e + 12);
+                if(w == 0 || h == 0 || w > kMaxSide || h > kMaxSide)
+                    return nullptr;
+                s.width = static_cast<int>(w);
+                s.height = static_cast<int>(h);
+                s.bytes = static_cast<size_t>(w) * h * 4;
+                if(s.offset < end || s.offset > p->_size ||
+                   s.bytes > p->_size - s.offset || s.imageSize > size - pos)
+                    return nullptr;
+                s.image = pos;
+                pos += s.imageSize;
+                end = s.offset + s.bytes;
+                stripBytes += s.bytes;
+            }
+            if(stripBytes + restSize != p->_size || restSize / 1032 > restPacked) // more than zlib can do
+                return nullptr;
+            p->_rest.resize(restSize);
+            uLongf got = static_cast<uLongf>(restSize);
+            std::uint8_t none = 0;
+            const int r = uncompress(restSize ? p->_rest.data() : &none, &got, data + rest, static_cast<uLong>(restPacked));
+            if(restSize && (r != Z_OK || got != restSize))
+                return nullptr;
+            p->_file = std::move(file);
+            file = std::vector<std::uint8_t>();
+            return p;
         }
-        if(stripBytes + restSize != rawSize)
-            return {};
-
-        std::vector<std::uint8_t> raw(rawSize);
-
-        // The bytes between the strips, inflated straight to their places.
-        z_stream z{};
-        if(inflateInit(&z) != Z_OK)
-            return {};
-        z.next_in = const_cast<Bytef *>(rest);
-        z.avail_in = static_cast<uInt>(restPacked);
-        bool ok = true;
-        size_t at = 0;
-        for(size_t i = 0; ok && i <= count; ++i) {
-            const size_t gapEnd = i < count ? strips[i].offset : rawSize;
-            z.next_out = raw.data() + at;
-            z.avail_out = static_cast<uInt>(gapEnd - at);
-            while(z.avail_out > 0) {
-                const int r = inflate(&z, Z_NO_FLUSH);
-                if(r != Z_OK && !(r == Z_STREAM_END && z.avail_out == 0)) {
-                    ok = false;
-                    break;
+        size_t size() const override { return _size; }
+        bool read(size_t at, size_t size, std::uint8_t *out) const override {
+            if(at > _size || size > _size - at)
+                return false;
+            const size_t end = at + size;
+            // what lies between the textures
+            size_t from = 0, kept = 0;
+            for(size_t i = 0; i <= _strips.size() && from < end; ++i) {
+                const size_t to = i < _strips.size() ? _strips[i].offset : _size;
+                const size_t a = std::max(from, at), b = std::min(to, end);
+                if(a < b)
+                    std::memcpy(out + (a - at), _rest.data() + kept + (a - from), b - a);
+                kept += to - from;
+                from = i < _strips.size() ? to + _strips[i].bytes : to;
+            }
+            std::vector<const Strip *> wanted;
+            for(const Strip &s : _strips) {
+                if(s.offset < end && s.offset + s.bytes > at)
+                    wanted.push_back(&s);
+            }
+            std::atomic<size_t> next{ 0 };
+            std::atomic<bool> good{ true };
+            const auto work = [&]() {
+                for(size_t i; good && (i = next++) < wanted.size();) {
+                    const Strip &s = *wanted[i];
+                    const std::uint8_t *image = _file.data() + s.image;
+                    if(s.offset >= at && s.offset + s.bytes <= end) {
+                        if(!decodeImage(image, s.imageSize, s.width, s.height, out + (s.offset - at)))
+                            good = false;
+                        continue;
+                    }
+                    std::vector<std::uint8_t> whole(s.bytes);
+                    if(!decodeImage(image, s.imageSize, s.width, s.height, whole.data())) {
+                        good = false;
+                        continue;
+                    }
+                    const size_t a = std::max(s.offset, at), b = std::min(s.offset + s.bytes, end);
+                    std::memcpy(out + (a - at), whole.data() + (a - s.offset), b - a);
                 }
+            };
+            const size_t cores =
+                std::max<size_t>(1, std::thread::hardware_concurrency());
+            const size_t threads = std::min({ cores, wanted.size(), size_t{ 6 } });
+            std::vector<std::thread> pool;
+            try {
+                for(size_t i = 1; i < threads; ++i)
+                    pool.emplace_back(work);
+            } catch(const std::system_error &) {
+                // fewer helpers: this thread decodes what they do not
             }
-            if(i < count)
-                at = strips[i].offset + strips[i].bytes;
+            work();
+            for(auto &t : pool)
+                t.join();
+            return good;
         }
-        inflateEnd(&z);
-        if(!ok)
-            return {};
 
-        std::atomic<size_t> next{ 0 };
-        std::atomic<bool> good{ true };
-        auto work = [&]() {
-            for(size_t i; good && (i = next++) < strips.size();) {
-                const Strip &s = strips[i];
-                if(!decodeImage(s.image, s.imageSize, s.width, s.height,
-                                raw.data() + s.offset))
-                    good = false;
-            }
+    private:
+        struct Strip {
+            size_t offset, bytes, image, imageSize;
+            int width, height;
         };
-        const size_t cores =
-            std::max<size_t>(1, std::thread::hardware_concurrency());
-        const size_t threads = std::min({ cores, count, size_t{ 6 } });
-        std::vector<std::thread> pool;
-        try {
-            for(size_t i = 1; i < threads; ++i)
-                pool.emplace_back(work);
-        } catch(const std::system_error &) {
-            // fewer helpers: this thread decodes what they do not
-        }
-        work();
-        for(auto &t : pool)
-            t.join();
-        if(!good)
-            return {};
+        std::vector<std::uint8_t> _file, _rest;
+        std::vector<Strip> _strips;
+        size_t _size = 0;
+    };
 
+    // The whole file again, or nothing if it is damaged.
+    inline std::vector<std::uint8_t> unpack(std::vector<std::uint8_t> file) {
+        const auto p = Packed::open(file);
+        if(!p)
+            return {};
+        std::vector<std::uint8_t> raw(p->size());
+        if(!p->read(0, raw.size(), raw.data()))
+            return {};
         return raw;
     }
 

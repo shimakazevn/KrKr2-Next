@@ -328,9 +328,11 @@ namespace PSB {
         bool isExtra = false;
         std::optional<std::uint32_t> index{};
         std::vector<std::uint8_t> data{};
-        // Of a model that is still packed: gets the bytes, or says what is wrong. Asked once, by bytes().
+        // Of a model: gets the bytes from where the file lies, or says what is wrong. bytes() asks it, and again after release().
         std::function<const char *(std::vector<std::uint8_t> &)> later;
         const std::vector<std::uint8_t> &bytes();
+        // They are not needed for now. Nothing happens to bytes that could not be had again.
+        void release();
 
         explicit PSBResource() = default;
         explicit PSBResource(int n, TJS::tTJSBinaryStream *stream) {
@@ -370,6 +372,9 @@ namespace PSB {
                     throw std::runtime_error("Not a valid resource");
             }
         }
+
+    private:
+        bool _here = false; // later() has been asked
     };
 
     class PSBDictionary;

@@ -1699,31 +1699,39 @@ namespace motion {
             if(!pixels) return {};
             const int width = texture.width, height = texture.height;
             auto bitmap = std::make_shared<tTVPBaseBitmap>(width + 2 * margin, height + 2 * margin, 32);
-            const bool premultiply = EmoteGpuCompositor::available();
-            for(int y = 0; y < height; ++y) {
-                auto *to = reinterpret_cast<uint8_t *>(bitmap->GetScanLineForWrite(y + margin)) + margin * 4;
-                const uint8_t *from = pixels + static_cast<size_t>(y) * width * 4;
+            const bool gpu = EmoteGpuCompositor::available();
+            // One row, premultiplied for the graphics card. Around a picture alone its outermost pixels come again: the original goes on
+            // with them beyond the picture (0x100ba5d0).
+            const auto row = [&](int y, uint8_t *to) {
+                const uint8_t *from = pixels + static_cast<size_t>(std::clamp(y - margin, 0, height - 1)) * width * 4;
+                uint8_t *const first = to + margin * 4;
+                to = first;
                 for(int x = 0; x < width; ++x, from += 4, to += 4) {
                     const unsigned alpha = from[3];
-                    const auto channel = [&](uint8_t v) {
-                        return premultiply ? static_cast<uint8_t>((v * alpha + 127u) / 255u) : v;
-                    };
+                    const auto channel = [&](uint8_t v) { return gpu ? static_cast<uint8_t>((v * alpha + 127u) / 255u) : v; };
                     to[0] = channel(from[2]); // red and blue are the other way round
                     to[1] = channel(from[1]);
                     to[2] = channel(from[0]);
                     to[3] = from[3];
                 }
-            }
-            if(margin && width > 0 && height > 0) { // the outermost pixels again: the original goes on with them beyond the picture (0x100ba5d0)
-                for(int y = 0; y < height; ++y) {
-                    auto *row = reinterpret_cast<uint32_t *>(bitmap->GetScanLineForWrite(y + 1));
-                    row[0] = row[1];
-                    row[width + 1] = row[width];
+                if(margin) {
+                    std::memcpy(first - 4, first, 4);
+                    std::memcpy(to, to - 4, 4);
                 }
-                const size_t size = static_cast<size_t>(width + 2) * 4;
-                std::memcpy(bitmap->GetScanLineForWrite(0), bitmap->GetScanLine(1), size);
-                std::memcpy(bitmap->GetScanLineForWrite(height + 1), bitmap->GetScanLine(height), size);
+            };
+            const int wide = width + 2 * margin, high = height + 2 * margin;
+            if(gpu) { // some rows at a time, straight to the texture: no second copy of it here, and nothing is read back
+                constexpr int kRows = 64;
+                std::vector<uint8_t> part(static_cast<size_t>(wide) * 4 * std::min(kRows, high));
+                for(int y = 0; y < high; y += kRows) {
+                    const int rows = std::min(kRows, high - y);
+                    for(int k = 0; k < rows; ++k) row(y + k, part.data() + static_cast<size_t>(k) * wide * 4);
+                    bitmap->GetTexture()->Update(part.data(), TVPTextureFormat::RGBA, wide * 4, tTVPRect(0, y, wide, y + rows));
+                }
+            } else {
+                for(int y = 0; y < high; ++y) row(y, reinterpret_cast<uint8_t *>(bitmap->GetScanLineForWrite(y)));
             }
+            texture.resource->release(); // the picture has them now; the file gives them again if it is dropped
             EmoteSharedData::keepAtlas(texture.resource, bitmap);
             return { _nativeAtlases.emplace(key, std::move(bitmap)).first->second.get(), margin };
         }

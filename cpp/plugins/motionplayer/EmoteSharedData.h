@@ -15,6 +15,7 @@
 
 #include "core/EmoteMetadataReader.h"
 #include "core/VariantValue.h"
+#include "EventIntf.h"
 #include "LayerBitmapIntf.h"
 #include "psbfile/PSBFile.h"
 
@@ -39,6 +40,12 @@ namespace motion {
 
         static void keepAtlas(const std::shared_ptr<PSB::PSBResource> &res,
                               const std::shared_ptr<tTVPBaseBitmap> &bitmap) {
+            static Trim *const trim = [] { // never destroyed either
+                auto *t = new Trim;
+                TVPAddCompactEventHook(t);
+                return t;
+            }();
+            (void)trim;
             auto &list = atlases();
             list.push_front({ res, bitmap });
             // Players hold what they show; this only bounds what waits for reuse.
@@ -92,6 +99,12 @@ namespace motion {
             return {};
         }
 
+        // Memory is short, or the app goes to the background: textures that no player shows go. The file gives them again.
+        struct Trim : tTVPCompactEventCallbackIntf {
+            void OnCompact(tjs_int level) override {
+                if(level >= TVP_COMPACT_LEVEL_DEACTIVATE) atlases().remove_if([](const Atlas &a) { return a.bitmap.use_count() == 1; });
+            }
+        };
         static constexpr size_t kMaxAtlasBytes = 96u << 20;
         static constexpr size_t kMaxMetadata = 16;
 
