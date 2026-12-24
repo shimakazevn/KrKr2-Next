@@ -20,6 +20,7 @@
 
 #include "visual/LayerBitmapIntf.h"
 #include "visual/RenderManager.h"
+#include "visual/ogl/ogl_common.h"
 #include "core/EmoteEffects.h"
 #include "core/EmotePose.h"
 
@@ -299,14 +300,38 @@ namespace motion {
             copyTriangles(dst, rect, src, rectTriangles(rect, 0, 0));
         }
         // The same rectangle of a Kirikiri layer, whose alpha is straight, and back again.
-        static void fromLayer(tTVPBaseBitmap *dst, const tTVPRect &rect, const iTVPBaseBitmap *layer) {
+        static iTVPRenderMethod *premultiply() {
             static iTVPRenderMethod *method =
                 compile("EmoteFromLayer",
                         "void main() {\n"
                         "    vec4 s = texture2D(tex0, v_texCoord0);\n"
                         "    gl_FragColor = vec4(s.rgb * s.a, s.a);\n"
                         "}", 1, 0)->SetBlendFuncSeparate(kFuncAdd, kOne, kZero, kOne, kZero);
-            submit(method, dst, rect, layer, rectTriangles(rect, 0, 0), 255);
+            return method;
+        }
+        static void fromLayer(tTVPBaseBitmap *dst, const tTVPRect &rect, const iTVPBaseBitmap *layer) {
+            submit(premultiply(), dst, rect, layer, rectTriangles(rect, 0, 0), 255);
+        }
+        // Blocks of ASTC (4 x 4) into a bitmap: the pixels from (left, top) on to "to". The card unpacks each pixel by itself, in the middle of
+        // it, so no filter sees the blocks; beyond the picture its outermost pixels come again. premultiplied: or straight, for a layer.
+        // False when this card cannot do it. Phones and the iPhone have it, desktops mostly not.
+        static bool fromAstc(iTVPBaseBitmap *dst, const tTVPRect &to, const uint8_t *blocks, int width, int height, int left, int top, bool premultiplied) {
+            static const bool can = available() && TVPCheckGLExtension("GL_KHR_texture_compression_astc_ldr");
+            if(!can) return false;
+            iTVPTexture2D *packed = TVPGetRenderManager()->CreateTexture2D(blocks, 4, width, height, TVPTextureFormat::e(TVPTextureFormat::Compressed + 0x93B0), 0);
+            if(!packed) return false;
+            tTVPBaseBitmap from(1, 1, 32);
+            from.AssignTexture(packed);
+            packed->Release();
+            static iTVPRenderMethod *straight =
+                compile("EmoteUnpack", kScaleShader, 1, 0)->SetBlendFuncSeparate(kFuncAdd, kOne, kZero, kOne, kZero);
+            const double l = left, t = top, r = left + to.get_width(), b = top + to.get_height();
+            const tTVPPointD s[4] = { { l, t }, { r, t }, { l, b }, { r, b } };
+            const tTVPPointD d[4] = { { double(to.left), double(to.top) }, { double(to.right), double(to.top) }, { double(to.left), double(to.bottom) }, { double(to.right), double(to.bottom) } };
+            EmoteTriangles tris;
+            tris.addQuad(d, s);
+            submit(premultiplied ? premultiply() : straight, dst, to, &from, tris, 255);
+            return true;
         }
         static void toLayer(iTVPBaseBitmap *layer, const tTVPRect &rect, const tTVPBaseBitmap *src) {
             static iTVPRenderMethod *method =

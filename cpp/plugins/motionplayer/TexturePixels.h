@@ -31,16 +31,24 @@ namespace motion {
         static TexturePixels own(PSB::PSBFile &file, const std::string &group, const std::string &name) {
             return read(file, { "source", group, "icon", name });
         }
-        // The bytes, unpacked to keep when they are not as they should be. Null when there are none.
+        // ASTC, 4 x 4 pixels in 16 bytes: only the graphics card unpacks it. Null for everything else, and when bytes are missing.
+        const uint8_t *astc() const {
+            return _kind == Kind::ASTC && !_packed && resource && width > 0 && height > 0 && resource->bytes().size() >= blocks()
+                ? resource->bytes().data() : nullptr;
+        }
+        size_t blocks() const { return core::motionBlocks(width, height) * 16; }
+        bool isAstc() const { return _kind == Kind::ASTC; }
+        // The bytes, unpacked to keep when they are not as they should be. Null when there are none, and for ASTC.
         const uint8_t *bytes(std::vector<uint8_t> &keep) const {
             if(!resource || resource->bytes().empty() || width <= 0 || height <= 0) return nullptr;
-            const size_t count = static_cast<size_t>(width) * height, size = count * (_palette ? 1 : _grey ? 2 : 4);
+            if(_kind == Kind::ASTC || (_kind == Kind::DXT5 && _packed)) return nullptr;
+            const size_t count = static_cast<size_t>(width) * height, size = _kind == Kind::DXT5 ? blocks() : count * (_palette ? 1 : _kind == Kind::Grey ? 2 : 4);
             const uint8_t *from = resource->bytes().size() >= size ? resource->bytes().data() : nullptr;
             std::vector<uint8_t> raw;
             if(_packed) {
                 raw.resize(size);
                 from = nullptr;
-                for(size_t align : _palette ? std::vector<size_t>{ 1 } : _grey ? std::vector<size_t>{ 2 } : std::vector<size_t>{ 4, 3, 2, 1 }) {
+                for(size_t align : _palette ? std::vector<size_t>{ 1 } : _kind == Kind::Grey ? std::vector<size_t>{ 2 } : std::vector<size_t>{ 4, 3, 2, 1 }) {
                     if(!PSB::DecompressRLPixel(resource->bytes(), raw, align)) continue;
                     from = raw.data();
                     break;
@@ -54,7 +62,12 @@ namespace motion {
                 }
                 return keep.data();
             }
-            if(_grey) {
+            if(_kind == Kind::DXT5) {
+                keep.resize(count * 4);
+                core::motionFromDXT5(from, width, height, keep.data());
+                return keep.data();
+            }
+            if(_kind == Kind::Grey) {
                 keep.resize(count * 4);
                 core::motionFromA8L8(from, count, keep.data());
                 return keep.data();
@@ -89,11 +102,15 @@ namespace motion {
             t._packed = packed == "rl" || packed == "RL";
             t.resource = held("pixel");
             t._palette = held("pal");
-            t._grey = !t._palette && value.text("type") == "A8L8";
+            if(!t._palette) {
+                const std::string type = value.text("type");
+                t._kind = type == "A8L8" ? Kind::Grey : type == "DXT5" ? Kind::DXT5 : type == "ASTC_8BPP" ? Kind::ASTC : Kind::Plain;
+            }
             return t;
         }
 
-        bool _packed = false, _grey = false; // _grey: A8L8
+        enum class Kind { Plain, Grey, DXT5, ASTC } _kind = Kind::Plain; // Grey: A8L8
+        bool _packed = false;
         std::shared_ptr<PSB::PSBResource> _palette;
     };
 

@@ -50,6 +50,16 @@ namespace motion {
             auto texture = TexturePixels::own(*_file, _group, _name);
             const bool own = texture.resource != nullptr;
             if(!own) texture = TexturePixels::shared(*_file, _group);
+            if(const uint8_t *blocks = texture.astc()) {
+                const int x = own ? 0 : _left, y = own ? 0 : _top;
+                const tTVPRect to(0, 0, std::min({ _width, texture.width - x, static_cast<tjs_int>(base->MainImage->GetWidth()) }),
+                                  std::min({ _height, texture.height - y, static_cast<tjs_int>(base->MainImage->GetHeight()) }));
+                if(to.right > 0 && to.bottom > 0 && EmoteGpuCompositor::fromAstc(base->MainImage, to, blocks, texture.width, texture.height, x, y, false)) {
+                    base->SetImageModified(true);
+                    base->Update(tTVPRect(0, 0, _width, _height));
+                }
+                return;
+            }
             std::vector<uint8_t> keep;
             const uint8_t *from = texture.bytes(keep);
             if(!from) return;

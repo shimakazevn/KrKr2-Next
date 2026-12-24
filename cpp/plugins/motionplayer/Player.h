@@ -1694,10 +1694,27 @@ namespace motion {
             if(margin) texture = TexturePixels::own(*file->second, group, name);
             if(!texture.resource) return {};
             if(auto shared = EmoteSharedData::findAtlas(texture.resource)) return { _nativeAtlases.emplace(key, std::move(shared)).first->second.get(), margin };
+            const int width = texture.width, height = texture.height;
+            if(texture.isAstc()) {
+                std::shared_ptr<tTVPBaseBitmap> bitmap;
+                if(const uint8_t *blocks = texture.astc()) {
+                    bitmap = std::make_shared<tTVPBaseBitmap>(width + 2 * margin, height + 2 * margin, 32);
+                    if(!EmoteGpuCompositor::fromAstc(bitmap.get(), tTVPRect(0, 0, width + 2 * margin, height + 2 * margin), blocks, width, height, -margin, -margin, true))
+                        bitmap = nullptr;
+                }
+                if(!bitmap) {
+                    if(const auto log = spdlog::get("plugin")) log->error("ASTC picture {}/{}: {}", group, name, texture.astc() ? "this graphics card cannot read it" : "bytes are missing");
+                    texture.resource->release();
+                    _nativeAtlases.emplace(key, nullptr); // said once; it is not drawn
+                    return {};
+                }
+                texture.resource->release();
+                EmoteSharedData::keepAtlas(texture.resource, bitmap);
+                return { _nativeAtlases.emplace(key, std::move(bitmap)).first->second.get(), margin };
+            }
             std::vector<uint8_t> unpacked;
             const uint8_t *pixels = texture.bytes(unpacked);
             if(!pixels) return {};
-            const int width = texture.width, height = texture.height;
             auto bitmap = std::make_shared<tTVPBaseBitmap>(width + 2 * margin, height + 2 * margin, 32);
             const bool gpu = EmoteGpuCompositor::available();
             // One row, premultiplied for the graphics card. Around a picture alone its outermost pixels come again: the original goes on

@@ -4405,6 +4405,10 @@ public:
             int blkw = (w + block_width - 1) / block_width;
             int blkh = (h + block_height - 1) / block_height;
             int blksize = 0;
+            if(format == TVPTextureFormat::Compressed + 0x93B0) { // ASTC 4x4, as the card reads it; the caller has asked whether it can
+                if(w > GetMaxTextureWidth() || h > GetMaxTextureHeight()) return nullptr;
+                return new tTVPOGLTexture2D_static(pixel, blkw * blkh * 16, 0x93B0, w, h, w, h, 1, 1);
+            }
             switch(format) {
                 case TVPTextureFormat::Compressed + GL_COMPRESSED_RGB8_ETC2:
                     blksize = 8;
