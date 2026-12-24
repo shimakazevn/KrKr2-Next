@@ -1272,9 +1272,21 @@ namespace motion {
             tTVPBaseBitmap *batchDst = nullptr, *batchAtlas = nullptr, *batchMask = nullptr;
             tTVPRect batchClip;
             int batchOpacity = 0, batchBlend = core::kBlendNormal;
-            // Over what an opaque target shows already the composite holds its pixels as they are, straight. Pictures are laid over them as
-            // over premultiplied ones: the original does not weigh the colours below by their alpha.
-            const EmoteGpuCompositor::Straight straight(content && _opaqueTarget);
+            // Over what the target shows already the composite holds its pixels as they are, straight. On an opaque target pictures are laid
+            // over them as over premultiplied ones: the original does not weigh the colours below by their alpha. Else it does, and the pictures
+            // that only lie over it are gathered in another bitmap first, which is laid over it when something is to change what is below.
+            const EmoteGpuCompositor::Straight straight(content);
+            const bool gathers = content && !_opaqueTarget;
+            if(gathers) clearBitmap(_gathered, compClip);
+            else _gathered.reset();
+            tTVPRect gathered(0, 0, 0, 0);
+            const auto gather = [&](tTVPBaseBitmap *dst, const tTVPRect &rect) {
+                if(!gathers || dst != _compositedEmoteBitmap) return dst;
+                if(gathered.is_empty()) gathered = rect;
+                else gathered = tTVPRect(std::min(gathered.left, rect.left), std::min(gathered.top, rect.top),
+                                         std::max(gathered.right, rect.right), std::max(gathered.bottom, rect.bottom));
+                return _gathered.get();
+            };
             auto flush = [&] {
                 if(batchDst) {
                     if(batchMask)
@@ -1287,6 +1299,13 @@ namespace motion {
                 batchDst = nullptr;
                 _scratchTris.clear();
             };
+            const auto settleBelow = [&] {
+                flush();
+                if(gathered.is_empty()) return;
+                EmoteGpuCompositor::overLayer(_compositedEmoteBitmap, gathered, _gathered.get(), 0xFF808080, false);
+                _gathered->Fill(gathered, 0);
+                gathered = tTVPRect(0, 0, 0, 0);
+            };
             // box: what may be drawn to, on the composite. at: where dst lies on it.
             auto drawSprite = [&](size_t i, tTVPBaseBitmap *dst, const core::EmoteBox &outer, const core::EmoteBox &at,
                                   int opacity, int blend = core::kBlendNormal, tTVPBaseBitmap *mask = nullptr) {
@@ -1295,6 +1314,19 @@ namespace motion {
                 if(opacity <= 0 || !there(i) || box.empty()) return;
                 const bool gpu = EmoteGpuCompositor::available();
                 const tTVPRect clip(box.left - at.left, box.top - at.top, box.right - at.left, box.bottom - at.top);
+                if(gathers && dst == _compositedEmoteBitmap) {
+                    if(blend != core::kBlendNormal) settleBelow();
+                    else {
+                        Bounds b;
+                        b.add(_spriteMeshes[i]);
+                        tTVPRect touched(static_cast<int>(std::floor(std::max(-1e6, b.left - _modelMinX))) - 1,
+                                         static_cast<int>(std::floor(std::max(-1e6, b.top - _modelMinY))) - 1,
+                                         static_cast<int>(std::ceil(std::min(1e6, b.right - _modelMinX))) + 1,
+                                         static_cast<int>(std::ceil(std::min(1e6, b.bottom - _modelMinY))) + 1);
+                        if(!TVPIntersectRect(&touched, touched, clip)) return;
+                        dst = gather(dst, touched);
+                    }
+                }
                 if(!gpu || batchDst != dst || batchAtlas != img.atlas || batchOpacity != opacity || batchBlend != blend || batchMask != mask || !(batchClip == clip) ||
                    _scratchTris.dst.size() + _spriteMeshes[i].tris.dst.size() > EmoteTriangles::kMaxPoints)
                     flush();
@@ -1368,6 +1400,7 @@ namespace motion {
                 flush();
                 const tTVPRect from = rectOf({ 0, 0, cut.box.right - cut.box.left, cut.box.bottom - cut.box.top });
                 const int x = cut.box.left - at.left, y = cut.box.top - at.top;
+                dst = gather(dst, tTVPRect(x, y, x + from.right, y + from.bottom));
                 if(EmoteGpuCompositor::available())
                     EmoteGpuCompositor::copyOver(dst, rectOf({ 0, 0, at.right - at.left, at.bottom - at.top }), x, y, content, from);
                 else
@@ -1422,14 +1455,14 @@ namespace motion {
                 } else if(EmoteGpuCompositor::available() && EmoteGpuCompositor::blendsAlone(img.blend)) {
                     drawSprite(i, _compositedEmoteBitmap, outer, area, img.opacity, img.blend);
                 } else if(img.blend != core::kBlendPixelate) {
-                    flush();
+                    settleBelow();
                     const auto box = within(img, outer);
                     if(!box.empty()) drawEffect(img, _spriteMeshes[i].tris, rectOf(box));
                 }
             };
             const auto drawEffectsIn = [&](const auto &self, const core::EmoteCut &cut, size_t level) -> void {
                 if(cut.box.empty()) return;
-                flush();
+                settleBelow();
                 const tTVPRect box = rectOf(cut.box);
                 while(_beforeBitmaps.size() <= level) _beforeBitmaps.emplace_back();
                 clearBitmap(_beforeBitmaps[level], compClip);
@@ -1445,7 +1478,7 @@ namespace motion {
                         drawAny(i, cut.clips.size() > 1 ? cut.box.in(cutter.box(cutter.path(clipOf[i])[level])) : cut.box);
                     }
                 }
-                flush();
+                settleBelow();
                 keepWithin(_compositedEmoteBitmap, bitmapOf(effectShapes, &cut), before, box, _pose.clips[cut.clips[0]].outside);
             };
             const auto drawEffects = [&](const core::EmoteCut &cut, size_t level) { drawEffectsIn(drawEffectsIn, cut, level); };
@@ -1488,8 +1521,7 @@ namespace motion {
 
             // 3. Everything in its order.
             _compositedEmoteBitmap->Fill(compClip, 0);
-            if(content && _opaqueTarget) EmoteGpuCompositor::copyPixels(_compositedEmoteBitmap, compClip, _content);
-            else if(content) EmoteGpuCompositor::fromLayer(_compositedEmoteBitmap, compClip, _content);
+            if(content) EmoteGpuCompositor::copyPixels(_compositedEmoteBitmap, compClip, _content);
             for(size_t i = 0; i < count; ++i) {
                 const auto *cut = cutAt(cuts, i);
                 const size_t k = cut ? static_cast<size_t>(cut - cuts.data()) : 0;
@@ -1512,7 +1544,7 @@ namespace motion {
                     multiplyByMask(_compositedEmoteBitmap, directShapes[k], compClip, false);
                 }
             }
-            flush();
+            settleBelow();
             // The coarse picture shows what all other layers have drawn.
             for(size_t i = 0; effects && i < count; ++i) {
                 if(shown[i] && _psbImages[i].blend == core::kBlendPixelate)
@@ -2211,10 +2243,8 @@ namespace motion {
                                    static_cast<int>(std::ceil(std::min(lim, mmy.second))));
                     if(TVPIntersectRect(&dirty, dirty, clipRect) && TVPIntersectRect(&dirty, dirty, image) &&
                        (!_onTarget || TVPIntersectRect(&dirty, dirty, _shownOnTarget))) {
-                        if(_onTarget && _hasEffects && _content && _opaqueTarget)
+                        if(_onTarget && _hasEffects && _content)
                             EmoteGpuCompositor::copyPixels(baseLayer->MainImage, dirty, _compositedEmoteBitmap);
-                        else if(_onTarget && _hasEffects && _content)
-                            EmoteGpuCompositor::toLayer(baseLayer->MainImage, dirty, _compositedEmoteBitmap);
                         else
                             EmoteGpuCompositor::blendToLayer(baseLayer->MainImage, dirty, _compositedEmoteBitmap, quad, 255, wholeTint(), isOpaque(baseLayer));
                         baseLayer->SetImageModified(true);
@@ -2977,6 +3007,7 @@ namespace motion {
             _effectBmp = nullptr;
             _blurredRows.reset();
             _weighed.reset();
+            _gathered.reset();
         }
         std::vector<std::pair<std::string, std::shared_ptr<PSB::PSBFile>>> _emoteModelFiles;
         core::MotionLibrary _library; // the files of the model
@@ -3026,7 +3057,8 @@ namespace motion {
         size_t _usedShapes = 0, _usedCutBitmaps = 0;
         tTVPBaseBitmap *_effectBmp = nullptr; // what an effect shows instead of the model
         std::unique_ptr<tTVPBaseBitmap> _blurredRows;
-        std::unique_ptr<tTVPBaseBitmap> _weighed; // straight pixels made ready for a blur
+        std::unique_ptr<tTVPBaseBitmap> _weighed;  // straight pixels made ready for a blur
+        std::unique_ptr<tTVPBaseBitmap> _gathered; // pictures on their way to a composite of straight pixels
         tTVPRect _shownOnTarget;                // what the pictures cover there
         bool _onTarget = false;                 // the composite is a picture of the target, not of the model alone
         bool _opaqueTarget = false;             // its alpha says nothing

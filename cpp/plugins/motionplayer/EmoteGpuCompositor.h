@@ -207,7 +207,7 @@ namespace motion {
                         "    vec4 d = texture2D(tex1, v_texCoord1);\n"
                         "    float da = d.a * (1.0 - s.a);\n"
                         "    float a = s.a + da;\n"
-                        "    gl_FragColor = vec4((s.rgb + d.rgb * da) / max(a, 0.001), a);\n"
+                        "    gl_FragColor = vec4(a > 0.0 ? (s.rgb + d.rgb * da) / a : d.rgb, a);\n" // what nothing covers keeps its colour
                         "}",
                         2, RENDER_METHOD_FLAG_TARGET_AS_INPUT);
             // The same for d.a == 0. Scripts clear the layer before they draw a
@@ -353,19 +353,6 @@ namespace motion {
                         "    gl_FragColor = vec4(s.rgb * s.a, s.a);\n"
                         "}", 1, 0)->SetBlendFuncSeparate(kFuncAdd, kOne, kZero, kOne, kZero);
             return method;
-        }
-        // The same rectangle of a Kirikiri layer whose alpha counts, and back again.
-        static void fromLayer(tTVPBaseBitmap *dst, const tTVPRect &rect, const iTVPBaseBitmap *layer) {
-            submit(premultiply(), dst, rect, layer, rectTriangles(rect, 0, 0), 255);
-        }
-        static void toLayer(iTVPBaseBitmap *layer, const tTVPRect &rect, const tTVPBaseBitmap *src) {
-            static iTVPRenderMethod *method =
-                compile("EmoteToLayer",
-                        "void main() {\n"
-                        "    vec4 s = texture2D(tex0, v_texCoord0);\n"
-                        "    gl_FragColor = vec4(s.rgb / max(s.a, 0.001), s.a);\n"
-                        "}", 1, 0)->SetBlendFuncSeparate(kFuncAdd, kOne, kZero, kOne, kZero);
-            submit(method, layer, rect, src, rectTriangles(rect, 0, 0), 255);
         }
         // The same rectangle of another bitmap, pixel by pixel.
         static void copyPixels(iTVPBaseBitmap *dst, const tTVPRect &rect, const iTVPBaseBitmap *src) {

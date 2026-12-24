@@ -2325,9 +2325,12 @@ namespace motion::core {
                 c._playing = false;
                 c._parameters.clear();
                 c._parameter = nullptr;
+                c.detach();
                 if(c._nodes.size() > 1) ++_world->trees;
                 c._nodes.resize(1);
+                // Both names (+0x164, +0x168): else the same motion counts as given already when the layer shows it again.
                 c._motion.clear();
+                c._motionGiven.clear();
                 return;
             }
             const bool never = !c._updated; // 0x91
