@@ -19,8 +19,14 @@ NS_KRMOVIE_BEGIN
 
 TVPMoviePlayer::TVPMoviePlayer() { m_pPlayer = new BasePlayer(this); }
 
-TVPMoviePlayer::~TVPMoviePlayer() {
+void TVPMoviePlayer::StopPlayer() {
+    m_pictures.close(); // the decoder may wait for room there, and the player waits for the decoder
     delete m_pPlayer;
+    m_pPlayer = nullptr;
+}
+
+TVPMoviePlayer::~TVPMoviePlayer() {
+    StopPlayer();
     if(img_convert_ctx)
         sws_freeContext(img_convert_ctx), img_convert_ctx = nullptr;
 }
@@ -146,24 +152,12 @@ void TVPMoviePlayer::GetEnableVideoStreamNum(long *num) {
 
 int TVPMoviePlayer::WaitForBuffer(volatile std::atomic_bool &bStop,
                                   int timeout) {
-    int remainBuf = MAX_BUFFER_COUNT - m_usedPicture;
-    if(remainBuf > 0)
-        return remainBuf;
-    std::unique_lock<std::mutex> lk(m_mtxPicture);
-    while(!bStop && MAX_BUFFER_COUNT <= m_usedPicture && timeout > 0) {
-        timeout -= 10;
-        m_condPicture.wait_for(lk, std::chrono::milliseconds(10));
-    }
-    return MAX_BUFFER_COUNT - m_usedPicture - 1;
+    return m_pictures.waitForRoom(bStop, timeout);
 }
 
 void TVPMoviePlayer::Flush() {
-    std::unique_lock<std::mutex> lk(m_mtxPicture);
-    for(int i = 0; i < MAX_BUFFER_COUNT; ++i) {
-        m_picture[i].Clear();
-    }
+    m_pictures.flush();
     m_curpts = 0.0;
-    m_usedPicture = 0;
 }
 
 void TVPMoviePlayer::FrameMove() { m_pPlayer->FrameMove(); }
@@ -179,12 +173,9 @@ int TVPMoviePlayer::AddVideoPicture(DVDVideoPicture &pic, int index) {
     if(pic.pts == DVD_NOPTS_VALUE)
         return 0;
 
-    if(m_usedPicture >= MAX_BUFFER_COUNT) {
-        std::unique_lock<std::mutex> lk(m_mtxPicture);
-        m_condPicture.wait(lk);
-    }
-    if(m_usedPicture >= MAX_BUFFER_COUNT)
-        return -1;
+    const uint64_t epoch = m_pictures.epoch();
+    if(m_pictures.used() >= MAX_BUFFER_COUNT)
+        return -1; // the caller tries again until it is told to stop
 
     int width = pic.iWidth, height = pic.iHeight;
     // YUV data passthrough
@@ -206,20 +197,16 @@ int TVPMoviePlayer::AddVideoPicture(DVDVideoPicture &pic, int index) {
         }
     }
 
-    {
-        std::lock_guard<std::mutex> lk(m_mtxPicture);
-        BitmapPicture &picbuf =
-            m_picture[(m_curPicture + m_usedPicture) & (MAX_BUFFER_COUNT - 1)];
-        picbuf.Clear();
-        picbuf.width = width;
-        picbuf.height = height;
-        for(int i = 0; i < sizeof(yuvdata) / sizeof(yuvdata[0]); ++i) {
-            picbuf.yuv[i] = yuvdata[i];
-        }
-        picbuf.pts = pic.pts / DVD_TIME_BASE;
-        ++m_usedPicture;
-        return MAX_BUFFER_COUNT - m_usedPicture;
+    BitmapPicture picbuf;
+    picbuf.width = width;
+    picbuf.height = height;
+    for(int i = 0; i < sizeof(yuvdata) / sizeof(yuvdata[0]); ++i) {
+        picbuf.yuv[i] = yuvdata[i];
     }
+    picbuf.pts = pic.pts / DVD_TIME_BASE;
+    // An old one counts as shown: with -1 it would be sent again.
+    const int room = m_pictures.push(picbuf, epoch);
+    return room == m_pictures.kOld ? 0 : room;
 
     // 	const static std::string sckey("present");
     // 	m_pRootNode->scheduleOnce(std::bind(&PlayerOverlay::PresentPicture,
@@ -237,18 +224,14 @@ void VideoPresentOverlay::ClearNode() {
 // Replace VideoPresentOverlay::PresentPicture with stub
 void VideoPresentOverlay::PresentPicture(float dt) {
     BitmapPicture pic;
-    {
-        std::unique_lock<std::mutex> lk(m_mtxPicture);
-        if(m_usedPicture <= 0)
-            return;
-        do {
-            m_picture[m_curPicture].swap(pic);
-            --m_usedPicture;
-            if(++m_curPicture >= MAX_BUFFER_COUNT)
-                m_curPicture = 0;
-        } while(m_usedPicture > 0 && m_curpts >= m_picture[m_curPicture].pts);
-        assert(m_usedPicture >= 0);
-        m_condPicture.notify_all();
+    if(!m_pictures.pop(pic))
+        return;
+    const auto due = [this] {
+        bool is = false;
+        m_pictures.peek([&](const BitmapPicture &next) { is = m_curpts >= next.pts; });
+        return is;
+    };
+    while(due() && m_pictures.pop(pic)) {
     }
     FrameMove();
     if(!pic.rgba) {
@@ -268,8 +251,7 @@ void KRMovie::VideoPresentOverlay::Stop() {
 
 MoviePlayerOverlay::~MoviePlayerOverlay() {
     assert(std::this_thread::get_id() == TVPMainThreadID);
-    delete m_pPlayer;
-    m_pPlayer = nullptr;
+    StopPlayer();
 }
 
 // Replace MoviePlayerOverlay::SetWindow with stub
@@ -313,6 +295,8 @@ void VideoPresentOverlay::BitmapPicture::swap(BitmapPicture &r) {
     std::swap(data, r.data);
     std::swap(width, r.width);
     std::swap(height, r.height);
+    std::swap(pts, r.pts);
+    std::swap(fmt, r.fmt);
 }
 
 void TVPMoviePlayer::BitmapPicture::Clear() {

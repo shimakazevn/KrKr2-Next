@@ -4,6 +4,7 @@
 #include "VideoPlayer.h"
 #include "krmovie.h"
 #include "ComplexRect.h"
+#include "PictureGate.h"
 
 struct SwsContext;
 
@@ -212,10 +213,9 @@ protected:
         void Clear();
     };
 
-    BitmapPicture m_picture[MAX_BUFFER_COUNT];
-    int m_curPicture = 0, m_usedPicture = 0;
-    std::mutex m_mtxPicture;
-    std::condition_variable m_condPicture;
+    PictureGate<BitmapPicture, MAX_BUFFER_COUNT> m_pictures;
+    // Ends the threads of the player. For the destructors of what they call back, before anything of it is gone.
+    void StopPlayer();
     struct SwsContext *img_convert_ctx = nullptr;
     double m_curpts = 0;
 };

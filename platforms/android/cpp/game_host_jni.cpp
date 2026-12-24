@@ -13,7 +13,8 @@
 #include "engine_api.h"
 #include "engine_options.h"
 
-void krkr_SetSurface(JNIEnv* env, jobject surface, jint width, jint height);
+jlong krkr_SetSurface(JNIEnv* env, jobject surface, jint width, jint height);
+void krkr_DropSurface(jlong number);
 void krkr_SetApplicationContext(JNIEnv* env, jobject context);
 
 namespace {
@@ -95,11 +96,16 @@ HOST_METHOD(void, setPaused)(JNIEnv*, jobject, jboolean paused) {
     }
 }
 
-HOST_METHOD(void, setSurface)(JNIEnv* env, jobject, jobject surface, jint width, jint height) {
-    krkr_SetSurface(env, surface, width, height);
+HOST_METHOD(jlong, setSurface)(JNIEnv* env, jobject, jobject surface, jint width, jint height) {
+    const jlong number = krkr_SetSurface(env, surface, width, height);
     if (surface && g_engine) {
         engine_set_surface_size(g_engine, static_cast<uint32_t>(width), static_cast<uint32_t>(height));
     }
+    return number;
+}
+
+HOST_METHOD(void, dropSurface)(JNIEnv*, jobject, jlong number) {
+    krkr_DropSurface(number);
 }
 
 HOST_METHOD(void, input)(JNIEnv*, jobject, jint type, jint pointer, jfloat x, jfloat y, jfloat dx,

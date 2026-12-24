@@ -34,6 +34,7 @@ import kotlin.concurrent.thread
 /** Opens the game right away and lets the engine draw straight into the window. */
 class MaitetsuActivity : KR2Activity(), SurfaceHolder.Callback, Choreographer.FrameCallback {
     private lateinit var surfaceView: SurfaceView
+    private var surfaceNumber = 0L
     private lateinit var progress: ProgressBar
     private var dialog: AlertDialog? = null
     private var width = 0
@@ -118,14 +119,16 @@ class MaitetsuActivity : KR2Activity(), SurfaceHolder.Callback, Choreographer.Fr
         width = w
         height = h
         hasSurface = true
-        EngineHost.setSurface(holder.surface, w, h)
+        surfaceNumber = EngineHost.setSurface(holder.surface, w, h)
         update()
     }
 
     override fun surfaceDestroyed(holder: SurfaceHolder) {
         hasSurface = false
         stopFrames()
-        EngineHost.setSurface(null, 0, 0)
+        // An activity that comes after this one may have given its own already.
+        EngineHost.dropSurface(surfaceNumber)
+        surfaceNumber = 0L
     }
 
     // --- Start

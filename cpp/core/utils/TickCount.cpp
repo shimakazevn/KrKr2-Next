@@ -16,6 +16,15 @@
 #include "ThreadIntf.h"
 
 #define DWORD uint32_t
+#include "PausableClock.h"
+//---------------------------------------------------------------------------
+static PausableClock &TVPGameClock() { // read before main() already
+    static PausableClock clock;
+    return clock;
+}
+tjs_uint32 TVPGetRoughTickCount32() { return TVPGameClock().read(TVPGetSystemTickCount32); }
+void TVPSuspendTickCount() { TVPGameClock().stop(TVPGetSystemTickCount32); }
+void TVPResumeTickCount() { TVPGameClock().go(TVPGetSystemTickCount32); }
 //---------------------------------------------------------------------------
 // 64bit may enough to hold usual time count.
 // ( 32bit is clearly insufficient )

@@ -17,6 +17,14 @@
 TJS_EXP_FUNC_DEF(tjs_uint64, TVPGetTickCount, ());
 
 extern tjs_uint32 TVPGetRoughTickCount32();
+// the clock of the game: every reader goes through here, so that all of it stands still together
+// while the app is in the background
+
+extern void TVPSuspendTickCount();
+extern void TVPResumeTickCount();
+
+extern tjs_uint32 TVPGetSystemTickCount32();
+// the clock of the system, from the platform
 
 extern void TVPStartTickCount();
 // this must be called before TVPGetTickCount(), in main thread.

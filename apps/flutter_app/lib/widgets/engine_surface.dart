@@ -1,7 +1,7 @@
 import 'dart:async';
-import 'dart:io';
 import 'dart:ui' as ui;
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
@@ -30,6 +30,39 @@ enum EngineSurfaceMode {
 
   /// Pure software decoding via RawImage (slowest, always works).
   software,
+}
+
+enum _TargetKind { ioSurface, surfaceTexture, pixels }
+
+/// A texture of Flutter that the engine shows its picture in. It knows the
+/// bridge that made it: only that one can take it back.
+class _RenderTarget {
+  const _RenderTarget(this.kind, this.bridge, this.textureId);
+
+  final _TargetKind kind;
+  final EngineBridge bridge;
+  final int textureId;
+
+  /// The engine draws into it by itself, no pixels go through Dart.
+  bool get zeroCopy => kind != _TargetKind.pixels;
+
+  Future<void> dispose() async {
+    switch (kind) {
+      case _TargetKind.ioSurface:
+        try {
+          await bridge.engineSetRenderTargetIOSurface(
+            iosurfaceId: 0,
+            width: 0,
+            height: 0,
+          );
+        } catch (_) {} // the engine is gone already
+        await bridge.disposeIOSurfaceTexture(textureId: textureId);
+      case _TargetKind.surfaceTexture:
+        await bridge.disposeSurfaceTexture(textureId: textureId);
+      case _TargetKind.pixels:
+        await bridge.disposeTexture(textureId: textureId);
+    }
+  }
 }
 
 class EngineSurface extends StatefulWidget {
@@ -62,27 +95,40 @@ class EngineSurfaceState extends State<EngineSurface> {
   final FocusNode _focusNode = FocusNode(debugLabel: 'engine-surface-focus');
   bool _vsyncScheduled = false;
   bool _frameInFlight = false;
-  bool _textureInitInFlight = false;
   ui.Image? _frameImage;
   int _lastFrameSerial = -1;
-  int _surfaceWidth = 0;
+  int _surfaceWidth = 0; // what the layout wants
   int _surfaceHeight = 0;
-  int _frameWidth = 0;
+  int _engineWidth = 0; // what the engine knows
+  int _engineHeight = 0;
+  int _frameWidth = 0; // what the target has
   int _frameHeight = 0;
   double _devicePixelRatio = 1.0;
 
-  // Legacy texture mode
-  int? _textureId;
+  // Everything that waits for an answer takes the number along. An answer to
+  // an older one belongs to nobody: what came with it is given back.
+  int _epoch = 0;
+  _RenderTarget? _target;
+  bool _withoutTarget = false; // there is none to be had, so RawImage
+  bool _settling = false;
 
-  // IOSurface zero-copy mode (macOS)
-  int? _ioSurfaceTextureId;
-  // ignore: unused_field
-  int? _ioSurfaceId;
-  bool _ioSurfaceInitInFlight = false;
+  // One engine, one target: making and taking back happen one after the
+  // other, also when the widget of the next page is there already.
+  static Future<void>? _targetWork; // the last one that is not done yet
 
-  // SurfaceTexture zero-copy mode (Android)
-  int? _surfaceTextureId;
-  bool _surfaceTextureInitInFlight = false;
+  static Future<T> _inTurn<T>(Future<T> Function() work) {
+    final Future<void>? before = _targetWork;
+    final Future<T> result = before == null
+        ? work()
+        : before.then((_) => work());
+    late final Future<void> mine;
+    mine = result.then<void>((_) {}, onError: (_) {}).whenComplete(() {
+      if (identical(_targetWork, mine)) _targetWork = null;
+    });
+    _targetWork = mine;
+    return result;
+  }
+
   Size _lastRequestedLogicalSize = Size.zero;
   double _lastRequestedDpr = 1.0;
   EngineInputEventData? _pendingPointerMoveEvent;
@@ -97,12 +143,11 @@ class EngineSurfaceState extends State<EngineSurface> {
   @override
   void didUpdateWidget(covariant EngineSurface oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.bridge != widget.bridge) {
-      unawaited(_disposeAllTextures());
+    if (oldWidget.bridge != widget.bridge ||
+        oldWidget.surfaceMode != widget.surfaceMode) {
+      _retireTarget();
     }
-    if (oldWidget.surfaceMode != widget.surfaceMode) {
-      unawaited(_disposeAllTextures());
-    }
+    unawaited(_settle());
     if (oldWidget.active != widget.active ||
         oldWidget.bridge != widget.bridge ||
         oldWidget.surfaceMode != widget.surfaceMode ||
@@ -116,15 +161,24 @@ class EngineSurfaceState extends State<EngineSurface> {
     // _vsyncScheduled will simply be ignored once disposed.
     _vsyncScheduled = false;
     _frameImage?.dispose();
-    unawaited(_disposeAllTextures());
+    _frameImage = null;
+    _retireTarget();
     _focusNode.dispose();
     super.dispose();
   }
 
-  Future<void> _disposeAllTextures() async {
-    await _disposeTexture();
-    await _disposeIOSurfaceTexture();
-    await _disposeSurfaceTexture();
+  /// What is there now, and what is still being made, is not for us any more.
+  void _retireTarget() {
+    _epoch++;
+    _engineWidth = _engineHeight = 0;
+    _withoutTarget = false;
+    final _RenderTarget? target = _target;
+    _target = null;
+    if (target != null) _giveBack(target);
+  }
+
+  void _giveBack(_RenderTarget target) {
+    unawaited(_inTurn(target.dispose).catchError((_) {}));
   }
 
   void _reconcilePolling() {
@@ -176,299 +230,185 @@ class EngineSurfaceState extends State<EngineSurface> {
       16384,
     );
 
-    if (width == _surfaceWidth && height == _surfaceHeight) {
-      await _ensureRenderTarget();
-      return;
-    }
-
     _surfaceWidth = width;
     _surfaceHeight = height;
-    final int result = await widget.bridge.engineSetSurfaceSize(
+    await _settle();
+  }
+
+  /// Brings the engine and the target to the size that the layout wants. Sizes
+  /// that come meanwhile are not queued, only the last one is done.
+  Future<void> _settle() async {
+    if (_settling) return;
+    _settling = true;
+    try {
+      while (mounted &&
+          widget.active &&
+          _surfaceWidth > 0 &&
+          _surfaceHeight > 0) {
+        final int epoch = _epoch;
+        final EngineBridge bridge = widget.bridge;
+        final int width = _surfaceWidth;
+        final int height = _surfaceHeight;
+
+        if (_engineWidth != width || _engineHeight != height) {
+          final int result = await bridge.engineSetSurfaceSize(
+            width: width,
+            height: height,
+          );
+          if (epoch != _epoch) continue;
+          if (result != 0) {
+            _reportError(
+              'engine_set_surface_size failed: result=$result, error=${bridge.engineGetLastError()}',
+            );
+            return;
+          }
+          _engineWidth = width;
+          _engineHeight = height;
+          widget.onLog?.call(
+            'surface resized: ${width}x$height (dpr=${_devicePixelRatio.toStringAsFixed(2)})',
+          );
+          continue;
+        }
+
+        final _RenderTarget? target = _target;
+        if (target == null) {
+          if (_withoutTarget ||
+              widget.surfaceMode == EngineSurfaceMode.software) {
+            return;
+          }
+          final EngineSurfaceMode mode = widget.surfaceMode;
+          final _RenderTarget? made = await _inTurn(
+            // Its turn may come when nobody wants it any more.
+            () async => epoch == _epoch && mounted
+                ? _makeTarget(bridge, mode, width, height)
+                : null,
+          );
+          if (epoch != _epoch || !mounted) {
+            if (made != null) _giveBack(made);
+            continue;
+          }
+          if (made == null) {
+            _withoutTarget = true;
+            widget.onLog?.call('texture unavailable, fallback to software mode');
+            return;
+          }
+          final ui.Image? previousImage = _frameImage;
+          setState(() {
+            _target = made;
+            _frameImage = null;
+            _frameWidth = width;
+            _frameHeight = height;
+          });
+          previousImage?.dispose();
+          widget.onLog?.call(
+            '${made.kind.name} enabled (textureId=${made.textureId})',
+          );
+          continue;
+        }
+
+        if (target.zeroCopy &&
+            (_frameWidth != width || _frameHeight != height)) {
+          final bool done = await _inTurn(
+            () => _resizeTarget(target, width, height),
+          );
+          if (epoch != _epoch || !mounted) continue;
+          if (!done) {
+            _reportError('${target.kind.name} was not resized');
+            return;
+          }
+          setState(() {
+            _frameWidth = width;
+            _frameHeight = height;
+          });
+          widget.onLog?.call('${target.kind.name} resized: ${width}x$height');
+          continue;
+        }
+        return;
+      }
+    } catch (error) {
+      if (mounted) _reportError('surface setup failed: $error');
+    } finally {
+      _settling = false;
+    }
+  }
+
+  static Future<_RenderTarget?> _makeTarget(
+    EngineBridge bridge,
+    EngineSurfaceMode mode,
+    int width,
+    int height,
+  ) async {
+    if (mode == EngineSurfaceMode.gpuZeroCopy) {
+      if (defaultTargetPlatform == TargetPlatform.android) {
+        // The plugin hands the surface to the engine, which draws into it from
+        // its next frame on.
+        final Map<String, dynamic>? made = await bridge.createSurfaceTexture(
+          width: width,
+          height: height,
+        );
+        if (made != null) {
+          return _RenderTarget(
+            _TargetKind.surfaceTexture,
+            bridge,
+            made['textureId'] as int,
+          );
+        }
+      } else if (defaultTargetPlatform == TargetPlatform.macOS) {
+        final Map<String, dynamic>? made = await bridge.createIOSurfaceTexture(
+          width: width,
+          height: height,
+        );
+        if (made != null) {
+          final _RenderTarget target = _RenderTarget(
+            _TargetKind.ioSurface,
+            bridge,
+            made['textureId'] as int,
+          );
+          final int result = await bridge.engineSetRenderTargetIOSurface(
+            iosurfaceId: made['ioSurfaceID'] as int,
+            width: width,
+            height: height,
+          );
+          if (result == 0) return target;
+          await target.dispose();
+        }
+      }
+    }
+    final int? textureId = await bridge.createTexture(
       width: width,
       height: height,
     );
-    if (result != 0) {
-      _reportError(
-        'engine_set_surface_size failed: result=$result, error=${widget.bridge.engineGetLastError()}',
-      );
-      return;
-    }
-    widget.onLog?.call(
-      'surface resized: ${width}x$height (dpr=${_devicePixelRatio.toStringAsFixed(2)})',
-    );
-    await _ensureRenderTarget();
+    return textureId == null
+        ? null
+        : _RenderTarget(_TargetKind.pixels, bridge, textureId);
   }
 
-  Future<void> _ensureRenderTarget() async {
-    switch (widget.surfaceMode) {
-      case EngineSurfaceMode.gpuZeroCopy:
-        if (Platform.isAndroid) {
-          await _ensureSurfaceTexture();
-        } else if (Platform.isMacOS) {
-          await _ensureIOSurfaceTexture();
-        } else {
-          await _ensureTexture();
-        }
-        break;
-      case EngineSurfaceMode.texture:
-        await _ensureTexture();
-        break;
-      case EngineSurfaceMode.software:
-        // No texture needed
-        break;
+  static Future<bool> _resizeTarget(
+    _RenderTarget target,
+    int width,
+    int height,
+  ) async {
+    if (target.kind == _TargetKind.surfaceTexture) {
+      return await target.bridge.resizeSurfaceTexture(
+            textureId: target.textureId,
+            width: width,
+            height: height,
+          ) !=
+          null;
     }
-  }
-
-  // --- IOSurface zero-copy mode ---
-
-  Future<void> _ensureIOSurfaceTexture() async {
-    if (!widget.active ||
-        _ioSurfaceInitInFlight ||
-        _surfaceWidth <= 0 ||
-        _surfaceHeight <= 0) {
-      return;
-    }
-
-    // Check if we need to resize
-    if (_ioSurfaceTextureId != null) {
-      if (_frameWidth == _surfaceWidth && _frameHeight == _surfaceHeight) {
-        return; // Already at correct size
-      }
-      // Resize needed
-      _ioSurfaceInitInFlight = true;
-      try {
-        final result = await widget.bridge.resizeIOSurfaceTexture(
-          textureId: _ioSurfaceTextureId!,
-          width: _surfaceWidth,
-          height: _surfaceHeight,
+    final Map<String, dynamic>? result = await target.bridge
+        .resizeIOSurfaceTexture(
+          textureId: target.textureId,
+          width: width,
+          height: height,
         );
-        if (result != null && mounted) {
-          final int newIOSurfaceId = result['ioSurfaceID'] as int;
-          // Tell the engine about the new IOSurface
-          final int setResult = await widget.bridge
-              .engineSetRenderTargetIOSurface(
-                iosurfaceId: newIOSurfaceId,
-                width: _surfaceWidth,
-                height: _surfaceHeight,
-              );
-          if (setResult == 0) {
-            _ioSurfaceId = newIOSurfaceId;
-            _frameWidth = _surfaceWidth;
-            _frameHeight = _surfaceHeight;
-            widget.onLog?.call(
-              'IOSurface resized: ${_surfaceWidth}x$_surfaceHeight (iosurface=$newIOSurfaceId)',
-            );
-          } else {
-            _reportError(
-              'engine_set_render_target_iosurface failed after resize: $setResult',
-            );
-          }
-        }
-      } finally {
-        _ioSurfaceInitInFlight = false;
-      }
-      return;
-    }
-
-    _ioSurfaceInitInFlight = true;
-    try {
-      final result = await widget.bridge.createIOSurfaceTexture(
-        width: _surfaceWidth,
-        height: _surfaceHeight,
-      );
-
-      if (!mounted) return;
-      if (result == null) {
-        widget.onLog?.call(
-          'IOSurface texture unavailable, falling back to legacy texture mode',
-        );
-        // Fall back to legacy texture mode
-        await _ensureTexture();
-        return;
-      }
-
-      final int textureId = result['textureId'] as int;
-      final int ioSurfaceId = result['ioSurfaceID'] as int;
-
-      // Tell the C++ engine to render to this IOSurface
-      final int setResult = await widget.bridge.engineSetRenderTargetIOSurface(
-        iosurfaceId: ioSurfaceId,
-        width: _surfaceWidth,
-        height: _surfaceHeight,
-      );
-
-      if (setResult != 0) {
-        _reportError(
-          'engine_set_render_target_iosurface failed: $setResult, '
-          'error=${widget.bridge.engineGetLastError()}',
-        );
-        // Clean up and fall back
-        await widget.bridge.disposeIOSurfaceTexture(textureId: textureId);
-        await _ensureTexture();
-        return;
-      }
-
-      final ui.Image? previousImage = _frameImage;
-      setState(() {
-        _ioSurfaceTextureId = textureId;
-        _ioSurfaceId = ioSurfaceId;
-        _textureId = null; // Dispose legacy texture if any
-        _frameImage = null;
-        _frameWidth = _surfaceWidth;
-        _frameHeight = _surfaceHeight;
-      });
-      previousImage?.dispose();
-      widget.onLog?.call(
-        'IOSurface zero-copy mode enabled (textureId=$textureId, iosurface=$ioSurfaceId)',
-      );
-    } finally {
-      _ioSurfaceInitInFlight = false;
-    }
-  }
-
-  Future<void> _disposeIOSurfaceTexture() async {
-    final int? textureId = _ioSurfaceTextureId;
-    if (textureId == null) return;
-    _ioSurfaceTextureId = null;
-    _ioSurfaceId = null;
-    // Detach from engine
-    try {
-      await widget.bridge.engineSetRenderTargetIOSurface(
-        iosurfaceId: 0,
-        width: 0,
-        height: 0,
-      );
-    } catch (_) {}
-    await widget.bridge.disposeIOSurfaceTexture(textureId: textureId);
-  }
-
-  // --- SurfaceTexture zero-copy mode (Android) ---
-
-  Future<void> _ensureSurfaceTexture() async {
-    if (!widget.active ||
-        _surfaceTextureInitInFlight ||
-        _surfaceWidth <= 0 ||
-        _surfaceHeight <= 0) {
-      return;
-    }
-
-    // Check if we need to resize
-    if (_surfaceTextureId != null) {
-      if (_frameWidth == _surfaceWidth && _frameHeight == _surfaceHeight) {
-        return; // Already at correct size
-      }
-      // Resize needed
-      _surfaceTextureInitInFlight = true;
-      try {
-        final result = await widget.bridge.resizeSurfaceTexture(
-          textureId: _surfaceTextureId!,
-          width: _surfaceWidth,
-          height: _surfaceHeight,
-        );
-        if (result != null && mounted) {
-          _frameWidth = _surfaceWidth;
-          _frameHeight = _surfaceHeight;
-          widget.onLog?.call(
-            'SurfaceTexture resized: ${_surfaceWidth}x$_surfaceHeight',
-          );
-        }
-      } finally {
-        _surfaceTextureInitInFlight = false;
-      }
-      return;
-    }
-
-    _surfaceTextureInitInFlight = true;
-    try {
-      final result = await widget.bridge.createSurfaceTexture(
-        width: _surfaceWidth,
-        height: _surfaceHeight,
-      );
-
-      if (!mounted) return;
-      if (result == null) {
-        widget.onLog?.call(
-          'SurfaceTexture unavailable, falling back to legacy texture mode',
-        );
-        await _ensureTexture();
-        return;
-      }
-
-      final int textureId = result['textureId'] as int;
-
-      // The SurfaceTexture/Surface is already passed to C++ via JNI
-      // in the Kotlin plugin's createSurfaceTexture method.
-      // The C++ engine_tick() will auto-detect the pending ANativeWindow
-      // and attach it as the EGL WindowSurface render target.
-
-      final ui.Image? previousImage = _frameImage;
-      setState(() {
-        _surfaceTextureId = textureId;
-        _textureId = null; // Dispose legacy texture if any
-        _frameImage = null;
-        _frameWidth = _surfaceWidth;
-        _frameHeight = _surfaceHeight;
-      });
-      previousImage?.dispose();
-      widget.onLog?.call(
-        'SurfaceTexture zero-copy mode enabled (textureId=$textureId)',
-      );
-    } finally {
-      _surfaceTextureInitInFlight = false;
-    }
-  }
-
-  Future<void> _disposeSurfaceTexture() async {
-    final int? textureId = _surfaceTextureId;
-    if (textureId == null) return;
-    _surfaceTextureId = null;
-    await widget.bridge.disposeSurfaceTexture(textureId: textureId);
-  }
-
-  // --- Legacy texture mode ---
-
-  Future<void> _ensureTexture() async {
-    if (!widget.active || _textureInitInFlight || _textureId != null) {
-      return;
-    }
-
-    _textureInitInFlight = true;
-    try {
-      final int? textureId = await widget.bridge.createTexture(
-        width: _surfaceWidth > 0 ? _surfaceWidth : 1,
-        height: _surfaceHeight > 0 ? _surfaceHeight : 1,
-      );
-
-      if (!mounted) {
-        if (textureId != null) {
-          await widget.bridge.disposeTexture(textureId: textureId);
-        }
-        return;
-      }
-      if (textureId == null) {
-        widget.onLog?.call('texture unavailable, fallback to software mode');
-        return;
-      }
-
-      final ui.Image? previousImage = _frameImage;
-      setState(() {
-        _textureId = textureId;
-        _frameImage = null;
-      });
-      previousImage?.dispose();
-      widget.onLog?.call('texture mode enabled (id=$textureId)');
-    } finally {
-      _textureInitInFlight = false;
-    }
-  }
-
-  Future<void> _disposeTexture() async {
-    final int? textureId = _textureId;
-    if (textureId == null) {
-      return;
-    }
-    _textureId = null;
-    await widget.bridge.disposeTexture(textureId: textureId);
+    return result != null &&
+        await target.bridge.engineSetRenderTargetIOSurface(
+              iosurfaceId: result['ioSurfaceID'] as int,
+              width: width,
+              height: height,
+            ) ==
+            0;
   }
 
   // --- Frame polling ---
@@ -479,29 +419,28 @@ class EngineSurfaceState extends State<EngineSurface> {
     }
 
     _frameInFlight = true;
+    final int epoch = _epoch;
+    final EngineBridge bridge = widget.bridge;
     try {
       // IOSurface/SurfaceTexture zero-copy mode: just notify Flutter, no pixel transfer
-      if (_ioSurfaceTextureId != null || _surfaceTextureId != null) {
+      final _RenderTarget? shown = _target;
+      if (shown != null && shown.zeroCopy) {
         // When the caller already checked the flag (external tick-driven
         // mode), use that value directly to avoid the double-read problem.
         // engineGetFrameRenderedFlag resets the flag on read, so a second
         // read would always return false.
         final bool rendered =
             externalRendered ??
-            await widget.bridge.engineGetFrameRenderedFlag();
-        if (rendered && mounted) {
-          final int activeZeroCopyTextureId =
-              _ioSurfaceTextureId ?? _surfaceTextureId!;
-          await widget.bridge.notifyFrameAvailable(
-            textureId: activeZeroCopyTextureId,
-          );
+            await bridge.engineGetFrameRenderedFlag();
+        if (rendered && epoch == _epoch) {
+          await bridge.notifyFrameAvailable(textureId: shown.textureId);
         }
         return;
       }
 
       // Legacy path: read pixels
-      final EngineFrameData? frameData = await widget.bridge.engineReadFrame();
-      if (frameData == null) {
+      final EngineFrameData? frameData = await bridge.engineReadFrame();
+      if (frameData == null || !mounted || epoch != _epoch) {
         return;
       }
       final EngineFrameInfo frameInfo = frameData.info;
@@ -523,22 +462,25 @@ class EngineSurfaceState extends State<EngineSurface> {
         return;
       }
 
-      final int? textureId = _textureId;
-      if (textureId != null) {
-        final bool updated = await widget.bridge.updateTextureRgba(
-          textureId: textureId,
+      final _RenderTarget? target = _target;
+      if (target != null) {
+        final bool updated = await bridge.updateTextureRgba(
+          textureId: target.textureId,
           rgba: rgbaData,
           width: frameInfo.width,
           height: frameInfo.height,
           rowBytes: frameInfo.strideBytes,
         );
+        if (!mounted || epoch != _epoch) return;
         if (!updated) {
           _reportError(
             'updateTextureRgba failed, fallback to software mode: '
-            '${widget.bridge.engineGetLastError()}',
+            '${bridge.engineGetLastError()}',
           );
-          await _disposeTexture();
-        } else if (mounted) {
+          _target = null;
+          _withoutTarget = true;
+          _giveBack(target);
+        } else {
           setState(() {
             _frameWidth = frameInfo.width;
             _frameHeight = frameInfo.height;
@@ -555,7 +497,7 @@ class EngineSurfaceState extends State<EngineSurface> {
         rowBytes: frameInfo.strideBytes,
       );
 
-      if (!mounted) {
+      if (!mounted || epoch != _epoch) {
         nextImage.dispose();
         return;
       }
@@ -769,8 +711,7 @@ class EngineSurfaceState extends State<EngineSurface> {
 
   @override
   Widget build(BuildContext context) {
-    final int? activeTextureId =
-        _ioSurfaceTextureId ?? _surfaceTextureId ?? _textureId;
+    final int? activeTextureId = _target?.textureId;
 
     return LayoutBuilder(
       builder: (BuildContext context, BoxConstraints constraints) {

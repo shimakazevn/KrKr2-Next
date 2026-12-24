@@ -8,6 +8,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../engine/app_presence.dart';
 import '../engine/engine_bridge.dart';
 import '../engine/flutter_engine_bridge_adapter.dart';
 import '../constants/prefs_keys.dart';
@@ -51,14 +52,15 @@ class _GamePageState extends State<GamePage> with WidgetsBindingObserver {
   Ticker? _ticker;
   bool _tickInFlight = false;
   bool _isTicking = false;
-  bool _autoPausedByLifecycle = false;
   bool _resumeTickAfterLifecycle = false;
-  bool _lifecycleTransitionInFlight = false;
+  late final AppPresence _presence = AppPresence(
+    leave: _leaveForLifecycle,
+    comeBack: _comeBackForLifecycle,
+  );
 
-  /// When true, a resume was requested while a pause transition was
-  /// still in flight. The pause handler checks this on completion and
-  /// triggers a resume automatically.
-  bool _pendingLifecycleResumed = false;
+  /// Goes up with every start and at the end. A start that waited for
+  /// something meanwhile sees that it is an old one, and stops.
+  int _startEpoch = 0;
 
   // Frame rate
   int _targetFps = PrefsKeys.defaultFps;
@@ -197,6 +199,8 @@ class _GamePageState extends State<GamePage> with WidgetsBindingObserver {
     if (widget.gameManager != null) {
       unawaited(_finalizePlaySession());
     }
+    _startEpoch++;
+    _presence.close();
     _stopStartupPolling();
     _stopMemoryStatsPolling();
     _bootLogScrollController.dispose();
@@ -214,7 +218,7 @@ class _GamePageState extends State<GamePage> with WidgetsBindingObserver {
   void didChangeAppLifecycleState(AppLifecycleState state) {
     switch (state) {
       case AppLifecycleState.resumed:
-        unawaited(_resumeForLifecycle());
+        _presence.ask(inFront: true);
         break;
       case AppLifecycleState.hidden:
       case AppLifecycleState.paused:
@@ -222,7 +226,7 @@ class _GamePageState extends State<GamePage> with WidgetsBindingObserver {
         // On macOS desktop, switching windows only triggers 'inactive',
         // which should NOT pause the engine — the window is still
         // partially visible and the user expects the game to keep running.
-        unawaited(_pauseForLifecycle());
+        _presence.ask(inFront: false);
         break;
       case AppLifecycleState.inactive:
         // On mobile, 'inactive' precedes 'hidden'/'paused' so we let those
@@ -356,8 +360,14 @@ class _GamePageState extends State<GamePage> with WidgetsBindingObserver {
   }
 
   Future<void> _autoStart() async {
+    final int epoch = ++_startEpoch;
+    final EngineBridge bridge = _bridge;
+    bool isOld() => !mounted || epoch != _startEpoch;
+    _presence.reset();
+
     if (Platform.isAndroid) {
       final granted = await _ensureAndroidAllFilesAccess();
+      if (isOld()) return;
       if (!granted) {
         _fail(
           'All files access is required on Android. '
@@ -373,12 +383,14 @@ class _GamePageState extends State<GamePage> with WidgetsBindingObserver {
     // Yield to let the UI paint the current log state before the
     // synchronous FFI call blocks the main thread.
     await Future<void>.delayed(Duration.zero);
+    if (isOld()) return;
 
-    final int createResult = await _bridge.engineCreate();
+    final int createResult = await bridge.engineCreate();
+    if (isOld()) return;
     if (createResult != _engineResultOk) {
       _fail(
         'engine_create failed: result=$createResult, '
-        'error=${_bridge.engineGetLastError()}',
+        'error=${bridge.engineGetLastError()}',
       );
       return;
     }
@@ -386,10 +398,11 @@ class _GamePageState extends State<GamePage> with WidgetsBindingObserver {
 
     // Set renderer pipeline (opengl / software) before opening the game
     final prefs = await SharedPreferences.getInstance();
+    if (isOld()) return;
     final renderer =
         prefs.getString(PrefsKeys.renderer) ?? PrefsKeys.rendererOpengl;
     _log('Setting renderer=$renderer');
-    await _bridge.engineSetOption(
+    await bridge.engineSetOption(
       key: PrefsKeys.optionRenderer,
       value: renderer,
     );
@@ -399,7 +412,7 @@ class _GamePageState extends State<GamePage> with WidgetsBindingObserver {
       final angleBackend =
           prefs.getString(PrefsKeys.angleBackend) ?? PrefsKeys.angleBackendGles;
       _log('Setting angle_backend=$angleBackend');
-      await _bridge.engineSetOption(
+      await bridge.engineSetOption(
         key: PrefsKeys.optionAngleBackend,
         value: angleBackend,
       );
@@ -407,13 +420,14 @@ class _GamePageState extends State<GamePage> with WidgetsBindingObserver {
 
     await _applyMemoryGovernorOptions();
 
-    if (!mounted) return;
+    if (isOld()) return;
     setState(() => _phase = _EnginePhase.opening);
     _stopStartupPolling();
     var normalizedGamePath = _normalizeGamePath(widget.gamePath);
     // On Android, auto-detect if the user selected the data/ folder
     // itself and step up to the real game root.
     normalizedGamePath = await _adjustGamePathForAndroid(normalizedGamePath);
+    if (isOld()) return;
     
     // AUTO-MOUNT data.xp3 if the user selected a directory that contains data.xp3 but no startup.tjs
     final hasStartup = File('$normalizedGamePath/startup.tjs').existsSync() ||
@@ -430,6 +444,7 @@ class _GamePageState extends State<GamePage> with WidgetsBindingObserver {
     _log('Starting application — this may take a moment...');
 
     final preflightError = await _preflightGamePath(normalizedGamePath);
+    if (isOld()) return;
     if (preflightError != null) {
       _fail(preflightError);
       return;
@@ -437,14 +452,16 @@ class _GamePageState extends State<GamePage> with WidgetsBindingObserver {
 
     // Yield once so opening logs are painted before the async start call.
     await Future<void>.delayed(Duration.zero);
+    if (isOld()) return;
 
-    final int openResult = await _bridge.engineOpenGameAsync(
+    final int openResult = await bridge.engineOpenGameAsync(
       normalizedGamePath,
     );
+    if (isOld()) return;
     if (openResult != _engineResultOk) {
       _fail(
         'engine_open_game_async failed: result=$openResult, '
-        'error=${_bridge.engineGetLastError()}',
+        'error=${bridge.engineGetLastError()}',
       );
       return;
     }
@@ -618,6 +635,7 @@ class _GamePageState extends State<GamePage> with WidgetsBindingObserver {
 
   void _startStartupPolling() {
     _stopStartupPolling();
+    final int epoch = _startEpoch;
     _startupPollTimer = Timer.periodic(const Duration(milliseconds: 100), (
       _,
     ) async {
@@ -632,7 +650,7 @@ class _GamePageState extends State<GamePage> with WidgetsBindingObserver {
       try {
         await _drainStartupLogs();
         final state = await _bridge.engineGetStartupState();
-        if (!mounted || state == null) {
+        if (!mounted || epoch != _startEpoch || state == null) {
           return;
         }
         switch (state) {
@@ -643,9 +661,11 @@ class _GamePageState extends State<GamePage> with WidgetsBindingObserver {
             _stopStartupPolling();
             _log('engine_open_game => OK');
             await _applyFpsLimit();
-            if (!mounted) return;
+            if (!mounted || epoch != _startEpoch) return;
             setState(() => _phase = _EnginePhase.running);
             _startTickLoop();
+            // The app may have gone away while the game was opening.
+            _presence.ready();
             return;
           case EngineStartupState.failed:
             _stopStartupPolling();
@@ -685,67 +705,27 @@ class _GamePageState extends State<GamePage> with WidgetsBindingObserver {
 
   // --- Lifecycle ---
 
-  Future<void> _pauseForLifecycle() async {
-    // If a resume comes while we are still pausing, record it so we
-    // can bounce back after the pause finishes.
-    if (_lifecycleTransitionInFlight) {
-      // Another transition is running — just clear the pending-resume
-      // flag; we want to stay paused.
-      _pendingLifecycleResumed = false;
-      return;
-    }
-    if (!mounted || _autoPausedByLifecycle || _phase != _EnginePhase.running) {
-      return;
-    }
-    _lifecycleTransitionInFlight = true;
-    _pendingLifecycleResumed = false;
+  Future<bool> _leaveForLifecycle() async {
+    if (_phase != _EnginePhase.running) return false;
     final bool wasTicking = _isTicking;
     if (wasTicking) _stopTickLoop();
-
-    try {
-      final int result = await _bridge.enginePause();
-      if (result == _engineResultOk && mounted) {
-        _autoPausedByLifecycle = true;
-        _resumeTickAfterLifecycle = wasTicking;
-        _log('Lifecycle paused');
-      }
-    } finally {
-      _lifecycleTransitionInFlight = false;
-    }
-
-    // If a resume was requested while the pause was in-flight, honour
-    // it now so the engine doesn't stay frozen.
-    if (_pendingLifecycleResumed && mounted) {
-      _pendingLifecycleResumed = false;
-      await _resumeForLifecycle();
-    }
+    final int result = await _bridge.enginePause();
+    if (result != _engineResultOk || !mounted) return false;
+    _resumeTickAfterLifecycle = wasTicking;
+    _log('Lifecycle paused');
+    return true;
   }
 
-  Future<void> _resumeForLifecycle() async {
-    // If a pause is still in-flight, record that we want to resume
-    // once it completes.
-    if (_lifecycleTransitionInFlight) {
-      _pendingLifecycleResumed = true;
-      return;
-    }
-    if (!mounted || !_autoPausedByLifecycle) {
-      return;
-    }
-    _lifecycleTransitionInFlight = true;
-    _pendingLifecycleResumed = false;
-
-    try {
-      final int result = await _bridge.engineResume();
-      if (result == _engineResultOk && mounted) {
-        final bool resumeTick = _resumeTickAfterLifecycle;
-        _autoPausedByLifecycle = false;
-        _resumeTickAfterLifecycle = false;
-        _log('Lifecycle resumed');
-        if (resumeTick) _startTickLoop();
-      }
-    } finally {
-      _lifecycleTransitionInFlight = false;
-    }
+  Future<bool> _comeBackForLifecycle() async {
+    if (_phase != _EnginePhase.running) return false;
+    // Paused by the player before the app went away: that stays.
+    if (!_resumeTickAfterLifecycle) return true;
+    final int result = await _bridge.engineResume();
+    if (result != _engineResultOk || !mounted) return false;
+    _resumeTickAfterLifecycle = false;
+    _log('Lifecycle resumed');
+    _startTickLoop();
+    return true;
   }
 
   // --- Settings ---

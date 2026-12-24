@@ -10,21 +10,17 @@ extern "C" {
 
 NS_KRMOVIE_BEGIN
 
-VideoPresentLayer::~VideoPresentLayer() { TVPRemoveContinuousEventHook(this); }
+VideoPresentLayer::~VideoPresentLayer() {
+    TVPRemoveContinuousEventHook(this);
+    StopPlayer(); // its threads call AddVideoPicture() of this class
+}
+
+MoviePlayerLayer::~MoviePlayerLayer() { StopPlayer(); } // and OnPlayEvent()
 
 tTVPBaseTexture *VideoPresentLayer::GetFrontBuffer() {
     BitmapPicture pic;
-    if(!m_usedPicture) {
+    if(!m_pictures.pop(pic)) {
         return nullptr;
-    }
-    {
-        std::lock_guard<std::mutex> lk(m_mtxPicture);
-        BitmapPicture &picbuf = m_picture[m_curPicture];
-        picbuf.swap(pic);
-        m_curPicture = (m_curPicture + 1) & (MAX_BUFFER_COUNT - 1);
-        --m_usedPicture;
-        assert(m_usedPicture >= 0);
-        m_condPicture.notify_all();
     }
     FrameMove();
     int n = m_nCurBmpBuff;
@@ -46,26 +42,13 @@ void VideoPresentLayer::SetVideoBuffer(tTVPBaseTexture *buff1,
 }
 
 void VideoPresentLayer::OnContinuousCallback(tjs_uint64 tick) {
-    if(!m_usedPicture)
+    if(!m_pictures.used() || !m_pPlayer)
         return;
-    double m_curpts = m_pPlayer->GetClock() / DVD_TIME_BASE;
-    {
-        std::lock_guard<std::mutex> lk(m_mtxPicture);
-        BitmapPicture &picbuf = m_picture[m_curPicture];
-        // check pts
-        if(picbuf.pts > m_curpts) { // present in future
-            return;
-        }
-    }
-#if 0
-        do { // skip frame
-            pic.Clear();
-            picbuf.swap(pic);
-            m_curPicture = (m_curPicture + 1) & (MAX_BUFFER_COUNT - 1);
-            --m_usedPicture;
-        } while (m_usedPicture > 0 && m_curpts >= m_picture[m_curPicture].pts);
-        assert(m_usedPicture >= 0);
-#endif
+    const double now = m_pPlayer->GetClock() / DVD_TIME_BASE;
+    bool due = false;
+    m_pictures.peek([&](const BitmapPicture &next) { due = next.pts <= now; });
+    if(!due) // present in future
+        return;
     OnPlayEvent(KRMovieEvent::Update, nullptr);
 }
 
@@ -76,12 +59,9 @@ int VideoPresentLayer::AddVideoPicture(DVDVideoPicture &pic, int index) {
     if(pic.pts == DVD_NOPTS_VALUE)
         return 0;
 
-    if(m_usedPicture >= MAX_BUFFER_COUNT) {
-        std::unique_lock<std::mutex> lk(m_mtxPicture);
-        m_condPicture.wait(lk);
-    }
-    if(m_usedPicture >= MAX_BUFFER_COUNT)
-        return -1;
+    const uint64_t epoch = m_pictures.epoch();
+    if(m_pictures.used() >= MAX_BUFFER_COUNT)
+        return -1; // the caller tries again until it is told to stop
 
     int width = pic.iWidth, height = pic.iHeight;
 
@@ -96,19 +76,14 @@ int VideoPresentLayer::AddVideoPicture(DVDVideoPicture &pic, int index) {
     int processed = sws_scale(img_convert_ctx, pic.data, pic.iLineSize, 0,
                               pic.iHeight, &data, &datasize);
 
-    {
-        std::lock_guard<std::mutex> lk(m_mtxPicture);
-        BitmapPicture &picbuf =
-            m_picture[(m_curPicture + m_usedPicture) & (MAX_BUFFER_COUNT - 1)];
-        picbuf.Clear();
-        picbuf.width = width;
-        picbuf.height = height;
-        picbuf.data[0] = data;
-        picbuf.pts = pic.pts / DVD_TIME_BASE;
-        ++m_usedPicture;
-    }
-
-    return MAX_BUFFER_COUNT - m_usedPicture;
+    BitmapPicture picbuf;
+    picbuf.width = width;
+    picbuf.height = height;
+    picbuf.data[0] = data;
+    picbuf.pts = pic.pts / DVD_TIME_BASE;
+    // An old one counts as shown: with -1 it would be sent again.
+    const int room = m_pictures.push(picbuf, epoch);
+    return room == m_pictures.kOld ? 0 : room;
 }
 
 void MoviePlayerLayer::BuildGraph(tTJSNI_VideoOverlay *callbackwin,

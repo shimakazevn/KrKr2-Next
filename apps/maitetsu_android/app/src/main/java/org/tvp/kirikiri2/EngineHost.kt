@@ -28,7 +28,9 @@ object EngineHost {
     external fun tick(deltaMs: Int): Boolean
     external fun frameRendered(): Boolean
     external fun setPaused(paused: Boolean)
-    external fun setSurface(surface: Surface?, width: Int, height: Int)
+    /** The number that comes back takes this surface away again, and no other one. */
+    external fun setSurface(surface: Surface, width: Int, height: Int): Long
+    external fun dropSurface(number: Long)
     external fun input(type: Int, pointer: Int, x: Float, y: Float, dx: Float, dy: Float, timeMicros: Long)
     external fun lastError(): String
 }

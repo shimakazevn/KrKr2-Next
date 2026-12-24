@@ -14,6 +14,7 @@
 #include <android/native_window_jni.h>
 #include <mutex>
 #include "environ/android/KrkrJniHelper.h"
+#include "../../../bridge/engine_api/src/host_lifecycle.h"
 
 #define LOG_TAG "krkr2"
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, LOG_TAG, __VA_ARGS__)
@@ -72,18 +73,16 @@ jobject krkr_GetApplicationContext() {
     return g_app_context;
 }
 
-ANativeWindow* krkr_GetNativeWindow() {
+// The surface as it is at this moment, with its size and its number, or null. The caller releases it.
+ANativeWindow* krkr_AcquireSurface(uint32_t* width, uint32_t* height, uint32_t* generation) {
     std::lock_guard<std::mutex> lock(g_surface_mutex);
+    *width = g_surface_width;
+    *height = g_surface_height;
+    *generation = g_surface_generation;
     if (g_native_window) {
         ANativeWindow_acquire(g_native_window);
     }
     return g_native_window;
-}
-
-void krkr_GetSurfaceDimensions(uint32_t* out_width, uint32_t* out_height) {
-    std::lock_guard<std::mutex> lock(g_surface_mutex);
-    if (out_width) *out_width = g_surface_width;
-    if (out_height) *out_height = g_surface_height;
 }
 
 // ---------------------------------------------------------------------------
@@ -110,55 +109,75 @@ extern "C" JNIEXPORT jint JNI_OnLoad(JavaVM* vm, void* reserved) {
 // Sets the Android Surface (from SurfaceTexture) as the render target.
 // ---------------------------------------------------------------------------
 
-uint32_t krkr_GetSurfaceGeneration() {
-    std::lock_guard<std::mutex> lock(g_surface_mutex);
-    return g_surface_generation;
-}
-
-void krkr_SetSurface(JNIEnv* env, jobject surface, jint width, jint height) {
-    std::lock_guard<std::mutex> lock(g_surface_mutex);
-    ++g_surface_generation;
-
-    // Release previous window if any
+static void ReleaseWindowLocked() {
     if (g_native_window) {
         ANativeWindow_release(g_native_window);
         g_native_window = nullptr;
         g_surface_width = 0;
         g_surface_height = 0;
     }
+}
 
-    if (surface) {
+// Several widgets, activities or Flutter engines can come and go in any order, and there is one engine. What draws last owns the
+// screen; the others can no longer take it away.
+static krkr::host::SurfaceOwner& Owner() {
+    static krkr::host::SurfaceOwner owner;
+    return owner;
+}
+
+// Gives the surface to the engine. The number that comes back takes it away again.
+jlong krkr_SetSurface(JNIEnv* env, jobject surface, jint width, jint height) {
+    if (!surface) return 0;
+    return static_cast<jlong>(Owner().give([&] {
+        std::lock_guard<std::mutex> lock(g_surface_mutex);
+        ++g_surface_generation;
+        ReleaseWindowLocked();
         g_native_window = ANativeWindow_fromSurface(env, surface);
         if (g_native_window) {
             g_surface_width = static_cast<uint32_t>(width);
             g_surface_height = static_cast<uint32_t>(height);
-            LOGI("nativeSetSurface: ANativeWindow acquired (%dx%d)", width, height);
+            LOGI("krkr_SetSurface: ANativeWindow acquired (%dx%d)", width, height);
         } else {
-            LOGE("nativeSetSurface: ANativeWindow_fromSurface failed");
+            LOGE("krkr_SetSurface: ANativeWindow_fromSurface failed");
         }
-    } else {
-        LOGI("nativeSetSurface: Surface detached (null)");
-    }
+    }));
 }
 
-extern "C" JNIEXPORT void JNICALL
+void krkr_DropSurface(jlong number) {
+    const bool dropped = Owner().revoke(static_cast<uint64_t>(number), [] {
+        std::lock_guard<std::mutex> lock(g_surface_mutex);
+        ReleaseWindowLocked();
+    });
+    LOGI("krkr_DropSurface: %lld %s", static_cast<long long>(number), dropped ? "released" : "is not the owner, nothing to do");
+}
+
+// The size of the same surface, for an engine that has not taken it yet.
+void krkr_ResizeSurface(jlong number, jint width, jint height) {
+    if (width <= 0 || height <= 0) return;
+    Owner().use(static_cast<uint64_t>(number), [&] {
+        std::lock_guard<std::mutex> lock(g_surface_mutex);
+        if (!g_native_window) return;
+        g_surface_width = static_cast<uint32_t>(width);
+        g_surface_height = static_cast<uint32_t>(height);
+    });
+}
+
+extern "C" JNIEXPORT jlong JNICALL
 Java_org_github_krkr2_flutter_1engine_1bridge_FlutterEngineBridgePlugin_nativeSetSurface(
     JNIEnv* env, jobject /* thiz */, jobject surface, jint width, jint height) {
-    krkr_SetSurface(env, surface, width, height);
+    return krkr_SetSurface(env, surface, width, height);
 }
 
 extern "C" JNIEXPORT void JNICALL
-Java_org_github_krkr2_flutter_1engine_1bridge_FlutterEngineBridgePlugin_nativeDetachSurface(
-    JNIEnv* /* env */, jobject /* thiz */) {
+Java_org_github_krkr2_flutter_1engine_1bridge_FlutterEngineBridgePlugin_nativeResizeSurface(
+    JNIEnv* /* env */, jobject /* thiz */, jlong number, jint width, jint height) {
+    krkr_ResizeSurface(number, width, height);
+}
 
-    std::lock_guard<std::mutex> lock(g_surface_mutex);
-    if (g_native_window) {
-        ANativeWindow_release(g_native_window);
-        g_native_window = nullptr;
-        g_surface_width = 0;
-        g_surface_height = 0;
-        LOGI("nativeDetachSurface: ANativeWindow released");
-    }
+extern "C" JNIEXPORT void JNICALL
+Java_org_github_krkr2_flutter_1engine_1bridge_FlutterEngineBridgePlugin_nativeDropSurface(
+    JNIEnv* /* env */, jobject /* thiz */, jlong number) {
+    krkr_DropSurface(number);
 }
 
 // ---------------------------------------------------------------------------

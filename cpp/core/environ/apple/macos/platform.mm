@@ -327,7 +327,7 @@ int TVPShowSimpleInputBox(ttstr &text, const ttstr &caption,
     return 0;
 }
 
-tjs_uint32 TVPGetRoughTickCount32() {
+tjs_uint32 TVPGetSystemTickCount32() {
     tjs_uint32 uptime = 0;
     timespec on{};
     if(clock_gettime(CLOCK_MONOTONIC, &on) == 0)

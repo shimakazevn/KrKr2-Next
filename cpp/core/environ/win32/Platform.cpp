@@ -372,7 +372,7 @@ void TVPHideIME() {}
 
 void TVPRelinquishCPU() { Sleep(0); }
 
-tjs_uint32 TVPGetRoughTickCount32() { return timeGetTime(); }
+tjs_uint32 TVPGetSystemTickCount32() { return timeGetTime(); }
 
 void TVPPrintLog(const char *str) { printf("%s", str); }
 

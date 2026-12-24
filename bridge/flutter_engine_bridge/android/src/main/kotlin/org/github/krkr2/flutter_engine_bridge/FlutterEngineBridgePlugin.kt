@@ -37,6 +37,20 @@ class FlutterEngineBridgePlugin :
     // SurfaceTexture zero-copy textures (Android equivalent of IOSurface)
     private val surfaceTextures = mutableMapOf<Long, TextureRegistry.SurfaceTextureEntry>()
     private val surfaces = mutableMapOf<Long, Surface>()
+    private val surfaceNumbers = mutableMapOf<Long, Long>()
+
+    /** What this plugin has given to the engine for a texture, then the texture itself. Late or twice does no harm. */
+    private fun releaseSurfaceTexture(textureId: Long) {
+        surfaceNumbers.remove(textureId)?.let { number ->
+            try {
+                nativeDropSurface(number)
+            } catch (e: UnsatisfiedLinkError) {
+                Log.e("krkr2", "nativeDropSurface not available: ${e.message}")
+            }
+        }
+        surfaces.remove(textureId)?.release()
+        surfaceTextures.remove(textureId)?.release()
+    }
 
     // Legacy RGBA texture entries
     private val legacyTextures = mutableMapOf<Long, TextureRegistry.SurfaceTextureEntry>()
@@ -54,8 +68,10 @@ class FlutterEngineBridgePlugin :
     }
 
     // JNI bridge to C++ (krkr2_android.cpp)
-    private external fun nativeSetSurface(surface: Surface?, width: Int, height: Int)
-    private external fun nativeDetachSurface()
+    /** The number that comes back takes this surface away from the engine again, and no other one. */
+    private external fun nativeSetSurface(surface: Surface, width: Int, height: Int): Long
+    private external fun nativeResizeSurface(number: Long, width: Int, height: Int)
+    private external fun nativeDropSurface(number: Long)
     private external fun nativeSetApplicationContext(context: android.content.Context)
 
     override fun onAttachedToEngine(flutterPluginBinding: FlutterPlugin.FlutterPluginBinding) {
@@ -140,7 +156,7 @@ class FlutterEngineBridgePlugin :
 
                 // Pass the Surface to the C++ engine via JNI
                 try {
-                    nativeSetSurface(surface, width, height)
+                    surfaceNumbers[textureId] = nativeSetSurface(surface, width, height)
                     Log.i("krkr2", "plugin.nativeSetSurface: id=$textureId size=${width}x$height")
                 } catch (e: UnsatisfiedLinkError) {
                     android.util.Log.e("krkr2", "nativeSetSurface not available: ${e.message}")
@@ -174,6 +190,12 @@ class FlutterEngineBridgePlugin :
                     // sufficient; the EGL surface auto-adapts on next eglSwapBuffers.
                     // The C++ engine updates its stored dimensions via
                     // engineSetSurfaceSize() which is called before this method.
+                    // If it has not taken the surface yet, it finds this size with it.
+                    try {
+                        nativeResizeSurface(surfaceNumbers[textureId] ?: 0L, width, height)
+                    } catch (e: UnsatisfiedLinkError) {
+                        Log.e("krkr2", "nativeResizeSurface not available: ${e.message}")
+                    }
 
                     result.success(mapOf(
                         "textureId" to textureId,
@@ -192,16 +214,7 @@ class FlutterEngineBridgePlugin :
                     return
                 }
 
-                // Detach from the C++ engine
-                try {
-                    nativeDetachSurface()
-                    Log.i("krkr2", "plugin.nativeDetachSurface: id=$textureId")
-                } catch (e: UnsatisfiedLinkError) {
-                    android.util.Log.e("krkr2", "nativeDetachSurface not available: ${e.message}")
-                }
-
-                surfaces.remove(textureId)?.release()
-                surfaceTextures.remove(textureId)?.release()
+                releaseSurfaceTexture(textureId)
                 result.success(null)
             }
 
@@ -379,19 +392,9 @@ class FlutterEngineBridgePlugin :
         channel.setMethodCallHandler(null)
 
         // Clean up all textures
-        try {
-            nativeDetachSurface()
-        } catch (_: UnsatisfiedLinkError) {}
-
-        for ((_, surface) in surfaces) {
-            surface.release()
+        for (textureId in surfaceTextures.keys.toList()) {
+            releaseSurfaceTexture(textureId)
         }
-        surfaces.clear()
-
-        for ((_, entry) in surfaceTextures) {
-            entry.release()
-        }
-        surfaceTextures.clear()
 
         for ((_, entry) in legacyTextures) {
             entry.release()

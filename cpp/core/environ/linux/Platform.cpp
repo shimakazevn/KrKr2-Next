@@ -270,7 +270,7 @@ bool TVP_stat(const tjs_char *name, tTVP_stat &s) {
     return TVP_stat(ttstr{ name }.AsStdString().c_str(), s);
 }
 
-tjs_uint32 TVPGetRoughTickCount32() {
+tjs_uint32 TVPGetSystemTickCount32() {
     tjs_uint32 uptime = 0;
     struct timespec on;
     if(clock_gettime(CLOCK_MONOTONIC, &on) == 0)

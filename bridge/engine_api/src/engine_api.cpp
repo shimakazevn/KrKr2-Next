@@ -23,9 +23,7 @@
 #include <android/log.h>
 #include <android/native_window.h>
 // Defined in krkr2_android.cpp (C++ linkage)
-ANativeWindow* krkr_GetNativeWindow();
-void krkr_GetSurfaceDimensions(uint32_t*, uint32_t*);
-uint32_t krkr_GetSurfaceGeneration();
+ANativeWindow* krkr_AcquireSurface(uint32_t* width, uint32_t* height, uint32_t* generation);
 #endif
 #if !defined(__ANDROID__)
 #include <execinfo.h>
@@ -58,6 +56,8 @@ uint32_t krkr_GetSurfaceGeneration();
 #include <atomic>
 #include "psbfile/PSBMedia.h"
 #include "engine_options.h"
+#include "host_lifecycle.h"
+#include "TickCount.h"
 
 int TVPDrawSceneOnce(int interval);
 
@@ -98,7 +98,7 @@ struct engine_handle_s {
   std::mutex error_mutex;  // guards last_error (tick worker writes it
                            // without holding `mutex`)
   std::string last_error;
-  int state = 0;
+  std::atomic<int> state{0};  // the tick worker reads it, too
   std::thread::id owner_thread;
   bool runtime_owner = false;
   uint64_t tick_count = 0;
@@ -118,10 +118,8 @@ struct engine_handle_s {
   } tick_worker;
   std::atomic<bool> tick_stop{false};       // signal worker exit
   std::atomic<bool> tick_enabled{true};     // cleared while paused
-  std::atomic<bool> pause_pending{false};   // marshal OnDeactivate -> worker
-  std::atomic<bool> resume_pending{false};  // marshal OnActivate -> worker
-  std::atomic<uint32_t> pending_surface_w{0};
-  std::atomic<uint32_t> pending_surface_h{0};
+  krkr::host::Presence presence;            // what the host asks for, done
+  krkr::host::SizeRequest surface_size;     // by whoever runs the frames
   std::atomic<uint32_t> worker_last_result{
       0};  // latched result of the last worker frame (0 = OK)
 
@@ -692,14 +690,15 @@ engine_result_t OpenGameCore(engine_handle_t handle,
   }
 
   std::lock_guard<std::recursive_mutex> registry_guard(g_registry_mutex);
+  // From here on it runs, whoever asked for it.
+  g_runtime_started_once = true;
+  impl->runtime_owner = true;
   if (!IsHandleLiveLocked(handle)) {
+    // Destroyed meanwhile. engine_destroy waits for this thread and silences it.
     return ENGINE_RESULT_INVALID_STATE;
   }
 
   std::lock_guard<std::recursive_mutex> guard(impl->mutex);
-  if (impl->state == ToStateValue(EngineState::kDestroyed)) {
-    return ENGINE_RESULT_INVALID_STATE;
-  }
 
   if (g_runtime_startup_active && g_runtime_startup_owner == handle) {
     g_runtime_startup_active = false;
@@ -707,9 +706,6 @@ engine_result_t OpenGameCore(engine_handle_t handle,
   }
   g_runtime_active = true;
   g_runtime_owner = handle;
-  g_runtime_started_once = true;
-
-  impl->runtime_owner = true;
   impl->input.native_mouse_callbacks_disabled = true;
   impl->frame.width = 0;
   impl->frame.height = 0;
@@ -837,56 +833,64 @@ engine_result_t engine_destroy(engine_handle_t handle) {
   }
 
   engine_handle_s* impl = nullptr;
-  bool owned_runtime = false;
   std::thread startup_worker;
 
+  // 1. Nobody gets in any more. The caller is looked at first: a wrong one
+  // changes nothing.
   {
     std::lock_guard<std::recursive_mutex> registry_guard(g_registry_mutex);
     auto result = ValidateHandleLocked(handle, &impl);
     if (result != ENGINE_RESULT_OK) {
       return result;
     }
-
-    // Stop the tick worker BEFORE taking impl->mutex: the worker takes
-    // impl->mutex at frame boundaries, so joining while holding it
-    // would deadlock. StopTickWorker only uses tick_worker.mutex and
-    // atomics; join() waits for the in-flight frame to finish.
-    StopTickWorker(impl);
-    impl->tick_enabled.store(false);
-
-    std::lock_guard<std::recursive_mutex> guard(impl->mutex);
     result = ValidateHandleThreadLocked(impl);
     if (result != ENGINE_RESULT_OK) {
       return result;
     }
-
-    owned_runtime = (g_runtime_active && g_runtime_owner == handle);
-    if (owned_runtime) {
-      g_runtime_active = false;
-      g_runtime_owner = nullptr;
-      impl->runtime_owner = false;
-    }
-    if (g_runtime_startup_active && g_runtime_startup_owner == handle) {
-      g_runtime_startup_active = false;
-      g_runtime_startup_owner = nullptr;
-    }
-    startup_worker = DetachStartupWorker(impl);
-    SetStartupState(impl, ENGINE_STARTUP_STATE_IDLE);
-
     impl->state = ToStateValue(EngineState::kDestroyed);
-    ClearHandleErrorLocked(impl);
+    impl->tick_enabled.store(false);
     g_live_handles.erase(handle);
+    startup_worker = DetachStartupWorker(impl);
   }
 
+  // 2. The threads end, without a lock held here: both take the registry for
+  // what they log, and the worker takes impl->mutex between frames. The runtime
+  // still belongs to this handle, so nobody opens a game meanwhile.
+  StopTickWorker(impl);
   if (startup_worker.joinable()) {
     startup_worker.join();
   }
 
-  if (owned_runtime) {
-    try {
-      Application->OnDeactivate();
-    } catch (...) {
+  // 3. Then the runtime is given back.
+  bool owned_runtime = false;
+  {
+    std::lock_guard<std::recursive_mutex> registry_guard(g_registry_mutex);
+    std::lock_guard<std::recursive_mutex> guard(impl->mutex);
+    owned_runtime = impl->runtime_owner ||
+                    (g_runtime_active && g_runtime_owner == handle);
+    if (g_runtime_owner == handle) {
+      g_runtime_active = false;
+      g_runtime_owner = nullptr;
     }
+    if (g_runtime_startup_owner == handle) {
+      g_runtime_startup_active = false;
+      g_runtime_startup_owner = nullptr;
+    }
+    impl->runtime_owner = false;
+    SetStartupState(impl, ENGINE_STARTUP_STATE_IDLE);
+    ClearHandleErrorLocked(impl);
+  }
+
+  if (owned_runtime) {
+    // Silent, unless it is already. No scripts here: this is not their thread.
+    impl->presence.ask(false);
+    if (impl->presence.take() == krkr::host::Presence::Change::Leaves) {
+      try {
+        Application->OnDeactivate();
+      } catch (...) {
+      }
+    }
+    TVPResumeTickCount();  // threads that end now may wait by this clock
     Application->FilterUserMessage(
         [](std::vector<std::tuple<void*, int, tTVPApplication::tMsg>>& queue) {
           queue.clear();
@@ -1183,32 +1187,43 @@ static void SaveGameSystemVariables() {
   }
 }
 
-static void ApplyDeferredRequests(engine_handle_s* impl) {
-  if (impl->pause_pending.exchange(false)) {
-    try {
-      Application->OnDeactivate();
-    } catch (...) {
-    }
-    SaveGameSystemVariables();
-    {
-      std::lock_guard<std::recursive_mutex> guard(impl->mutex);
-      impl->input.active_pointer_ids.clear();
-      {
-        std::lock_guard<std::mutex> in_guard(impl->input.mutex);
-        impl->input.pending_events.clear();
+// The game leaves or comes back. On the thread that runs the frames. Its clock
+// stands still in between: timers, films, transitions and scripts that ask for
+// the time go on where they were, however long the app was away.
+static void LeaveOrReturn(engine_handle_s* impl) {
+  switch (impl->presence.take()) {
+    case krkr::host::Presence::Change::Leaves:
+      try {
+        Application->OnDeactivate();
+      } catch (...) {
       }
-      // engine_pause has set the state already. The host may have resumed since
-      // then, setting it here again would leave the game paused for good.
-    }
+      SaveGameSystemVariables();
+      TVPSuspendTickCount();
+      break;
+    case krkr::host::Presence::Change::Returns:
+      TVPResumeTickCount();
+      try {
+        Application->OnActivate();
+      } catch (...) {
+      }
+      break;
+    case krkr::host::Presence::Change::None:
+      break;
   }
-  if (impl->resume_pending.exchange(false)) {
-    try {
-      Application->OnActivate();
-    } catch (...) {
-    }
-  }
-  uint32_t w = impl->pending_surface_w.exchange(0);
-  uint32_t h = impl->pending_surface_h.exchange(0);
+}
+
+// What the fingers did before the app went away is over.
+static void ForgetInput(engine_handle_s* impl) {
+  std::lock_guard<std::mutex> guard(impl->input.mutex);
+  impl->input.active_pointer_ids.clear();
+  impl->input.pending_events.clear();
+}
+
+static void ApplyDeferredRequests(engine_handle_s* impl) {
+  LeaveOrReturn(impl);
+  const auto size = impl->surface_size.take();
+  const uint32_t w = size ? size->first : 0;
+  const uint32_t h = size ? size->second : 0;
   if (w > 0 && h > 0) {
     {
       std::lock_guard<std::mutex> frame_guard(impl->frame.mutex);
@@ -1286,11 +1301,9 @@ static engine_result_t EngineTickImpl(engine_handle_s* impl,
   // attach it as the EGL WindowSurface render target so that
   // eglSwapBuffers delivers frames to Flutter's SurfaceTexture.
   if (!impl->render.native_window_attached) {
-    const uint32_t generation = krkr_GetSurfaceGeneration();
-    ANativeWindow* pending_window = krkr_GetNativeWindow();
+    uint32_t win_w = 0, win_h = 0, generation = 0;
+    ANativeWindow* pending_window = krkr_AcquireSurface(&win_w, &win_h, &generation);
     if (pending_window) {
-      uint32_t win_w = 0, win_h = 0;
-      krkr_GetSurfaceDimensions(&win_w, &win_h);
       auto& egl = krkr::GetEngineEGLContext();
       if (win_w > 0 && win_h > 0) {
         bool attached = false;
@@ -1333,7 +1346,7 @@ static engine_result_t EngineTickImpl(engine_handle_s* impl,
         AndroidInfoLog("engine_tick: pending ANativeWindow but size is 0 (%ux%u)",
                        win_w, win_h);
       }
-      // Release the ref acquired by krkr_GetNativeWindow()
+      // Release the ref acquired by krkr_AcquireSurface()
       ANativeWindow_release(pending_window);
     } else if (impl->tick_count % 180 == 0) {
       AndroidInfoLog("engine_tick: waiting for ANativeWindow (tick=%llu)",
@@ -1342,9 +1355,9 @@ static engine_result_t EngineTickImpl(engine_handle_s* impl,
   } else {
     // Already attached — check if the JNI side has detached the window, or
     // replaced it while the engine was paused.
-    ANativeWindow* current_window = krkr_GetNativeWindow();
-    if (current_window &&
-        krkr_GetSurfaceGeneration() != impl->render.native_window_generation) {
+    uint32_t win_w = 0, win_h = 0, generation = 0;
+    ANativeWindow* current_window = krkr_AcquireSurface(&win_w, &win_h, &generation);
+    if (current_window && generation != impl->render.native_window_generation) {
       ANativeWindow_release(current_window);
       current_window = nullptr;
     }
@@ -1765,7 +1778,8 @@ engine_result_t engine_pause(engine_handle_t handle) {
   // on the worker thread, so lifecycle calls must run there too.
   if (impl->tick_worker.running) {
     impl->tick_enabled.store(false);
-    impl->pause_pending.store(true);
+    impl->presence.ask(false);
+    ForgetInput(impl);
     {
       // The host sends no more ticks now, so wake the worker for this one.
       std::lock_guard<std::mutex> lk(impl->tick_worker.mutex);
@@ -1779,10 +1793,9 @@ engine_result_t engine_pause(engine_handle_t handle) {
   }
 #endif
 
-  Application->OnDeactivate();
-  SaveGameSystemVariables();
-  impl->input.active_pointer_ids.clear();
-  impl->input.pending_events.clear();
+  impl->presence.ask(false);
+  LeaveOrReturn(impl);
+  ForgetInput(impl);
   impl->state = ToStateValue(EngineState::kPaused);
   ClearHandleErrorLocked(impl);
   SetThreadError(nullptr);
@@ -1826,14 +1839,15 @@ engine_result_t engine_resume(engine_handle_t handle) {
   if (impl->tick_worker.running) {
     impl->state = ToStateValue(EngineState::kOpened);
     impl->tick_enabled.store(true);
-    impl->resume_pending.store(true);
+    impl->presence.ask(true);
     ClearHandleErrorLocked(impl);
     SetThreadError(nullptr);
     return ENGINE_RESULT_OK;
   }
 #endif
 
-  Application->OnActivate();
+  impl->presence.ask(true);
+  LeaveOrReturn(impl);
   impl->state = ToStateValue(EngineState::kOpened);
   ClearHandleErrorLocked(impl);
   SetThreadError(nullptr);
@@ -1971,8 +1985,7 @@ engine_result_t engine_set_surface_size(engine_handle_t handle,
   // worker (applied at the next frame boundary) instead of touching EGL
   // / engine internals from the API thread.
   if (impl->tick_worker.running) {
-    impl->pending_surface_w.store(width);
-    impl->pending_surface_h.store(height);
+    impl->surface_size.ask(width, height);
     ClearHandleErrorLocked(impl);
     SetThreadError(nullptr);
     return ENGINE_RESULT_OK;

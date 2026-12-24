@@ -31,6 +31,8 @@ class MoviePlayerLayer : public VideoPresentLayer {
     tTJSNI_VideoOverlay *m_pCallbackWin = nullptr;
 
 public:
+    ~MoviePlayerLayer() override;
+
     void BuildGraph(tTJSNI_VideoOverlay *callbackwin, IStream *stream,
                     const tjs_char *streamname, const tjs_char *type,
                     uint64_t size);
