@@ -56,6 +56,7 @@ android {
                     "-DBUILD_ENGINE_API=ON",
                     "-DENABLE_TESTS=OFF",
                     "-DBUILD_TOOLS=OFF",
+                    "-DMAITETSU_TEST_KEYS=${if (engineTest) "ON" else "OFF"}",
                     "-DVCPKG_ROOT=$vcpkg",
                     "-DCMAKE_TOOLCHAIN_FILE=$vcpkg/scripts/buildsystems/vcpkg.cmake",
                     "-DVCPKG_CHAINLOAD_TOOLCHAIN_FILE=$ndk/build/cmake/android.toolchain.cmake"

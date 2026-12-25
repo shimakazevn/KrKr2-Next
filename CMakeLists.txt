@@ -83,6 +83,10 @@ set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 # reach them, so make it the default before any of them is created.
 # Off: with it, also for cpp/core/tjs2 alone, the engine stops at startup with a
 # length_error ("vector"). The cause is not known yet.
+option(MAITETSU_TEST_KEYS "take patches signed with the key for tests, whose private half is public (PatchConfig.h)" OFF)
+if(MAITETSU_TEST_KEYS)
+    add_compile_definitions(MAITETSU_TEST_KEYS)
+endif()
 option(KRKR_FULL_LTO "optimise the whole engine at link time" OFF)
 if(KRKR_FULL_LTO AND (ANDROID OR IOS) AND NOT CMAKE_BUILD_TYPE STREQUAL "Debug")
     set(CMAKE_INTERPROCEDURAL_OPTIMIZATION ON)
