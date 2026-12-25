@@ -220,7 +220,7 @@ public:
     void setBackIndex(tjs_int v) { backIndex = v, changed(); }
 
     bool plainFiles() const { return PERF_SWITCH("d3dplain", 0) != 0; }
-    bool lateControls() const { return PERF_SWITCH("d3dmeta", 1) != 0; }
+    bool lateControls() const { return PERF_SWITCH("d3dmeta", 0) != 0; }
     void changed() const { if(link) link->changed(); }
     void onScreen(double (&m)[6], tjs_int offsetX, tjs_int offsetY) const {
         tjs_int w = 0, h = 0;
@@ -505,22 +505,36 @@ class D3DEmotePlayer {
         _player.motionKey = _main;
         _player.chara = _metadata.base.chara;
         _player.play(_metadata.base.motion, global.Motion.PlayFlagForce);
-        _player.initPhysics(_metadata);
+        _player.initPhysics(_whole(_metadata));
     }
-    // The controls (eyes, timelines and so on) are those of the last file, as when a script hands them to Motion.EmotePlayer: that file can
-    // have other times for blinking. Timelines that only an earlier one has are kept. debug.krkr2.d3dmeta 0: those of the first file.
+    // The controls (eyes, transitions, physics, scale and so on) are those of the file whose motion is played, as in the source of this file, and as
+    // scripts did it for Motion.EmotePlayer in the one case that logs tell apart (inferred: drawdeviceD3D.dll itself was never asked). Files of one figure differ in them: with those of the last one a blink of 8 frames took 24, and the eye
+    // stayed nearly shut for so much longer. Timelines that only other files have are kept, which is not known of the original.
+    // debug.krkr2.d3dmeta 1: the controls of the last file, as it was before.
     function _more(metadata) {
-        var late = _layer.__lateControls, first = late ? metadata : _metadata, second = late ? _metadata : metadata, all = [], known = %[], together = %[];
-        if(typeof metadata.eyeControl != "Object") return;
+        var late = _layer.__lateControls, has = typeof metadata.eyeControl == "Object", all = [], known = %[], together = %[];
+        if(late && !has) return;
         for(var k = 0; k < 2; k++) {
-            var list = (k ? second : first).timelineControl;
+            var list = (late == !k ? metadata : _metadata).timelineControl;
             if(typeof list != "Object" || list === null) continue;
             for(var i = 0; i < list.count; i++) if(known[list[i].label] === void) { known[list[i].label] = true; all.add(list[i]); }
         }
-        (global.Dictionary.assign incontextof together)(first);
+        // A file without any controls takes those of the first one that has some.
+        (global.Dictionary.assign incontextof together)(late || (has && typeof _metadata.eyeControl != "Object") ? metadata : _metadata);
         together.timelineControl = all;
         together.base = _metadata.base;
         _metadata = together;
+    }
+    // initPhysics() of the original throws without one of these lists; a figure that has none of what is in it shows all the same.
+    function _whole(metadata) {
+        var names = ["bustControl", "hairControl", "partsControl", "eyeControl", "eyebrowControl", "mouthControl", "transitionControl", "clampControl", "mirrorControl", "timelineControl"], full;
+        for(var i = 0; i < names.count; i++) {
+            var list = metadata[names[i]];
+            if(typeof list == "Object" && list !== null) continue;
+            if(full === void) { full = %[]; (global.Dictionary.assign incontextof full)(metadata); }
+            full[names[i]] = names[i] == "mirrorControl" ? %[] : [];
+        }
+        return full === void ? metadata : full;
     }
     function _draw() {
         var p = _layer.__place(_shown ? 1 : 0);
