@@ -41,6 +41,7 @@ ANativeWindow* krkr_AcquireSurface(uint32_t* width, uint32_t* height, uint32_t* 
 #include "environ/EngineBootstrap.h"
 #include "environ/EngineLoop.h"
 #include "environ/CloseRequest.h"
+#include "environ/PatchLayers.h"
 #include "environ/SavedPicture.h"
 #include "environ/MainScene.h"
 #include "base/ScriptMgnIntf.h"
@@ -1106,6 +1107,25 @@ engine_result_t engine_take_saved_picture(char* out_path, size_t size) {
   if (path.size() >= size) return ENGINE_RESULT_INVALID_ARGUMENT;
   std::memcpy(out_path, path.c_str(), path.size() + 1);
   return ENGINE_RESULT_OK;
+}
+
+static engine_result_t PatchAnswer(const std::string& text, char* out, size_t size) {
+  if (out == nullptr || text.size() >= size) return ENGINE_RESULT_INVALID_ARGUMENT;
+  std::memcpy(out, text.c_str(), text.size() + 1);
+  return ENGINE_RESULT_OK;
+}
+
+engine_result_t engine_patches(const char* command_utf8, const char* argument_utf8, char* out, size_t size) {
+  if (command_utf8 == nullptr || argument_utf8 == nullptr) return ENGINE_RESULT_INVALID_ARGUMENT;
+  return PatchAnswer(patches::Commands::shared().run(command_utf8, argument_utf8), out, size);
+}
+
+engine_result_t engine_mount_patches(char* out_cache, size_t size) {
+  for (const auto& m : patches::Commands::shared().plan()) {
+    if (!m.container.empty()) TVPAddEmbeddedFile(m.path, m.container, static_cast<tjs_int64>(m.offset), static_cast<tjs_int64>(m.size));
+    TVPAddLayeredArchive(m.path, m.level);
+  }
+  return PatchAnswer(patches::Commands::shared().cache(), out_cache, size);
 }
 
 engine_result_t engine_add_embedded_file(const char* path_utf8,
@@ -2918,6 +2938,14 @@ engine_result_t engine_confirm_close(void) {
 }
 
 engine_result_t engine_take_saved_picture(char*, size_t) {
+  return ENGINE_RESULT_NOT_SUPPORTED;
+}
+
+engine_result_t engine_patches(const char*, const char*, char*, size_t) {
+  return ENGINE_RESULT_NOT_SUPPORTED;
+}
+
+engine_result_t engine_mount_patches(char*, size_t) {
   return ENGINE_RESULT_NOT_SUPPORTED;
 }
 

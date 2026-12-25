@@ -1547,6 +1547,46 @@ bool TVPSaveStreamToFile(tTJSBinaryStream *st, tjs_uint64 offset,
 //---------------------------------------------------------------------------
 static std::vector<ttstr> TVPAutoMountedPaths;
 static std::set<std::string> TVPAutoMountedArchiveKeys;
+// Archives in an order of their own, the lowest first: level 0 is not used at all, 1 belongs to the game data, 2 lies above it.
+static std::vector<std::pair<std::string, int>> TVPLayeredArchives;
+void TVPAddLayeredArchive(const std::string &path, int level) { TVPLayeredArchives.emplace_back(path, level); }
+bool TVPOverlayArchive(const ttstr &archive, const std::set<std::u16string> &folders, bool above);
+
+static std::set<std::u16string> TVPFoldersOf(tTVPArchive *arc) {
+    std::set<std::u16string> folders{ std::u16string() };
+    for(tjs_uint i = 0; i < arc->GetCount(); ++i) {
+        const ttstr n = arc->GetName(i);
+        std::u16string d;
+        for(tjs_int j = 0; j < n.GetLen(); ++j) {
+            const auto c = static_cast<char16_t>(n.c_str()[j]);
+            d += c == u'\\' ? u'/' : c;
+            if(d.back() == u'/') folders.insert(d);
+        }
+    }
+    return folders;
+}
+
+// After all others. One that cannot be read is left out, and what lies below it shows.
+static void TVPMountLayeredArchives() {
+    static bool once = false; // the archives beside the game are looked for twice
+    if(std::exchange(once, true)) return;
+    int mounted = 0, failed = 0;
+    for(const auto &[path, level] : TVPLayeredArchives) {
+        if(level <= 0) continue;
+        const ttstr archive = TVPNormalizeStorageName(ttstr(path));
+        bool done = false;
+        try {
+            if(tTVPArchive *arc = TVPGetCachedArchive(archive)) {
+                const auto folders = TVPFoldersOf(arc);
+                arc->Release();
+                done = TVPOverlayArchive(archive, folders, level > 1);
+            }
+        } catch(...) {
+        }
+        ++(done ? mounted : failed);
+    }
+    if(mounted || failed) TVPAddImportantLog(ttstr(TJS_W("(info) Patches laid over the game: ")) + ttstr(mounted) + TJS_W(", not readable: ") + ttstr(failed));
+}
 
 void TVPAutoMountSiblingXP3Archives() {
     ttstr projDir = TVPProjectDir;
@@ -1601,8 +1641,12 @@ void TVPAutoMountSiblingXP3Archives() {
         spdlog::error("AutoMountXP3: opendir failed for: {}, errno={}", parentPath, errno);
     }
 
+    const auto layered = [&](const std::string &name) {
+        const std::string whole = parentPath + (parentPath.empty() || parentPath.back() == '/' ? "" : "/") + name;
+        return std::any_of(TVPLayeredArchives.begin(), TVPLayeredArchives.end(), [&](const auto &l) { return l.first == whole; });
+    };
     for(const std::string &name : fileNames) {
-        if(name.size() < 5) continue;
+        if(name.size() < 5 || layered(name)) continue;
         std::string ext = name.substr(name.size() - 4);
         for(auto &c : ext) c = (char)tolower((unsigned char)c);
         if(ext != ".xp3") continue;
@@ -1633,6 +1677,7 @@ void TVPAutoMountSiblingXP3Archives() {
 
     if(xp3Names.empty()) {
         TVPAddImportantLog(TJS_W("(info) No sibling XP3 archives found"));
+        TVPMountLayeredArchives();
         return;
     }
 
@@ -1698,6 +1743,7 @@ void TVPAutoMountSiblingXP3Archives() {
             ttstr((tjs_int)dirPaths.size()) + ttstr(TJS_W(" dirs, ")) +
             ttstr((tjs_int)fileCount) + ttstr(TJS_W(" files)")));
     }
+    TVPMountLayeredArchives();
 }
 
 void TVPBoostAutoMountPaths() {

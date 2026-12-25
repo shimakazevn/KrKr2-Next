@@ -925,7 +925,7 @@ std::vector<ttstr> TVPAutoPathList;
 tTJSHashCache<ttstr, ttstr> TVPAutoPathCache(TVP_DEFAULT_AUTOPATH_CACHE_NUM);
 // Every file of every archive is in here, so the table has to grow with them:
 // with a fixed number of buckets each lookup compared hundreds of names.
-static struct {
+struct tTVPAutoPathTable {
     struct tNameHash {
         size_t operator()(const ttstr &name) const {
             return tTJSHashFunc<ttstr>::Make(name);
@@ -940,8 +940,12 @@ static struct {
     void Add(const ttstr &name, const ttstr &path) { Map[name] = path; }
     void Clear() { Map.clear(); }
     size_t GetCount() const { return Map.size(); }
-} TVPAutoPathTable;
+};
+static tTVPAutoPathTable TVPAutoPathTable;
 bool AutoPathTableInit = false;
+// Patches that lie over everything (environ/PatchLayers.h), whatever a script adds later: by the name of the file, and those of the user and the
+// published one also by their whole path, before the folder of the game itself.
+static tTVPAutoPathTable TVPOverlayTable, TVPOverlayPaths;
 
 //---------------------------------------------------------------------------
 static void TVPInvalidateAutoPathTable() {
@@ -971,7 +975,7 @@ struct tTVPClearAutoPathCacheCallback : public tTVPCompactEventCallbackIntf {
 static bool TVPClearAutoPathCacheCallbackInit = false;
 
 //---------------------------------------------------------------------------
-static tjs_uint TVPIndexAutoPathIntoTable(const ttstr &path);
+static tjs_uint TVPIndexAutoPathIntoTable(const ttstr &path, tTVPAutoPathTable &table = TVPAutoPathTable);
 
 //---------------------------------------------------------------------------
 void TVPAddAutoPath(const ttstr &name) {
@@ -1063,7 +1067,7 @@ void TVPAddAutoPathRecursive(const ttstr &name) {
 // used both by the full rebuild and by the incremental add path.
 // caller must hold TVPCreateStreamCS.
 // returns the number of entries indexed from this path.
-static tjs_uint TVPIndexAutoPathIntoTable(const ttstr &path) {
+static tjs_uint TVPIndexAutoPathIntoTable(const ttstr &path, tTVPAutoPathTable &table) {
     tjs_uint count = 0;
 
     const tjs_char *sharp_pos = TJS_strchr(path.c_str(), TVPArchiveDelimiter);
@@ -1097,7 +1101,7 @@ static tjs_uint TVPIndexAutoPathIntoTable(const ttstr &path) {
                                        TJS_W('/'))) {
                             ttstr sname = TVPExtractStorageName(name);
                             tTVPArchive::NormalizeInArchiveStorageName(sname);
-                            TVPAutoPathTable.Add(sname, path);
+                            table.Add(sname, path);
                             count++;
                         }
                     } else {
@@ -1121,12 +1125,40 @@ static tjs_uint TVPIndexAutoPathIntoTable(const ttstr &path) {
         for(auto &i : lister.list) {
             ttstr sname = i;
             tTVPArchive::NormalizeInArchiveStorageName(sname);
-            TVPAutoPathTable.Add(sname, path);
+            table.Add(sname, path);
             count++;
         }
     }
 
     return count;
+}
+
+//---------------------------------------------------------------------------
+// All folders of an archive that is open already, over what was laid before. False when it cannot be read: then nothing of it counts.
+bool TVPOverlayArchive(const ttstr &archive, const std::set<std::u16string> &folders, bool above) {
+    tTJSCriticalSectionHolder cs_holder(TVPCreateStreamCS);
+    tjs_char delimiter[2] = { TVPArchiveDelimiter, 0 };
+    const ttstr base = archive + ttstr(delimiter);
+    tTVPAutoPathTable names, paths;
+    try {
+        for(const auto &f : folders)
+            TVPIndexAutoPathIntoTable(base + ttstr(reinterpret_cast<const tjs_char *>(f.c_str()), static_cast<tjs_int>(f.size())), names);
+        if(above) {
+            tTVPArchive *arc = TVPArchiveCache.Get(archive);
+            if(!arc) return false;
+            for(tjs_uint i = 0; i < arc->GetCount(); ++i) {
+                ttstr n = arc->GetName(i);
+                tTVPArchive::NormalizeInArchiveStorageName(n);
+                paths.Add(n, base);
+            }
+        }
+    } catch(...) {
+        return false;
+    }
+    for(auto &[k, v] : names.Map) TVPOverlayTable.Add(k, v);
+    for(auto &[k, v] : paths.Map) TVPOverlayPaths.Add(k, v);
+    TVPAutoPathCache.Clear();
+    return true;
 }
 
 //---------------------------------------------------------------------------
@@ -1195,6 +1227,16 @@ ttstr TVPGetPlacedPath(const ttstr &_name) {
 
     tTJSCriticalSectionHolder cs_holder(TVPCreateStreamCS);
 
+    if(TVPOverlayPaths.GetCount() && !TJS_strstr(name.c_str(), TJS_W("://")) && !TJS_strchr(name.c_str(), TVPArchiveDelimiter)) {
+        ttstr inside(name);
+        tTVPArchive::NormalizeInArchiveStorageName(inside);
+        if(const ttstr *archive = TVPOverlayPaths.Find(inside)) {
+            const ttstr place = *archive + inside;
+            TVPAutoPathCache.Add(name, place);
+            return place;
+        }
+    }
+
     ttstr normalized(TVPNormalizeStorageName(name));
 
     bool found = TVPIsExistentStorageNoSearchNoNormalize(normalized);
@@ -1211,7 +1253,8 @@ ttstr TVPGetPlacedPath(const ttstr &_name) {
             tTVPArchive::NormalizeInArchiveStorageName(storagename);
 
             TVPRebuildAutoPathTable(); // ensure auto path table
-            ttstr *result = TVPAutoPathTable.Find(storagename);
+            ttstr *result = TVPOverlayTable.Find(storagename);
+            if(!result) result = TVPAutoPathTable.Find(storagename);
     if(result) {
         // found in table
         ttstr found = *result + storagename;

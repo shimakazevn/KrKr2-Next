@@ -39,6 +39,7 @@ void TVPGetLocalFileListAt(
 // Makes a byte range of another file, such as an archive inside the app's own
 // package, readable under a path of its own. A real file at that path wins.
 // To be called before the game is opened.
+void TVPAddLayeredArchive(const std::string &path, int level); // before the game is opened, the lowest first (environ/PatchLayers.h)
 void TVPAddEmbeddedFile(const std::string &path, const std::string &container,
                         tjs_int64 offset, tjs_int64 size);
 

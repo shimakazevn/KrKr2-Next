@@ -288,6 +288,15 @@ ENGINE_API_EXPORT engine_result_t engine_add_embedded_file(
     uint64_t offset, uint64_t size);
 
 /*
+ * Patches over the game data and the update of the translation (cpp/core/environ/PatchLayers.h). A command, what goes with it in lines, and an
+ * answer in JSON; all in UTF-8. Needs no engine and may block: not for the main thread. ENGINE_RESULT_INVALID_ARGUMENT when out is too small.
+ * engine_mount_patches lays those that count over the game: after "open", before engine_open_game. out_cache gets a folder that belongs to this
+ * very set of patches.
+ */
+ENGINE_API_EXPORT engine_result_t engine_patches(const char* command_utf8, const char* argument_utf8, char* out, size_t size);
+ENGINE_API_EXPORT engine_result_t engine_mount_patches(char* out_cache, size_t size);
+
+/*
  * With enabled, a game that closes its window (or calls System.terminate) stays, and the app is to ask the user:
  * engine_take_close_request tells once for each time (*out_asked 1), after a tick. engine_confirm_close ends the game with the next tick;
  * without it the game just goes on. Off at first: the game closes at once.
