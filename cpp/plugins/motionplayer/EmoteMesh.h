@@ -96,12 +96,12 @@ namespace motion {
                 }
             }
             // two triangles for a cell, as in EmoteTriangles::addQuad(); a grid has at most 52 x 52 points
-            tris.index.clear();
-            tris.index.reserve(static_cast<size_t>(nx) * ny * 6);
+            tris.index.resize(static_cast<size_t>(nx) * ny * 6);
+            tjs_uint16 *to = tris.index.data();
             for(int j = 0; j < ny; ++j) {
                 for(int i = 0; i < nx; ++i) {
                     const auto a = static_cast<tjs_uint16>(j * (nx + 1) + i), b = static_cast<tjs_uint16>(a + nx + 1);
-                    for(const int k : { a + 0, a + 1, b + 0, a + 1, b + 0, b + 1 }) tris.index.push_back(static_cast<tjs_uint16>(k));
+                    for(const int k : { a + 0, a + 1, b + 0, a + 1, b + 0, b + 1 }) *to++ = static_cast<tjs_uint16>(k);
                 }
             }
             _nx = nx;

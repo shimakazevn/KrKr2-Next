@@ -56,10 +56,15 @@ namespace motion::core {
     }
 
     // 0x10024e50
-    inline MotionPoint motionBezier(const MotionPatch &p, MotionPoint at) {
-        const double u = at.x, v = at.y, u1 = 1.0 - u, v1 = 1.0 - v;
-        const double a[4] = { u1 * u1 * u1, u1 * u1 * u * 3.0, u1 * u * u * 3.0, u * u * u };
-        const double b[4] = { v1 * v1 * v1, v1 * v1 * v * 3.0, v1 * v * v * 3.0, v * v * v };
+    struct MotionBezierParts { // of one direction: the same for all points of a row or a column of a grid
+        double of[4];
+        explicit MotionBezierParts(double u = 0.0) {
+            const double u1 = 1.0 - u;
+            of[0] = u1 * u1 * u1, of[1] = u1 * u1 * u * 3.0, of[2] = u1 * u * u * 3.0, of[3] = u * u * u;
+        }
+    };
+    inline MotionPoint motionBezier(const MotionPatch &p, const MotionBezierParts &across, const MotionBezierParts &down) {
+        const double *const a = across.of, *const b = down.of;
         MotionPoint r;
         for(int j = 0; j < 4; ++j) {
             const MotionPoint *q = &p[static_cast<size_t>(j) * 4];
@@ -68,6 +73,7 @@ namespace motion::core {
         }
         return r;
     }
+    inline MotionPoint motionBezier(const MotionPatch &p, MotionPoint at) { return motionBezier(p, MotionBezierParts(at.x), MotionBezierParts(at.y)); }
 
     // 0x10022b50: where a cubic between four numbers comes to at, by clipping its hull. It ends at
     // an interval of 0.001 and answers with the lower end, which shows in the result.
@@ -2441,9 +2447,14 @@ namespace motion::core {
         void makeBent(Node &n) const {
             if(!n.mesh.empty() || !n.bent.empty() || n.meshTransform != 1 || n.control.empty() || n.current().empty || !n.picture.valid) return;
             if(!divide(n, n.bentX, n.bentY)) return;
+            static thread_local std::vector<MotionBezierParts> across;
+            across.clear();
+            for(int i = 0; i <= n.bentX; ++i) across.emplace_back(static_cast<float>(i) / static_cast<float>(n.bentX));
+            n.bent.resize(static_cast<size_t>(n.bentX + 1) * static_cast<size_t>(n.bentY + 1));
+            MotionPoint *to = n.bent.data();
             for(int j = 0; j <= n.bentY; ++j) {
-                const double v = static_cast<float>(j) / static_cast<float>(n.bentY);
-                for(int i = 0; i <= n.bentX; ++i) n.bent.push_back(motionBezier(n.control, { static_cast<float>(i) / static_cast<float>(n.bentX), v }));
+                const MotionBezierParts down(static_cast<float>(j) / static_cast<float>(n.bentY));
+                for(int i = 0; i <= n.bentX; ++i) *to++ = motionBezier(n.control, across[static_cast<size_t>(i)], down);
             }
         }
         // The rest of 0x1003f330: the picture as a grid that follows the meshes. The original
@@ -2458,6 +2469,8 @@ namespace motion::core {
             const bool own = n.meshTransform == 1 && !n.control.empty();
             const MotionPoint unit[4] = { { 0.0, 0.0 }, { 1.0, 0.0 }, { 1.0, 1.0 }, { 0.0, 1.0 } };
             const MotionPoint *q = own ? unit : n.corner.data();
+            n.mesh.resize(static_cast<size_t>(n.divX + 1) * static_cast<size_t>(n.divY + 1));
+            MotionPoint *to = n.mesh.data();
             for(int j = 0; j <= n.divY; ++j) { // 0x10025160
                 const double v = static_cast<float>(j) / static_cast<float>(n.divY); // in 32 bits, as the original has it
                 const MotionPoint l{ q[0].x * (1.0 - v) + q[3].x * v, q[0].y * (1.0 - v) + q[3].y * v };
@@ -2466,7 +2479,7 @@ namespace motion::core {
                     const double u = static_cast<float>(i) / static_cast<float>(n.divX);
                     MotionPoint at{ l.x * (1.0 - u) + r.x * u, l.y * (1.0 - u) + r.y * u };
                     if(own) at = motionBezier(n.control, at);
-                    n.mesh.push_back(at);
+                    *to++ = at;
                 }
             }
             const Node *m = n.meshParent;

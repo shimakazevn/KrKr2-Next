@@ -1345,7 +1345,9 @@ namespace motion {
                 const size_t begin = _scratchTris.dst.size();
                 _scratchTris.src.insert(_scratchTris.src.end(), tris.src.begin(), tris.src.end());
                 _scratchTris.dst.insert(_scratchTris.dst.end(), tris.dst.begin(), tris.dst.end());
-                for(const auto k : tris.index) _scratchTris.index.push_back(static_cast<tjs_uint16>(begin + k));
+                const size_t indices = _scratchTris.index.size();
+                _scratchTris.index.resize(indices + tris.index.size());
+                for(size_t k = 0; k < tris.index.size(); ++k) _scratchTris.index[indices + k] = static_cast<tjs_uint16>(begin + tris.index[k]);
                 for(size_t k = begin; k < _scratchTris.dst.size(); ++k) {
                     _scratchTris.dst[k].x -= ox;
                     _scratchTris.dst[k].y -= oy;
