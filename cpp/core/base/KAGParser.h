@@ -233,6 +233,11 @@ private:
     ttstr RecordingMacroName; // recording macro's name
 
     tTJSVariant ValueVariant;
+    std::vector<ttstr> TagParamNames; // of the tag that is being read, for its "taglist"
+    void SetTagParam(const ttstr &name, const tTJSVariant *value);
+    void AddNamesOf(iTJSDispatch2 *args);
+    void PutTagList();
+    iTJSDispatch2 *FinishTag();
 
     tjs_int ExcludeLevel;
     tjs_int IfLevel;

@@ -1406,6 +1406,47 @@ void tTJSNI_KAGParser::ClearCallStack() {
     PopMacroArgsTo(MacroArgStackBase = 0); // macro arguments are also cleared
 }
 
+//---------------------------------------------------------------------------
+// As KAGParserEx.dll has it, each tag that is handed out tells in "taglist" the names of what is in it, in the order they are written, "tagname"
+// first. Scripts carry the parameters out in that order, and count what a tag has: without this entry a tag with one parameter and no value
+// ([name delete]) had as few as one that only names a voice, and was taken for that.
+static const tjs_char *const TagListName = TJS_W("taglist");
+
+void tTJSNI_KAGParser::SetTagParam(const ttstr &name, const tTJSVariant *value) {
+    DicObj->PropSetByVS(TJS_MEMBERENSURE, name.AsVariantStringNoAddRef(), value, DicObj);
+    TagParamNames.push_back(name);
+}
+
+// "*" of a macro: what the macro was given, in its order
+void tTJSNI_KAGParser::AddNamesOf(iTJSDispatch2 *args) {
+    tTJSVariant list, count;
+    if(TJS_FAILED(args->PropGet(0, TagListName, nullptr, &list, args)) || list.Type() != tvtObject || !list.AsObjectNoAddRef()) return;
+    iTJSDispatch2 *names = list.AsObjectNoAddRef();
+    if(TJS_FAILED(names->PropGet(0, TJS_W("count"), nullptr, &count, names))) return;
+    for(tjs_int i = 0; i < static_cast<tjs_int>(count); ++i) {
+        tTJSVariant name;
+        if(TJS_SUCCEEDED(names->PropGetByNum(0, i, &name, names)) && ttstr(name) != TJS_W("tagname")) TagParamNames.emplace_back(name);
+    }
+}
+
+void tTJSNI_KAGParser::PutTagList() {
+    iTJSDispatch2 *names = TJSCreateArrayObject(); // a new one: whoever gets the tag may change it
+    for(size_t i = 0; i < TagParamNames.size(); ++i) {
+        tTJSVariant name(TagParamNames[i]);
+        names->PropSetByNum(TJS_MEMBERENSURE, static_cast<tjs_int>(i), &name, names);
+    }
+    tTJSVariant list(names, names);
+    names->Release();
+    DicObj->PropSet(TJS_MEMBERENSURE, TagListName, nullptr, &list, DicObj);
+}
+
+iTJSDispatch2 *tTJSNI_KAGParser::FinishTag() {
+    PutTagList();
+    DicObj->AddRef();
+    return DicObj;
+}
+
+//---------------------------------------------------------------------------
 bool tTJSNI_KAGParser::EntryParam(bool &condition, const ttstr &attribname,
                                   const ttstr &value, bool entity,
                                   bool macroarg, bool allowParamMacro,
@@ -1449,9 +1490,7 @@ bool tTJSNI_KAGParser::EntryParam(bool &condition, const ttstr &attribname,
 
                 if(EntryParam(condition, name, macroParam, e, m, true,
                              recursionDepth + 1)) {
-                    DicObj->PropSetByVS(TJS_MEMBERENSURE,
-                                        name.AsVariantStringNoAddRef(),
-                                        &ValueVariant, DicObj);
+                    SetTagParam(name, &ValueVariant);
                 }
             }
         }
@@ -1520,17 +1559,15 @@ parse_start:
     while(true) {
         DicClear->FuncCall(0, nullptr, nullptr, nullptr, 0, nullptr, DicObj);
         // clear dictionary object
+        TagParamNames.clear();
 
         if(Interrupted) {
             // interrupt current parsing
             // return as "interrupted" tag
             static tTJSVariant r_val(TJS_W("interrupt"));
-            DicObj->PropSetByVS(TJS_MEMBERENSURE,
-                                __tag_name.AsVariantStringNoAddRef(), &r_val,
-                                DicObj);
+            SetTagParam(__tag_name, &r_val);
             Interrupted = false;
-            DicObj->AddRef();
-            return DicObj;
+            return FinishTag();
         }
 
         if(CurLine >= LineCount)
@@ -1562,20 +1599,15 @@ parse_start:
                 TagLine = CurLine;
                 static tTJSVariant r_val(TJS_W("r"));
                 static tTJSVariant true_val(TJS_W("true"));
-                DicObj->PropSetByVS(TJS_MEMBERENSURE,
-                                    __tag_name.AsVariantStringNoAddRef(),
-                                    &r_val, DicObj);
-                DicObj->PropSetByVS(TJS_MEMBERENSURE,
-                                    __eol_name.AsVariantStringNoAddRef(),
-                                    &true_val, DicObj);
+                SetTagParam(__tag_name, &r_val);
+                SetTagParam(__eol_name, &true_val);
                 if(RecordingMacro)
                     RecordingMacroStr += TJS_W("[r eol=true]");
                 CurLine++;
                 CurPos = 0;
                 LineBufferUsing = false;
                 if(!RecordingMacro && ExcludeLevel == -1) {
-                    DicObj->AddRef();
-                    return DicObj;
+                    return FinishTag();
                 }
                 continue;
             }
@@ -1605,9 +1637,7 @@ parse_start:
                     continue;
                 } else if(ch != TJS_W('\n')) {
                     static tTJSVariant tag_val(TJS_W("ch"));
-                    DicObj->PropSetByVS(TJS_MEMBERENSURE,
-                                        __tag_name.AsVariantStringNoAddRef(),
-                                        &tag_val, DicObj);
+                    SetTagParam(__tag_name, &tag_val);
                     // Process-lifetime cache: intentionally never freed
                     static tTJSVariant *sCharCache[65536] = {};
                     tTJSVariant *pCachedVal = nullptr;
@@ -1621,9 +1651,7 @@ parse_start:
                     }
                     static ttstr text_name(
                         TJS::TJSMapGlobalStringMap(TJS_W("text")));
-                    DicObj->PropSetByVS(TJS_MEMBERENSURE,
-                                        text_name.AsVariantStringNoAddRef(),
-                                        pCachedVal, DicObj);
+                    SetTagParam(text_name, pCachedVal);
 
                     if(RecordingMacro) {
                         if(ch == TJS_W('['))
@@ -1634,9 +1662,7 @@ parse_start:
                 } else {
                     // \n  ( reline )
                     static tTJSVariant r_val(TJS_W("r"));
-                    DicObj->PropSetByVS(TJS_MEMBERENSURE,
-                                        __tag_name.AsVariantStringNoAddRef(),
-                                        &r_val, DicObj);
+                    SetTagParam(__tag_name, &r_val);
                     if(RecordingMacro)
                         RecordingMacroStr += TJS_W("[r]");
                 }
@@ -1646,8 +1672,7 @@ parse_start:
                 CurPos++;
 
                 if(!RecordingMacro && ExcludeLevel == -1) {
-                    DicObj->AddRef();
-                    return DicObj;
+                    return FinishTag();
                 }
                 continue;
             }
@@ -1682,9 +1707,7 @@ parse_start:
         {
 
             tTJSVariant tag_val(tagname);
-            DicObj->PropSetByVS(TJS_MEMBERENSURE,
-                                __tag_name.AsVariantStringNoAddRef(), &tag_val,
-                                DicObj);
+            SetTagParam(__tag_name, &tag_val);
         }
 
         // check special control tags
@@ -1863,8 +1886,7 @@ parse_start:
                     TVP_KAG_STEP_NEXT;
 
                     if(condition && ExcludeLevel == -1) {
-                        DicObj->AddRef();
-                        return DicObj;
+                        return FinishTag();
                     }
 
                     break;
@@ -2198,7 +2220,7 @@ parse_start:
 
                         // push macro arguments
                         if(ismacro)
-                            PushMacroArgs(DicObj);
+                            PutTagList(), PushMacroArgs(DicObj); // with the order of its parameters
 
                         break;
                     } else if(tagkind == tag_jump) {
@@ -2378,6 +2400,7 @@ parse_start:
                         tTJSVariant *args[2] = { &src, &clear };
                         DicAssign->FuncCall(0, nullptr, nullptr, nullptr, 2,
                                             args, DicObj);
+                        AddNamesOf(dsp);
                     }
                     tTJSVariant tag_val(tagname);
                     DicObj->PropSetByVS(TJS_MEMBERENSURE,
@@ -2500,9 +2523,7 @@ parse_start:
 
             // store value into the dictionary object
             if(store) {
-                DicObj->PropSetByVS(TJS_MEMBERENSURE,
-                                    attribname.AsVariantStringNoAddRef(),
-                                    &ValueVariant, DicObj);
+                SetTagParam(attribname, &ValueVariant);
                 parsed_attributes.push_back({ attribname, ValueVariant });
             }
         }
