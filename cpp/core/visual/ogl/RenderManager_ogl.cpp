@@ -1,3 +1,4 @@
+#include "../PerfSwitch.h"
 #include "krkr_texture2d.h"
 #include "krkr_gl.h"
 #include "ogl_common.h"
@@ -2668,29 +2669,6 @@ static const char *_glExtensions = nullptr;
 // static bool _duplicateTargetTexture = true;
 class TVPRenderManager_OpenGL : public iTVPRenderManager {
 protected:
-    tTVPOGLRenderMethod_Script *
-    GetRenderMethodFromScript(const char *script, int nTex,
-                              unsigned int flags) override {
-        tTVPOGLRenderMethod_Script *method = new tTVPOGLRenderMethod_Script();
-        method->init(script, nTex);
-        if(flags & RENDER_METHOD_FLAG_TARGET_AS_INPUT) {
-            method->SetTargetAsSrc();
-        }
-        return method;
-    }
-
-    template <typename T>
-    T *CompileAndRegScript(const char *name, const std::string &script,
-                           int nTex, const char *prefix = nullptr) {
-        T *method = new T();
-        method->init(script, nTex, prefix);
-        // the only prefix in use enables gl_LastFragColor
-        if(prefix)
-            method->SetFetchTarget();
-        RegisterRenderMethod(name, method);
-        return method;
-    }
-
     const char *const common_shader_framebuffer_fetch_prefix =
         "#if defined(GL_ARM_shader_framebuffer_fetch)"
         "\n"
@@ -2714,6 +2692,53 @@ protected:
         "\n"
         "#endif"
         "\n";
+
+    // A script that reads the target as its last texture, at the place that it draws to: where the graphics card can tell what lies there, nothing has to be
+    // copied for it. Each copy took two passes more. nullptr: not here, or the script reads it in another way.
+    tTVPOGLRenderMethod_Script *FetchingMethod(std::string script, int nTex) {
+        if(!GL_CHECK_shader_framebuffer_fetch || !PERF_SWITCH("fetch", 1) || nTex < 1) return nullptr;
+        const std::string last = std::to_string(nTex - 1), read = "texture2D(tex" + last + ", v_texCoord" + last + ")";
+        const size_t at = script.find(read);
+        if(at == std::string::npos) return nullptr;
+        script.replace(at, read.size(), "TVPBelow()");
+        if(script.find("tex" + last) != std::string::npos || script.find("v_texCoord" + last) != std::string::npos) return nullptr;
+        // It may come with less precision than a texture; these are the 8 bits again.
+        script = "vec4 TVPBelow() { return floor(gl_LastFragColor * 255.0 + 0.5) / 255.0; }\n" + script;
+        auto *method = new tTVPOGLRenderMethod_Script();
+        try {
+            method->init(script, nTex - 1, common_shader_framebuffer_fetch_prefix);
+        } catch(eTJSError &e) {
+            spdlog::warn("a blend cannot read the target by itself: {}", e.GetMessage().AsStdString());
+            delete method;
+            return nullptr;
+        }
+        method->SetFetchTarget();
+        return method;
+    }
+    tTVPOGLRenderMethod_Script *
+    GetRenderMethodFromScript(const char *script, int nTex,
+                              unsigned int flags) override {
+        if(auto *method = flags & RENDER_METHOD_FLAG_TARGET_AS_INPUT ? FetchingMethod(script, nTex) : nullptr) return method;
+        tTVPOGLRenderMethod_Script *method = new tTVPOGLRenderMethod_Script();
+        method->init(script, nTex);
+        if(flags & RENDER_METHOD_FLAG_TARGET_AS_INPUT) {
+            method->SetTargetAsSrc();
+        }
+        return method;
+    }
+
+    template <typename T>
+    T *CompileAndRegScript(const char *name, const std::string &script,
+                           int nTex, const char *prefix = nullptr) {
+        T *method = new T();
+        method->init(script, nTex, prefix);
+        // the only prefix in use enables gl_LastFragColor
+        if(prefix)
+            method->SetFetchTarget();
+        RegisterRenderMethod(name, method);
+        return method;
+    }
+
 
     const std::string ScriptCommonPrefix =
         "void main() {\n"
