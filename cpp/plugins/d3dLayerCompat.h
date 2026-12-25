@@ -103,9 +103,11 @@ public:
         if(layer && D3DTrace::on()) D3DTrace::count("D3DImage.load of " + std::string(LayerTrace::of(layer) == 1 ? "a figure" : LayerTrace::of(layer) ? "a copy of a figure" : "another layer")); // EffectLog.h
         if(!picture) return TJS_S_OK;
         *self->sheet = std::make_unique<tTVPBaseTexture>(*picture);
+        self->loaded();
         if(self->link) self->link->changed();
         return TJS_S_OK;
     }
+    void loaded() const;
     tjs_int getWidth() const { return *sheet ? static_cast<tjs_int>((*sheet)->GetWidth()) : 0; }
     tjs_int getHeight() const { return *sheet ? static_cast<tjs_int>((*sheet)->GetHeight()) : 0; }
 };
@@ -161,8 +163,9 @@ public:
             onto->Blt(static_cast<tjs_int>(left), static_cast<tjs_int>(top), image, part, how, opa, true);
             return;
         }
-        // The corners of pixels, half a pixel before their middle, which is where AffineBlt counts from.
-        const tTVPPointD corners[3] = { { left - 0.5, top - 0.5 }, { left + m[0] * w - 0.5, top + m[1] * w - 0.5 }, { left + m[2] * h - 0.5, top + m[3] * h - 0.5 } };
+        // The corners of pixels: on the graphics card AffineBlt counts from there, not from their middle. With half a pixel taken off, a picture as
+        // large as the screen left the last row and the last column open.
+        const tTVPPointD corners[3] = { { left, top }, { left + m[0] * w, top + m[1] * w }, { left + m[2] * h, top + m[3] * h } };
         for(const auto &c : corners)
             if(!(std::abs(c.x) < 1e6 && std::abs(c.y) < 1e6)) return;
         onto->AffineBlt(tTVPRect(0, 0, static_cast<tjs_int>(onto->GetWidth()), static_cast<tjs_int>(onto->GetHeight())), image, part, corners, how, opa, nullptr, true, stLinear);
@@ -180,6 +183,10 @@ public:
     iTJSDispatch2 *object = nullptr; // it owns this one
     tjs_int drawPlane = Both, frontIndex = 0, backIndex = 0;
     double matrix[16] = { 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1 }; // row by row, a place stands before it
+    // Scripts reckon the matrix in onUpdate(time). While something of the layer is new and it has not been told of the time since, the matrix is
+    // that of before, or none: a small picture that is to fill the screen showed as small as it is, for a frame or, taken as the page
+    // that fades out, for the whole transition. So D3DPages::settle() asks for it before the layer is drawn.
+    bool stale = true, updating = false;
     std::vector<D3DPicture *> pictures;
     std::vector<iTJSDispatch2 *> canvases; // of D3DEmotePlayer, which takes them back; counted
 
@@ -271,7 +278,15 @@ public:
     }
 };
 
-inline void D3DPicture::changed() const { if(layer) layer->changed(); }
+inline void D3DPicture::changed() const {
+    if(!layer) return;
+    layer->stale = layer->stale || !layer->updating;
+    layer->changed();
+}
+inline void D3DImage::loaded() const {
+    if(link) for(auto *l : link->layers)
+        for(const auto *p : l->pictures) if(p->sheet == sheet && !l->updating) l->stale = true;
+}
 inline D3DPicture::~D3DPicture() {
     if(!layer) return;
     layer->pictures.erase(std::remove(layer->pictures.begin(), layer->pictures.end(), this), layer->pictures.end());
@@ -370,11 +385,17 @@ public:
         const tjs_int opacity = static_cast<tjs_int>(std::clamp<tjs_real>(transState, 0.0, 1.0) * 255.0 + 0.5);
         if(opacity) onto->Blt(0, 0, _before.get(), tTVPRect(0, 0, static_cast<tjs_int>(onto->GetWidth()), static_cast<tjs_int>(onto->GetHeight())), bmCopy, opacity, true);
     }
+    // Before anything is drawn: those that have changed since they were told of the time are told that none has passed.
+    void settle() const {
+        if(!_telling && std::any_of(link->layers.begin(), link->layers.end(), [](const auto *l) { return l->stale; })) update(tTJSVariant(static_cast<tjs_int>(0)), true);
+    }
     // Every layer that has onUpdate(time) is told.
-    void update(const tTJSVariant &time) const {
+    void update(const tTJSVariant &time, bool staleOnly = false) const {
+        const bool before = std::exchange(_telling, true);
         const auto layers = link->layers; // a script may make or drop some meanwhile
         for(auto *l : layers) {
-            if(std::find(link->layers.begin(), link->layers.end(), l) == link->layers.end() || !l->object) continue;
+            if(std::find(link->layers.begin(), link->layers.end(), l) == link->layers.end() || !l->object || (staleOnly && !l->stale)) continue;
+            l->stale = false, l->updating = true;
             iTJSDispatch2 *o = l->object;
             o->AddRef();
             try {
@@ -383,11 +404,14 @@ public:
             } catch(...) { // as in the source of this file: the others go on
                 D3DTrace::count("D3DLayer.onUpdate throws"); // EffectLog.h
             }
+            if(std::find(link->layers.begin(), link->layers.end(), l) != link->layers.end()) l->updating = false;
             o->Release();
         }
+        _telling = before;
     }
 
 private:
+    mutable bool _telling = false;
     bool _turning = false;
     std::unique_ptr<tTVPBaseTexture> _before;
 };

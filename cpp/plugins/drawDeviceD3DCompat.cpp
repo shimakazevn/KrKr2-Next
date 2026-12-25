@@ -452,6 +452,7 @@ private:
     iTVPBaseBitmap *compose(bool front = false, tjs_int limit = 0) {
         _laid = false;
         if(_width <= 0 || _height <= 0) return nullptr;
+        _pages.settle();
         const auto w = static_cast<tjs_uint>(_width), h = static_cast<tjs_uint>(_height);
         const tTVPRect all(0, 0, _width, _height);
         auto list = _pages.pieces(Managers.size(), [&](size_t i) { return _visible[i] != 0; }, [&](size_t i) { return Managers[i]->GetPrimaryLayer(); }, front);
