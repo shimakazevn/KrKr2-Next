@@ -187,15 +187,15 @@ class StoragesFstat {
                            tTJSVariant &atime, tTJSVariant &mtime,
                            tTJSVariant *size = nullptr) {
         tTVP_stat st{};
-        TVP_stat(filename.c_str(), st);
+        if(!TVP_stat(filename.c_str(), st)) return 0;
         const bool isdir = (st.st_mode & 0170000) == S_IFDIR;
 
         if(!isdir && size != nullptr) {
             *size = static_cast<tjs_int64>(st.st_size);
         }
-        storeDate(ctime, st.st_ctime, nullptr);
-        storeDate(atime, st.st_atime, nullptr);
-        storeDate(mtime, st.st_mtime, nullptr);
+        storeDate(ctime, static_cast<tjs_int64>(st.st_ctime) * 1000, nullptr); // a Date counts milliseconds
+        storeDate(atime, static_cast<tjs_int64>(st.st_atime) * 1000, nullptr);
+        storeDate(mtime, static_cast<tjs_int64>(st.st_mtime) * 1000, nullptr);
         return isdir ? 2 : 1;
     }
     /**
@@ -215,7 +215,7 @@ class StoragesFstat {
         tjs_int64 m;
         const bool hasC = restoreDate(mtime, m);
         const bool r =
-            TVP_utime(filename.AsNarrowStdString().c_str(), hasC ? m : 0);
+            TVP_utime(filename.AsNarrowStdString().c_str(), hasC ? m / 1000 : 0);
 
         return r ? 0 : isdir ? 2 : 1;
     }
@@ -227,6 +227,10 @@ class StoragesFstat {
         tTJSVariant size, ctime, atime, mtime;
         const int sel = getFileTime(filename, ctime, atime, mtime,
                                     chksize ? &size : nullptr);
+        if(!sel) { // no such file: there is nothing to tell
+            if(result) result->Clear();
+            return TJS_S_OK;
+        }
         if(result) {
             if(iTJSDispatch2 *dict = TJSCreateDictionaryObject();
                dict != nullptr) {
@@ -244,6 +248,16 @@ class StoragesFstat {
             }
         }
         return TJS_S_OK;
+    }
+
+    static constexpr tjs_int64 kFileTimeOf1970 = 116444736000000000LL;
+
+    // Whether it has made one. create_directories() says no when the name ends with a slash, though the folder is there then.
+    static bool makeDirectories(const std::string &name) {
+        std::error_code error;
+        const bool before = fs::is_directory(name, error);
+        fs::create_directories(name, error);
+        return !before && fs::is_directory(name, error);
     }
 
 public:
@@ -332,15 +346,15 @@ public:
         ttstr filename = TVPNormalizeStorageName(target);
         getLocalName(filename);
         tTVP_stat stat{};
-        if(TVP_stat(filename.c_str(), stat)) {
+        if(!TVP_stat(filename.c_str(), stat)) {
             return 0;
         }
-        return static_cast<tjs_int64>(stat.st_mtime);
+        return static_cast<tjs_int64>(stat.st_mtime) * 10000000 + kFileTimeOf1970; // FILETIME: steps of 100 ns since 1601
     }
     static bool setLastModifiedFileTime(ttstr target, tjs_int64 time) {
         ttstr filename = TVPNormalizeStorageName(target);
         getLocalName(filename);
-        return TVP_utime(filename.AsNarrowStdString().c_str(), time);
+        return TVP_utime(filename.AsNarrowStdString().c_str(), (time - kFileTimeOf1970) / 10000000);
     }
 
     /**
@@ -410,8 +424,12 @@ public:
      * 実ファイルがある場合のみ処理されます
      */
     static bool truncateFile(const tjs_char *file, tjs_int size) {
-        LOGGER->warn("truncateFile not impl!! but ret true");
-        return true;
+        ttstr name = TVPGetPlacedPath(file); // only a file of its own, none in an archive
+        if(name.IsEmpty() || size < 0 || !getLocallyAccessibleName(name)) return false;
+        TVPGetLocalName(name);
+        std::error_code error;
+        fs::resize_file(name.AsNarrowStdString(), static_cast<std::uintmax_t>(size), error);
+        return !error;
     }
 
     /**
@@ -664,7 +682,7 @@ public:
         }
         dir = TVPNormalizeStorageName(dir);
         TVPGetLocalName(dir);
-        const bool r = fs::create_directories(dir.AsNarrowStdString());
+        const bool r = makeDirectories(dir.AsNarrowStdString());
         if(!r) {
             TVPAddLog(ttstr(TJS_W("createDirectory : ")) + dir +
                       TJS_W(" failed."));
@@ -683,7 +701,7 @@ public:
                 "'/' must be specified at the end of given directory name."));
         }
         TVPGetLocalName(dir);
-        const bool r = fs::create_directories(dir.AsNarrowStdString());
+        const bool r = makeDirectories(dir.AsNarrowStdString());
         if(!r) {
             TVPAddLog(ttstr(TJS_W("createDirectory : ")) + dir +
                       TJS_W(" failed."));

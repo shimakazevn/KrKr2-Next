@@ -37,13 +37,23 @@ target_include_directories(engine_api
 
 if(TARGET krkr2core AND TARGET krkr2plugin)
     target_compile_definitions(engine_api PRIVATE ENGINE_API_USE_KRKR2_RUNTIME)
+
+    # Plugins that are libraries of their own, by the name of the target, not of the folder. A name that is no target would leave the
+    # plugin out without a word, and Plugins.link() does not complain either: layerExDraw was missing in this way.
+    # Not here on purpose: json (its functions only pretend), steam and DrawDeviceForSteam (nothing behind them on a phone).
+    set(KRKR2_PLUGIN_TARGETS psbfile psdfile layerExDraw motionplayer kagparserex fstat)
+    foreach(_PLUGIN_TARGET ${KRKR2_PLUGIN_TARGETS})
+        if(NOT TARGET ${_PLUGIN_TARGET})
+            message(FATAL_ERROR "engine_api: there is no target '${_PLUGIN_TARGET}' for a plugin")
+        endif()
+    endforeach()
     
     if(ANDROID)
         # On Android, the linker strips unreferenced objects from static libraries.
         # Since plugins register themselves via static initializers, they appear unreferenced.
         # We must use --whole-archive to force the linker to include all plugin objects.
         target_link_libraries(engine_api PRIVATE krkr2core -Wl,--whole-archive krkr2plugin -Wl,--no-whole-archive)
-        foreach(_PLUGIN_TARGET psbfile psdfile layerex_draw motionplayer kagparserex steam fstat json)
+        foreach(_PLUGIN_TARGET ${KRKR2_PLUGIN_TARGETS})
             if(TARGET ${_PLUGIN_TARGET})
                 target_link_libraries(engine_api PRIVATE -Wl,--whole-archive ${_PLUGIN_TARGET} -Wl,--no-whole-archive)
             endif()
@@ -51,7 +61,7 @@ if(TARGET krkr2core AND TARGET krkr2plugin)
     elseif(APPLE)
         target_link_libraries(engine_api PRIVATE krkr2core krkr2plugin)
         target_link_options(engine_api PRIVATE "LINKER:-force_load,$<TARGET_FILE:krkr2plugin>")
-        foreach(_PLUGIN_TARGET psbfile psdfile layerex_draw motionplayer kagparserex steam fstat json)
+        foreach(_PLUGIN_TARGET ${KRKR2_PLUGIN_TARGETS})
             if(TARGET ${_PLUGIN_TARGET})
                 target_link_libraries(engine_api PRIVATE ${_PLUGIN_TARGET})
                 target_link_options(engine_api PRIVATE "LINKER:-force_load,$<TARGET_FILE:${_PLUGIN_TARGET}>")
@@ -59,7 +69,7 @@ if(TARGET krkr2core AND TARGET krkr2plugin)
         endforeach()
     else()
         target_link_libraries(engine_api PRIVATE krkr2core krkr2plugin)
-        foreach(_PLUGIN_TARGET psbfile psdfile layerex_draw motionplayer kagparserex steam fstat json)
+        foreach(_PLUGIN_TARGET ${KRKR2_PLUGIN_TARGETS})
             if(TARGET ${_PLUGIN_TARGET})
                 target_link_libraries(engine_api PRIVATE ${_PLUGIN_TARGET})
             endif()
