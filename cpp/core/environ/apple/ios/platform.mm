@@ -30,11 +30,12 @@
 #include "krkr_egl_context.h"
 #include "tjsString.h"
 #include <chrono>
+#include <cstdio>
 
 // ---- File operations (POSIX compatible, reused from macOS) ----
 
 bool TVPDeleteFile(const std::string &filename) {
-    return unlink(filename.c_str()) == 0;
+    return remove(filename.c_str()) == 0; // folders, too: Storages.removeDirectory comes here
 }
 
 bool TVPRenameFile(const std::string &from, const std::string &to) {
