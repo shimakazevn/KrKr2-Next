@@ -312,12 +312,18 @@ ENGINE_API_EXPORT engine_result_t engine_take_saved_picture(char* out_path, size
 
 /*
  * Game controllers. buttons: the bits of XInput (cpp/core/environ/Gamepads.h). axes: left x, left y, right x, right y (-1...1, up and right are more), left and
- * right trigger (0...1). Whenever something of a pad changes; on any thread. The game gets the keys that Kirikiri has for pads.
+ * right trigger (0...1). Whenever something of a pad changes; on any thread. The game gets keys, see below.
  */
 ENGINE_API_EXPORT engine_result_t engine_set_gamepad(int32_t id, uint32_t buttons, const float axes[6]);
 ENGINE_API_EXPORT engine_result_t engine_remove_gamepad(int32_t id);
 /* The app is not in front any more, or shows a box of its own: nothing counts as pressed until it is let go. */
 ENGINE_API_EXPORT engine_result_t engine_release_gamepads(void);
+/*
+ * What the buttons do, in the order A B X Y L1 R1 L2 R2 Select Start L3 R3: a virtual key of Windows, 0 for nothing, -1 for the box in which the user sets
+ * them. That box belongs to the host; out_asked: 1, once, when the button for it was pressed. For after a tick.
+ */
+ENGINE_API_EXPORT engine_result_t engine_set_gamepad_buttons(const int32_t codes[12]);
+ENGINE_API_EXPORT engine_result_t engine_take_gamepad_menu(uint32_t* out_asked);
 
 /*
  * Sets an Android Surface (from SurfaceTexture) as the render target.

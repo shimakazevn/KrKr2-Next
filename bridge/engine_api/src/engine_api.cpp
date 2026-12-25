@@ -1121,6 +1121,22 @@ engine_result_t engine_release_gamepads(void) {
   return ENGINE_RESULT_OK;
 }
 
+engine_result_t engine_set_gamepad_buttons(const int32_t codes[12]) {
+  if (codes == nullptr) return ENGINE_RESULT_INVALID_ARGUMENT;
+  std::array<int, Gamepads::kButtons> all;
+  std::copy(codes, codes + all.size(), all.begin());
+  for (int code : all)
+    if (code < Gamepads::kMenu || code > 0xFF) return ENGINE_RESULT_INVALID_ARGUMENT;
+  Gamepads::shared().bind(all);
+  return ENGINE_RESULT_OK;
+}
+
+engine_result_t engine_take_gamepad_menu(uint32_t* out_asked) {
+  if (out_asked == nullptr) return ENGINE_RESULT_INVALID_ARGUMENT;
+  *out_asked = Gamepads::shared().takeMenu() ? 1u : 0u;
+  return ENGINE_RESULT_OK;
+}
+
 engine_result_t engine_take_saved_picture(char* out_path, size_t size) {
   if (out_path == nullptr || size == 0) return ENGINE_RESULT_INVALID_ARGUMENT;
   const std::string path = SavedPicture::take();
@@ -2977,6 +2993,14 @@ engine_result_t engine_remove_gamepad(int32_t) {
 }
 
 engine_result_t engine_release_gamepads(void) {
+  return ENGINE_RESULT_NOT_SUPPORTED;
+}
+
+engine_result_t engine_set_gamepad_buttons(const int32_t*) {
+  return ENGINE_RESULT_NOT_SUPPORTED;
+}
+
+engine_result_t engine_take_gamepad_menu(uint32_t*) {
   return ENGINE_RESULT_NOT_SUPPORTED;
 }
 

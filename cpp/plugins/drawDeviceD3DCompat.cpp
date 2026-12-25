@@ -264,6 +264,14 @@ public:
         if(!to) return inherited::OnMouseMove(x, y, flags);
         if(placed(to, x, y)) to->NotifyMouseMove(x, y, flags);
     }
+    void OnKeyDown(tjs_uint key, tjs_uint32 shift) override { // EffectLog.h
+        if(D3DTrace::on()) { // EffectLog.h
+            std::string all; // EffectLog.h
+            for(size_t i = 0; i < Managers.size(); ++i) all += " P" + std::to_string(i) + (i == PrimaryLayerManagerIndex ? "*" : "") + (_visible[i] ? "" : "-") + (Managers[i]->GetFocusedLayer() ? "f" : ""); // EffectLog.h
+            D3DTrace::say("key " + std::to_string(key) + all); // EffectLog.h
+        } // EffectLog.h
+        inherited::OnKeyDown(key, shift); // EffectLog.h
+    } // EffectLog.h
     void OnReleaseCapture() override {
         if(_over) _over->ReleaseCapture();
         inherited::OnReleaseCapture();

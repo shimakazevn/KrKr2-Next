@@ -333,6 +333,7 @@ bool EngineLoop::Finger(const EngineInputEvent& event) {
 bool EngineLoop::Dispatch(const EngineInputEvent& event) {
     switch (event.type) {
         case kEngineInputPointerDown:
+            Gamepads::shared().touched();
             HandlePointerDown(event);
             return true;
         case kEngineInputPointerMove:

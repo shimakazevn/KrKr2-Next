@@ -59,4 +59,21 @@
     <string name="update_now">Cập nhật</string>
     <string name="updating">Đang tải bản dịch…</string>
     <string name="later">Để sau</string>
+    <string name="gamepad">Nút tay cầm</string>
+    <string name="gamepad_button">Nút %1$s làm gì?</string>
+    <string name="gamepad_reset">Về mặc định</string>
+    <string name="gamepad_back">Quay lại</string>
+    <string name="pad_confirm">Xác nhận, câu tiếp</string>
+    <string name="pad_back">Quay lại, menu</string>
+    <string name="pad_backlog">Xem lại thoại</string>
+    <string name="pad_auto">Tự chạy</string>
+    <string name="pad_skip_held">Giữ để tua nhanh</string>
+    <string name="pad_skip">Bật hoặc tắt tua nhanh</string>
+    <string name="pad_save">Lưu tại đây (có hỏi)</string>
+    <string name="pad_load">Màn hình tải</string>
+    <string name="pad_options">Cài đặt của game</string>
+    <string name="pad_quick_save">Lưu nhanh</string>
+    <string name="pad_quick_load">Tải nhanh</string>
+    <string name="pad_buttons">Chỉnh nút tay cầm</string>
+    <string name="pad_nothing">Không làm gì</string>
 </resources>

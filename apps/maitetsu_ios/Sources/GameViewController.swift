@@ -329,6 +329,7 @@ final class GameViewController: UIViewController, UIDocumentPickerDelegate, QLPr
                 Log.write("audio: \(audio.sampleRate) Hz, buffer \(audio.ioBufferDuration * 1000) ms, options \(audio.categoryOptions.rawValue)")
                 spinner.stopAnimating()
                 engine.resume()
+                GamepadButtons.apply()
             }
         }
         guard phase == .running else { return }
@@ -341,6 +342,7 @@ final class GameViewController: UIViewController, UIDocumentPickerDelegate, QLPr
             fail()
         } else {
             if engine.takeCloseRequest() { askToClose() }
+            if engine.takeGamepadMenu(), presentedViewController == nil { present(UINavigationController(rootViewController: GamepadMenuViewController()), animated: true) }
             if let picture = engine.takeSavedPicture() { tell(picture) }
             offerAtTitle(now)
         }

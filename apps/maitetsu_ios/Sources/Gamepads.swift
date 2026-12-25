@@ -16,7 +16,8 @@ final class Gamepads {
     func read(quiet: Bool) {
         let controllers = GCController.controllers()
         if controllers.isEmpty && pads.isEmpty { return }
-        if quiet {
+        // The button that closed the box is not one for the game: wait until all are let go.
+        if quiet || (held && controllers.contains { $0.extendedGamepad.map { Self.buttons(of: $0) != 0 } ?? false }) {
             if !held { engine_release_gamepads() }
             held = true
             return
@@ -50,7 +51,7 @@ final class Gamepads {
     }
 
     /// cpp/core/environ/Gamepads.h
-    private static func buttons(of pad: GCExtendedGamepad) -> UInt32 {
+    static func buttons(of pad: GCExtendedGamepad) -> UInt32 {
         let all: [(GCControllerButtonInput?, UInt32)] = [
             (pad.dpad.up, 0x1), (pad.dpad.down, 0x2), (pad.dpad.left, 0x4), (pad.dpad.right, 0x8),
             (pad.buttonMenu, 0x10), (pad.buttonOptions, 0x20), (pad.leftThumbstickButton, 0x40), (pad.rightThumbstickButton, 0x80),

@@ -36,9 +36,6 @@ final class Engine {
         set(ENGINE_OPTION_PSB_CACHE_ENTRIES, "1024")
         set(ENGINE_OPTION_ARCHIVE_CACHE_COUNT, "20")
         set(ENGINE_OPTION_AUTOPATH_CACHE_COUNT, "192")
-        // What two buttons of a pad do beside those that the game sets: Y goes on by itself, R skips as long as it is held.
-        set("-padbtn4", "f6")
-        set("-padbtn6", "control")
         resize(width: width, height: height)
         engine_set_confirm_close(1)
         return engine_open_game_async(handle, game.folder.appendingPathComponent("data.xp3").path, nil) == ENGINE_RESULT_OK
@@ -84,6 +81,11 @@ final class Engine {
         return engine_take_close_request(&asked) == ENGINE_RESULT_OK && asked != 0
     }
     func confirmClose() { engine_confirm_close() }
+    /// The button for it was pressed, once.
+    func takeGamepadMenu() -> Bool {
+        var asked: UInt32 = 0
+        return engine_take_gamepad_menu(&asked) == ENGINE_RESULT_OK && asked != 0
+    }
     /// A picture that the game just saved, once.
     func takeSavedPicture() -> URL? {
         var path = [CChar](repeating: 0, count: 4096)

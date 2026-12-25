@@ -44,6 +44,7 @@ class MaitetsuActivity : KR2Activity(), SurfaceHolder.Callback, Choreographer.Fr
     private var hasSurface = false
     private lateinit var pictures: PictureNotice
     private val gamepads by lazy { Gamepads(this) }
+    private val gamepadMenu by lazy { GamepadMenu(this) }
     private var quitting = false
     private var patchBusy = false
     private var createdAt = 0L
@@ -503,6 +504,7 @@ class MaitetsuActivity : KR2Activity(), SurfaceHolder.Callback, Choreographer.Fr
             when (EngineHost.startupState()) {
                 EngineHost.RUNNING -> {
                     running = true
+                    gamepadMenu.apply()
                     gamepads.start()
                     EngineHost.setFrameRate(framesPerSecond)
                     // The app may have been in the background meanwhile.
@@ -520,6 +522,7 @@ class MaitetsuActivity : KR2Activity(), SurfaceHolder.Callback, Choreographer.Fr
                 return
             }
             if (EngineHost.takeCloseRequest()) askToClose()
+            if (EngineHost.takeGamepadMenu() && dialog?.isShowing != true) gamepadMenu.show()
             EngineHost.takeSavedPicture()?.let { pictures.saved(File(String(it, Charsets.UTF_8))) }
             if (progress.visibility == View.VISIBLE && EngineHost.frameRendered()) {
                 progress.visibility = View.GONE

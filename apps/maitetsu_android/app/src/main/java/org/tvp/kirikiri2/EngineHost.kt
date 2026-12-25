@@ -44,6 +44,8 @@ object EngineHost {
     external fun setGamepad(id: Int, buttons: Int, axes: FloatArray)
     external fun removeGamepad(id: Int)
     external fun releaseGamepads()
+    external fun setGamepadButtons(codes: IntArray)
+    external fun takeGamepadMenu(): Boolean
     external fun confirmClose()
     /** The path of a picture that the game just saved, in UTF-8, once; null when there is none. */
     external fun takeSavedPicture(): ByteArray?

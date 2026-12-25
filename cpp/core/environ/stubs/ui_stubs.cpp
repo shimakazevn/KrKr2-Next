@@ -13,6 +13,7 @@
 
 #include "../../visual/PerfSwitch.h"
 #include "../CloseRequest.h"
+#include "../Gamepads.h"
 #include <spdlog/spdlog.h>
 #include <string>
 #include <vector>
@@ -114,9 +115,11 @@ public:
         y = last_mouse_y_;
     }
 
+    // Windows says that the mouse moved when a program moves it, and a game that is steered by keys shows by that what is chosen. For fingers it stays as it was.
     void SetCursorPos(tjs_int x, tjs_int y) override {
         last_mouse_x_ = x;
         last_mouse_y_ = y;
+        if (owner_ && Gamepads::shared().steers()) TVPPostInputEvent(new tTVPOnMouseMoveInputEvent(owner_, x, y, 0));
     }
 
     void UpdateCursorPos(tjs_int x, tjs_int y) override {
