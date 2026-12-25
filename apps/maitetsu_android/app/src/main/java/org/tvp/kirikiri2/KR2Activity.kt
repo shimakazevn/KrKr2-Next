@@ -18,7 +18,7 @@ import java.util.Locale
 /** What the engine calls by name, see cpp/core/environ/android/AndroidUtils.cpp. */
 open class KR2Activity : Activity() {
     // Frames per second that the game asks for: the fastest mode of the display, 90, 120, 165 or what it has. One without a faster mode stays at 60.
-    // The limit is 60 until a picture takes less work: a Pixel 6 Pro came to 61 of 120 and got very hot. debug.krkr2.fps 1000 takes it away.
+    // No other limit, as the user wants it; a Pixel 6 Pro came to 61 of 120 and got very hot. debug.krkr2.fps 60 sets one.
     //
     // Android limits games to 60 unless they ask for more (MaitetsuActivity.surfaceChanged). On a display that keeps running at 120 Hz it does
     // so by dropping frame callbacks, at times several in a row (visible as a 100-150 ms freeze). So the display gets the same rate.
@@ -28,7 +28,7 @@ open class KR2Activity : Activity() {
     private fun preferDisplayMode() {
         val limit = runCatching {
             Runtime.getRuntime().exec(arrayOf("getprop", "debug.krkr2.fps")).inputStream.bufferedReader().readText().trim().toInt()
-        }.getOrDefault(60).coerceAtLeast(60)
+        }.getOrDefault(1000).coerceAtLeast(60)
         @Suppress("DEPRECATION")
         val display = windowManager.defaultDisplay ?: return
         val current = display.mode
