@@ -38,6 +38,10 @@ android {
             ?: "https://github.com/shimakazevn/maitetsu-mobile-update/releases/download/mobile-patch/"
         buildConfigField("String", "PATCH_URL", "\"$patchUrl\"")
         manifestPlaceholders["testServer"] = (testServer != null).toString()
+        // -PengineTest: an app of its own next to the game, for made-up models that a test puts into its own folder. It may not look anywhere else.
+        val engineTest = project.hasProperty("engineTest")
+        buildConfigField("boolean", "ENGINE_TEST", engineTest.toString())
+        if (engineTest) applicationIdSuffix = ".enginetest"
         ndk { abiFilters += abis }
         externalNativeBuild {
             cmake {
@@ -74,6 +78,10 @@ android {
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
         }
+    }
+
+    if (project.hasProperty("engineTest")) {
+        listOf("debug", "release").forEach { sourceSets.getByName(it).manifest.srcFile("src/enginetest/AndroidManifest.xml") }
     }
 
     packaging {

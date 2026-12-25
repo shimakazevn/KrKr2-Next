@@ -144,6 +144,10 @@ class MaitetsuActivity : KR2Activity(), SurfaceHolder.Callback, Choreographer.Fr
             return
         }
         if (dialog?.isShowing == true) return
+        if (BuildConfig.ENGINE_TEST) {
+            File(getExternalFilesDir(null), "data.xp3").takeIf { it.isFile }?.let { open(it.path) }
+            return
+        }
         embeddedGame()?.let { return prepare(it) }
         if (!hasFileAccess()) {
             ask(R.string.permission_text, R.string.grant) { requestFileAccess() }
