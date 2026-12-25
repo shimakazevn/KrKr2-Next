@@ -16,6 +16,7 @@
 #include <cstdint>
 #include <functional>
 #include <iterator>
+#include <limits>
 #include <map>
 #include <memory>
 #include <random>
@@ -181,6 +182,36 @@ namespace motion::core {
         }
         bool empty() const { return _files.empty(); }
 
+        int declared(std::set<std::string> &ids) const { // EffectLog.h: the parameters of all motions of all files
+            int n = 0;
+            for(const auto &f : _files) {
+                const PsbValue charas = f.second->root()["object"];
+                for(size_t c = 0; c < charas.size(); ++c) {
+                    const PsbValue motions = charas.entry(c).second["motion"];
+                    for(size_t m = 0; m < motions.size(); ++m, ++n) {
+                        const PsbValue list = motions.entry(m).second["parameter"];
+                        for(size_t i = 0; i < list.size(); ++i) ids.insert(list[i].text("id"));
+                    }
+                }
+            }
+            return n;
+        } // EffectLog.h: the end of it
+        void combined(std::set<std::string> &ids) const { // EffectLog.h: the variables of meshCombinator, which "parameter" mostly does not name
+            const std::function<void(const PsbValue &)> layers = [&](const PsbValue &list) {
+                for(size_t i = 0; i < list.size(); ++i) {
+                    const PsbValue l = list[i], tracks = l["meshCombinator"]["combinatorList"];
+                    for(size_t k = 0; k < tracks.size(); ++k) ids.insert(tracks[k]["variable"].text("key"));
+                    layers(l["children"]);
+                }
+            };
+            for(const auto &f : _files) {
+                const PsbValue charas = f.second->root()["object"];
+                for(size_t c = 0; c < charas.size(); ++c) {
+                    const PsbValue motions = charas.entry(c).second["motion"];
+                    for(size_t m = 0; m < motions.size(); ++m) layers(motions.entry(m).second["layer"]);
+                }
+            }
+        } // EffectLog.h: the end of it
         // Whether a motion looks different, and not only moved, when its player stands or turns
         // elsewhere: layers that lie in the depth, stay on the ground, keep their distance, look
         // into a direction, or leave particles behind.
@@ -297,16 +328,31 @@ namespace motion::core {
             bool whole = false; // only whole numbers count
             double begin = 0.0, end = 0.0, division = 0.0;
             double time = 0.0;
+            double given = 0.0; // the value itself: meshes of meshCombinator have a range of their own and no division
             int flags = 0;
             // 0x1002d900
             void set(double value, int f) {
                 flags = f;
                 time = 0.0;
-                if(begin == end || !(division > 0.0)) return;
                 const double v = whole ? static_cast<double>(motionInt(value)) : value;
+                given = v;
+                if(begin == end || !(division > 0.0)) return;
                 const double hi = std::fmax(begin, end), lo = std::fmin(begin, end), at = lo > v ? lo : v; // what is not a number stays so
                 time = ((at > hi ? hi : at) - begin) * division / (end - begin);
             }
+        };
+
+        // One packed mesh track of meshCombinator. The first track of a layer is an
+        // absolute patch; the rest are deltas from the flat patch. Their variables
+        // are usually not declared in the motion parameter list, so addLayers
+        // registers them in _parameters for setVariable/spread to reach.
+        struct Combinator {
+            std::string key;
+            Parameter *parameter = nullptr;
+            double begin = 0.0, end = 0.0;
+            int neutral = -1;
+            std::vector<MotionPatch> frames; // meshCount patches of 16 points
+            double lastU = std::numeric_limits<double>::quiet_NaN();
         };
 
         // One keyframe, as 0x10035ce0 and 0x10035f50 read it.
@@ -432,6 +478,7 @@ namespace motion::core {
             double point[3] = {}; // of shapes and cameras, after the meshes
             MotionLibrary::Picture picture;
             MotionPatch patch;
+            std::vector<Combinator> combinators;
             // 0x1003f330
             bool givesMesh = false, takesNoMesh = false;
             // the rectangle of the layers of type 7 above it, 0x10044d60: left, top, right, bottom
@@ -533,6 +580,7 @@ namespace motion::core {
         Node &root() { return *_nodes[0]; }
         bool playing() const { return _playing; }
         double time() const { return _time; }
+        bool byVariable() const { return _parameter != nullptr; } // EffectLog.h
         double tick() const { return _tick; }
         // A mark that was passed: "sync", or an action with the layer that it stands in, if any.
         struct Event {
@@ -572,6 +620,10 @@ namespace motion::core {
                 hi = std::fmax(hi, std::fmax(p->begin, p->end));
             }
             eachPlayer([&](const MotionPlayer &c) { c.variableRange(name, lo, hi); });
+        }
+        // 0x10032800: whether this motion moves the variable itself
+        bool drives(const std::string &name) const {
+            return std::any_of(_tracks.begin(), _tracks.end(), [&](const Track &t) { return t.label == name; });
         }
         const std::string &file() const { return _file; }
         bool playedOnce() const { return _updated; }
@@ -1193,6 +1245,7 @@ namespace motion::core {
                 p->flags = 0;
                 _parameters.push_back(std::move(p));
             }
+            _declaredParameters = _parameters.size();
             _parameter = parameterAt(def["parameterize"]);
             openTracks(def["variable"]);
             _playing = true;
@@ -1222,11 +1275,76 @@ namespace motion::core {
                 _time = motionMin(_lastTime, 0.0);
             }
         }
-        Parameter *parameterAt(const PsbValue &v) const { // 0x1002d440
+        Parameter *findParameter(const std::string &id) {
+            for(auto &p : _parameters) {
+                if(p->id == id) return p.get();
+            }
+            return nullptr;
+        }
+        Parameter *addParameter(const std::string &id, double begin, double end, double division) {
+            if(Parameter *found = findParameter(id)) return found;
+            auto p = std::make_unique<Parameter>();
+            p->id = id;
+            p->begin = begin;
+            p->end = end;
+            p->division = division;
+            p->set(variableHere(id), 0);
+            p->flags = 0;
+            _parameters.push_back(std::move(p));
+            return _parameters.back().get();
+        }
+        // 0x1002d440: nothing for null, and of all else the whole number that TJS makes of it. An index counts what the motion declares, not
+        // what addCombinators() put behind that. (The original throws when it is too large.)
+        Parameter *parameterAt(const PsbValue &v) const {
             if(v.type() == PsbValue::Void) return nullptr;
             const size_t i = static_cast<size_t>(v.asInt64());
-            return i < _parameters.size() ? _parameters[i].get() : nullptr;
+            return i < _declaredParameters && i < _parameters.size() ? _parameters[i].get() : nullptr;
         }
+#ifdef MOTION_NO_COMBINATORS // for comparisons: emoteplayer.dll does not know them
+        void addCombinators(Node &, const PsbValue &) {}
+#else
+        void addCombinators(Node &n, const PsbValue &v) {
+            const PsbValue list = v["combinatorList"];
+            if(list.type() != PsbValue::List || list.size() == 0) return;
+            std::vector<Combinator> tracks;
+            tracks.reserve(list.size());
+            for(size_t i = 0; i < list.size(); ++i) {
+                const PsbValue c = list[i], var = c["variable"];
+                if(c.type() != PsbValue::Dict || var.type() != PsbValue::Dict || integer(c, "meshType") != 1) return;
+                Combinator track;
+                track.key = var.text("key");
+                track.begin = var.number("rangeBegin");
+                track.end = var.number("rangeEnd");
+                track.neutral = c["neutralIndex"].type() == PsbValue::Void ? -1 : integer(c, "neutralIndex");
+                const int meshCount = integer(var, "meshCount");
+                if(track.key.empty() || meshCount < 1 || meshCount > 64 || track.neutral < -1 || track.neutral >= meshCount ||
+                   !(track.begin < track.end || track.end < track.begin))
+                    return;
+                const auto [bytes, size] = c["rawMeshList"].asResource();
+                if(!bytes || size != static_cast<size_t>(meshCount) * 32 * sizeof(float)) return;
+                track.frames.resize(static_cast<size_t>(meshCount));
+                for(int f = 0; f < meshCount; ++f) {
+                    MotionPatch &patch = track.frames[static_cast<size_t>(f)];
+                    patch.resize(16);
+                    for(int j = 0; j < 16; ++j) {
+                        float x = 0.0f, y = 0.0f;
+                        const size_t at = (static_cast<size_t>(f) * 32 + static_cast<size_t>(j) * 2) * sizeof(float);
+                        std::memcpy(&x, bytes + at, sizeof(x));
+                        std::memcpy(&y, bytes + at + sizeof(float), sizeof(y));
+                        if(!std::isfinite(x) || !std::isfinite(y)) return;
+                        patch[static_cast<size_t>(j)] = { x, y };
+                    }
+                }
+                tracks.push_back(std::move(track));
+            }
+            // The terminal frame sits one past the parameter division (division
+            // 60, lastTime 61 in the measured files). It only sets the time of
+            // the keyframes; the meshes go by the value itself.
+            const double division = _lastTime > 1.0 ? _lastTime - 1.0 : _lastTime > 0.0 ? _lastTime : 1.0;
+            for(Combinator &track : tracks) track.parameter = addParameter(track.key, track.begin, track.end, division);
+            n.combinators = std::move(tracks);
+        }
+#endif
 
         // 0x10034ce0
         void addLayers(const PsbValue &list, int parent) {
@@ -1238,7 +1356,6 @@ namespace motion::core {
                 }
                 n->label = v.text("label");
                 n->parent = parent;
-                n->parameter = parameterAt(v["parameterize"]);
                 n->coordinate = integer(v, "coordinate");
                 n->frames = v["frameList"];
                 n->frameCount = static_cast<int>(n->frames.size());
@@ -1250,7 +1367,11 @@ namespace motion::core {
                     n->meshSyncChildMask = integer(v, "meshSyncChildMask");
                     n->meshDivision = integer(v, "meshDivision");
                     n->meshCombine = truth(v["meshCombine"]);
+                    if(integer(v, "type") != Motion) addCombinators(*n, v["meshCombinator"]); // those have no mesh, see below
                 }
+                n->parameter = parameterAt(v["parameterize"]);
+                if(!n->combinators.empty() && v["parameterize"].type() == PsbValue::Void)
+                    n->parameter = n->combinators[0].parameter;
                 n->groundCorrection = truth(v["groundCorrection"]);
                 n->joins = truth(v["joinTarget"]);
                 n->edited = v["emoteEdit"].type() != PsbValue::Void;
@@ -1625,9 +1746,15 @@ namespace motion::core {
             }
         }
         void runTracks() {
+            // Moves what follows the variable, and nobody outside has set it. The layers of this motion follow in the next step only.
+            bool moved = false;
             for(const Track &t : _tracks) {
-                if(!t.key[t.active].empty) setVariable(t.label, t.valueAt(_time));
+                if(t.key[t.active].empty) continue;
+                const double value = t.valueAt(_time);
+                moved = moved || variableNamed(t.label) != value;
+                setVariable(t.label, value);
             }
+            if(std::exchange(_tracksMoved, moved) || moved) ++_world->timely;
         }
 
         // ---- PlayFlagJoin: the next motion begins with what its layers of the same name show now (0x1005c430)
@@ -1849,6 +1976,36 @@ namespace motion::core {
             forward();
         }
 
+        // ---- meshCombinator: packed absolute + delta mesh tracks
+        static double combinatorU(const Combinator &track) {
+            if(!track.parameter) return 0.0;
+            return std::fmin(1.0, std::fmax(0.0, (track.parameter->given - track.begin) / (track.end - track.begin))); // 0 for what is not a number
+        }
+        static bool combinatorsChanged(const Node &n) {
+            for(const Combinator &track : n.combinators) {
+                if(combinatorU(track) != track.lastU) return true;
+            }
+            return false;
+        }
+        // In place of the mesh of the keyframe, which is null on these layers: the first track, and what the others add to it.
+        static void applyCombinators(Node &n) {
+            if(n.combinators.empty() || n.meshTransform != 1) return;
+            n.patch.resize(16);
+            for(size_t i = 0; i < n.combinators.size(); ++i) {
+                Combinator &track = n.combinators[i];
+                track.lastU = combinatorU(track);
+                const double at = track.lastU * static_cast<double>(track.frames.size() - 1);
+                const size_t lo = static_cast<size_t>(at), hi = std::min(lo + 1, track.frames.size() - 1);
+                const double share = at - static_cast<double>(lo);
+                for(size_t j = 0; j < 16; ++j) {
+                    const MotionPoint &a = track.frames[lo][j], &b = track.frames[hi][j];
+                    const MotionPoint p = share == 0.0 ? a : MotionPoint{ a.x * (1.0 - share) + b.x * share, a.y * (1.0 - share) + b.y * share };
+                    if(i == 0) n.patch[j] = p;
+                    else n.patch[j].x += p.x, n.patch[j].y += p.y;
+                }
+            }
+        }
+
         // ---- between two keyframes, 0x1003ceb0
         static double mix(double from, double to, double share) {
             return from == to ? from : (1.0 - share) * from + share * to;
@@ -1856,8 +2013,11 @@ namespace motion::core {
         // Is there anything new? force: something above it, or a script.
         bool interpolate(Node &n, bool force) const {
             const Key &k = n.key[n.active], &to = n.key[n.active ^ 1];
-            force = force || n.fresh;
-            if(k.empty) return force;
+            force = force || n.fresh || combinatorsChanged(n);
+            if(k.empty) {
+                if(force) applyCombinators(n);
+                return force;
+            }
             State &s = n.now;
             double share = 0.0;
             if(k.tween && !to.empty) {
@@ -1907,7 +2067,10 @@ namespace motion::core {
                     n.fadeOffset = 1.0 - (n.fadeScale + 1.0) * at;
                 }
             }
-            if(!k.tween || to.empty || std::fabs(share) < 0.0000001192092895507812) return true;
+            if(!k.tween || to.empty || std::fabs(share) < 0.0000001192092895507812) {
+                applyCombinators(n);
+                return true;
+            }
             const auto along = [share](const MotionCurve &curve) { return curve.empty() ? share : curve.bezier(share); };
             n.fov = mix(k.fov, to.fov, share);
             s.angle = turn(k.angle, to.angle, along(k.angleCurve));
@@ -1929,6 +2092,7 @@ namespace motion::core {
                     n.patch[i] = { a.x * (1.0 - share) + b.x * share, a.y * (1.0 - share) + b.y * share };
                 }
             }
+            applyCombinators(n);
             return true;
         }
         void settled(Node &n) {
@@ -2199,7 +2363,7 @@ namespace motion::core {
                     n.control.push_back({ r.x + to.x, r.y + to.y });
                 }
             }
-            if(!((0x1441 >> n.type) & 1) || n.picture.blank) return;
+            if(!((0x1441 >> n.type) & 1) || (n.picture.blank && !n.edited)) return; // as for pointsOf()
             const MotionPoint box[4] = { { 0.0, 0.0 }, { w, 0.0 }, { w, h }, { 0.0, h } };
             for(size_t i = 0; i < 4; ++i) {
                 const MotionPoint r = n.matrix * box[i];
@@ -2273,7 +2437,7 @@ namespace motion::core {
         // makes it in every step; only drawing needs it.
         void makeGrid(Node &n) const {
             const State &s = n.now;
-            if(n.current().empty || !((0x1441 >> n.type) & 1) || !n.picture.valid || n.picture.blank || !n.meshParent) return;
+            if(n.current().empty || !((0x1441 >> n.type) & 1) || !n.picture.valid || (n.picture.blank && !n.edited) || !n.meshParent) return;
             if(!n.mesh.empty()) return;
             const double w = n.picture.width, h = n.picture.height;
             MotionPoint centre{ s.x, zFactor * s.z + s.y };
@@ -2323,8 +2487,7 @@ namespace motion::core {
             Node &base = *c._nodes[0];
             if(k.empty || k.src.empty()) {
                 c._playing = false;
-                c._parameters.clear();
-                c._parameter = nullptr;
+                c._parameter = nullptr; // but its variables stay in the list of the player until another motion starts
                 c.detach();
                 if(c._nodes.size() > 1) ++_world->trees;
                 c._nodes.resize(1);
@@ -2683,6 +2846,7 @@ namespace motion::core {
         MotionPlayer *_parent = nullptr;
         std::vector<std::unique_ptr<Node>> _nodes; // the first one is the player itself
         std::vector<std::unique_ptr<Parameter>> _parameters;
+        size_t _declaredParameters = 0; // the first ones of them; those of meshCombinator follow
         Parameter *_parameter = nullptr; // drives the whole motion instead of the clock
         PsbValue _tags, _priority;
         int _tagIndex = 0;
@@ -2690,6 +2854,7 @@ namespace motion::core {
         std::vector<size_t> _order; // the layers from the uppermost to the lowest
         int _orderIndex = -1;
         bool _clocked = false; // a layer has keyframes on the clock of this motion
+        bool _tracksMoved = false; // a variable, in the last step
         std::string _file, _motion, _attachedPath, _charaGiven, _motionGiven, _charaLater, _motionLater;
         std::map<std::string, double> _variables;
         std::vector<Track> _tracks;

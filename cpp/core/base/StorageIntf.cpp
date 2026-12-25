@@ -14,6 +14,8 @@
 #include <stdexcept>
 #include <memory>
 #include "StorageIntf.h"
+#include "../visual/D3DTrace.h" // EffectLog.h
+#include "../visual/PerfSwitch.h"
 #include "StorageImpl.h"
 #include "tjsUtils.h"
 #include "MsgIntf.h"
@@ -1218,10 +1220,12 @@ ttstr TVPGetPlacedPath(const ttstr &_name) {
     }
 
     // Transparent alias fallback: try dx_ and dxlow_ prefixes (common in E-mote / emotedx archives)
-    if(!storagename.StartsWith(TJS_W("dx_")) && !storagename.StartsWith(TJS_W("dxlow_"))) {
+    // debug.krkr2.dxnames 0: as the original, which knows no such names
+    if(PERF_SWITCH("dxnames", 1) && !storagename.StartsWith(TJS_W("dx_")) && !storagename.StartsWith(TJS_W("dxlow_"))) {
         ttstr dxName = ttstr(TJS_W("dx_")) + storagename;
         result = TVPAutoPathTable.Find(dxName);
         if(result) {
+            if(D3DTrace::on()) D3DTrace::count("a name that is there only as dx_"); // EffectLog.h
             ttstr found = *result + dxName;
             TVPAutoPathCache.Add(name, found);
             return found;
@@ -1230,6 +1234,7 @@ ttstr TVPGetPlacedPath(const ttstr &_name) {
         ttstr dxlowName = ttstr(TJS_W("dxlow_")) + storagename;
         result = TVPAutoPathTable.Find(dxlowName);
         if(result) {
+            if(D3DTrace::on()) D3DTrace::count("a name that is there only as dxlow_"); // EffectLog.h
             ttstr found = *result + dxlowName;
             TVPAutoPathCache.Add(name, found);
             return found;

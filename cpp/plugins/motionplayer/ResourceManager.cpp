@@ -3,6 +3,8 @@
 //
 
 #include "ResourceManager.h"
+#include "visual/D3DTrace.h" // EffectLog.h
+#include "visual/PerfSwitch.h"
 #include "PsbScript.h"
 #include "MsgIntf.h"
 
@@ -59,17 +61,17 @@ std::string motion::ResourceManager::canonicalizeKey(const ttstr &_path) {
     } else if(path.StartsWith(TJS_W("lzfs://"))) {
         path = ttstr(path.c_str() + 7);
     }
+    // As in the original (0x10063870) a file goes by the place where it lies, and the files of a manager are searched in the order of
+    // these places. So "x.psb", "dx_x.psb" and "dxlow_x.psb" are three files, too.
+    if(!path.IsEmpty()) {
+        if(const ttstr placed = TVPGetPlacedPath(path); !placed.IsEmpty()) return placed.AsStdString();
+    }
     std::string s = path.AsLowerCase().AsStdString();
     for(char &c : s) {
         if(c == '\\') c = '/';
     }
     size_t slashPos = s.find_last_of('/');
     size_t basePos = (slashPos == std::string::npos) ? 0 : slashPos + 1;
-    if(s.compare(basePos, 6, "dxlow_") == 0) {
-        s.erase(basePos, 6);
-    } else if(s.compare(basePos, 3, "dx_") == 0) {
-        s.erase(basePos, 3);
-    }
     size_t dotPos = s.rfind('.');
     if(dotPos == std::string::npos || dotPos < basePos) {
         s += ".psb";
@@ -110,9 +112,8 @@ static ttstr resolveActualPSBStoragePath(ttstr rawPath) {
     if(fnameLower.rfind("dx_", 0) == 0 || fnameLower.rfind("dxlow_", 0) == 0) {
         pushCand(s);
     } else {
-        pushCand(dir + "dx_" + fname);
-        pushCand(s);
-        pushCand(dir + "dxlow_" + fname);
+        pushCand(s); // the file that was asked for, when it is there
+        if(PERF_SWITCH("dxnames", 1)) pushCand(dir + "dx_" + fname), pushCand(dir + "dxlow_" + fname); // debug.krkr2.dxnames 0: as the original, no other name
     }
 
     for(const auto &cand : candidates) {
@@ -131,6 +132,11 @@ tTJSVariant motion::ResourceManager::load(ttstr path) const {
         path = ttstr(path.c_str() + 7);
     }
     const auto canonical = canonicalizeKey(path);
+    if(D3DTrace::on()) { // EffectLog.h
+        const std::string base = canonical.substr(canonical.find_last_of("/\\>") + 1); // EffectLog.h
+        ttstr asked = TVPExtractStorageName(path); asked.ToLowerCase(); // EffectLog.h
+        D3DTrace::count(std::string("motion file asked for by a name of the kind ") + D3DTrace::prefix(asked) + ", found " + D3DTrace::prefix(ttstr(base))); // EffectLog.h
+    } // EffectLog.h
     ++_state->version;
 
     std::shared_ptr<PSB::PSBFile> file;

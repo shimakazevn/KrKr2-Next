@@ -56,14 +56,20 @@ namespace motion::core {
         // 0x1006d030
         bool pointOf(const std::string &layer, double &x, double &y) override {
             const MotionPlayer::Node *n = _player ? _player->findDeep(layer) : nullptr;
-            if(!n || n->type != MotionPlayer::Shape || n->shape != 0) return false;
+            if(!n || n->type != MotionPlayer::Shape || n->shape != 0 || n->current().empty) return false;
             x = n->point[0];
             y = n->point[1];
             return true;
         }
-        bool hasVariable(const std::string &) const override { return false; }
+        bool hasVariable(const std::string &name) const override { return _player && _player->drives(name); }
         double variable(const std::string &name) const override { return _player ? _player->variable(name) : 0.0; }
-        bool variableRange(const std::string &, EmoteRange &) const override { return false; }
+        bool variableRange(const std::string &name, EmoteRange &range) const override { // 0x1002ef10
+            double lo = range.min, hi = range.max;
+            if(_player) _player->variableRange(name, lo, hi);
+            if(!(lo <= hi)) return false;
+            range.min = lo, range.max = hi;
+            return true;
+        }
 
         double camera[6] = { 1.0, 0.0, 0.0, 1.0, 0.0, 0.0 };
 

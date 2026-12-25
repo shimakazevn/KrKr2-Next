@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 #include <memory>
 #include <stdexcept>
@@ -43,6 +44,24 @@ namespace motion::core {
         uint32_t _word = 0;
     };
 
+    // Some files hold "1" instead of 1, for switches ("enabled") as well as for amounts. The original reads every value as a variable of
+    // TJS, which makes a number of such a string (TJSParseNumber). What is no number counts as 0.
+    inline double psbNumberOf(const char *s) {
+        const bool minus = *s == '-';
+        if(minus || *s == '+') {
+            ++s;
+            while(*s == ' ' || *s == '\t' || *s == '\r' || *s == '\n') ++s;
+        }
+        double v = 0.0;
+        const auto digits = [&](const char *from, int base) { v = static_cast<double>(std::strtoll(from, nullptr, base)); };
+        if(std::strncmp(s, "true", 4) == 0) v = 1.0;
+        else if(*s == '0' && (s[1] == 'x' || s[1] == 'X')) digits(s + 2, 16);
+        else if(*s == '0' && (s[1] == 'b' || s[1] == 'B')) digits(s + 2, 2);
+        else if(*s == '0' && s[1] >= '0' && s[1] <= '7') digits(s + 1, 8);
+        else if((*s >= '0' && *s <= '9') || *s == '.') v = std::strtod(s, nullptr);
+        return minus ? -v : v;
+    }
+
     class PsbObject;
 
     class PsbValue {
@@ -59,7 +78,7 @@ namespace motion::core {
         inline Type type() const;
         bool isNumber() const {
             const Type t = type();
-            return t == Bool || t == Int || t == Real;
+            return t == Bool || t == Int || t == Real || t == String; // psbNumberOf()
         }
 
         inline bool asBool() const;
@@ -317,6 +336,7 @@ namespace motion::core {
             case 4: return integer(*_at - 4);
             case 10:
             case 11: return static_cast<int64_t>(asDouble());
+            case 7: return static_cast<int64_t>(psbNumberOf(asString()));
             default: return 0;
         }
     }
@@ -335,6 +355,7 @@ namespace motion::core {
                 std::memcpy(&d, _at + 1, sizeof d);
                 return d;
             }
+            case 7: return psbNumberOf(asString());
             default: return static_cast<double>(asInt64());
         }
     }

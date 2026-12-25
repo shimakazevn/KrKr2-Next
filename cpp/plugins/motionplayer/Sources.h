@@ -63,14 +63,15 @@ namespace motion {
             std::vector<uint8_t> keep;
             const uint8_t *from = texture.bytes(keep);
             if(!from) return;
+            const int red = texture.redFirst() ? 0 : 2;
             const int _left = own ? 0 : this->_left, _top = own ? 0 : this->_top;
             const int w = std::min({ _width, texture.width - _left, static_cast<tjs_int>(base->MainImage->GetWidth()) });
             const int h = std::min({ _height, texture.height - _top, static_cast<tjs_int>(base->MainImage->GetHeight()) });
             for(int y = 0; y < h; ++y) {
                 const uint8_t *s = from + (static_cast<size_t>(_top + y) * texture.width + _left) * 4;
                 auto *d = reinterpret_cast<uint8_t *>(base->MainImage->GetScanLineForWrite(y));
-                for(int x = 0; x < w; ++x, s += 4, d += 4) { // red and blue are the other way round here
-                    d[0] = s[2], d[1] = s[1], d[2] = s[0], d[3] = s[3];
+                for(int x = 0; x < w; ++x, s += 4, d += 4) { // here red is the first
+                    d[0] = s[red], d[1] = s[1], d[2] = s[2 - red], d[3] = s[3];
                 }
             }
             base->SetImageModified(true);

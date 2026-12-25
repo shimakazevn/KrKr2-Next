@@ -13,6 +13,7 @@
 #include <cstdint>
 #include <cstring>
 #include <ctime>
+#include <string> // EffectLog.h
 
 #include "EmoteMetadata.h"
 
@@ -69,10 +70,13 @@ namespace motion::core {
     class EmoteWind {
     public:
         bool active() const { return _active; }
+        std::string text() const { return _active ? std::to_string(_startGiven) + "," + std::to_string(_goalGiven) + "," + std::to_string(_speed) + "," + std::to_string(_min) + "," + std::to_string(_max) : "off:" + _asked; } // EffectLog.h
+        std::string _asked = "never"; // EffectLog.h
         void stop() { _active = false; }
 
         // Gusts between min and max strength travel from start to goal.
         void start(double start, double goal, double speed, double min, double max, double modelScale) {
+            _asked = std::to_string(start) + "," + std::to_string(goal) + "," + std::to_string(speed) + "," + std::to_string(min) + "," + std::to_string(max); // EffectLog.h
             if(speed < 0.0) {
                 std::swap(start, goal);
                 speed = -speed;

@@ -18,7 +18,7 @@
 
 namespace motion {
 
-    // Read as 4 bytes for each pixel: blue first, straight alpha.
+    // Read as 4 bytes for each pixel: blue first, or red first (redFirst()), straight alpha.
     struct TexturePixels {
         int width = 0, height = 0;
         std::shared_ptr<PSB::PSBResource> resource; // what holds them in the file, to tell pictures apart
@@ -38,6 +38,11 @@ namespace motion {
         }
         size_t blocks() const { return core::motionBlocks(width, height) * 16; }
         bool isAstc() const { return _kind == Kind::ASTC; }
+        // Files made for some machines hold red first. emoteplayer.dll refuses those ("spec" must be krkr).
+        bool redFirst() const { return _redFirst && _kind == Kind::Plain; }
+        // EffectLog.h: plain, grey, DXT5, ASTC, palette; 10 more when packed
+        int kindNumber() const { return (_palette ? 4 : static_cast<int>(_kind)) + (_packed ? 10 : 0); }
+        int specNumber() const { return _spec; } // EffectLog.h: krkr, win, common, ems, vita, psp, another
         // The bytes, unpacked to keep when they are not as they should be. Null when there are none, and for ASTC.
         const uint8_t *bytes(std::vector<uint8_t> &keep) const {
             if(!resource || resource->bytes().empty() || width <= 0 || height <= 0) return nullptr;
@@ -81,6 +86,9 @@ namespace motion {
         static TexturePixels read(PSB::PSBFile &file, const std::vector<std::string> &way) {
             TexturePixels t;
             auto value = file.getStructure() ? file.getStructure()->root() : core::PsbValue();
+            const std::string spec = value.type() == core::PsbValue::Dict ? value.text("spec") : std::string();
+            t._spec = spec == "krkr" ? 0 : spec == "win" ? 1 : spec == "common" ? 2 : spec == "ems" ? 3 : spec == "vita" ? 4 : spec == "psp" ? 5 : 9; // EffectLog.h
+            t._redFirst = spec == "common" || spec == "ems" || spec == "vita" || spec == "psp"; // as PSB::Extension::defaultPalettePixelFormat
             for(const auto &key : way) value = value[key.c_str()];
             if(value.type() != core::PsbValue::Dict) return t;
             const auto held = [&](const char *key) -> std::shared_ptr<PSB::PSBResource> {
@@ -110,7 +118,8 @@ namespace motion {
         }
 
         enum class Kind { Plain, Grey, DXT5, ASTC } _kind = Kind::Plain; // Grey: A8L8
-        bool _packed = false;
+        bool _packed = false, _redFirst = false;
+        int _spec = 9; // EffectLog.h
         std::shared_ptr<PSB::PSBResource> _palette;
     };
 

@@ -183,6 +183,11 @@ namespace motion::core {
             _wind.start(start, goal, speed, min, max, _metadata->scale);
         }
         void stopWind() { _wind.stop(); }
+        int routeOf(const std::string &name) const { // EffectLog.h: 0 physics, eye, brow, mouth, 4 transition, 5 selector, 6 at once, 7 none
+            const auto it = _routes.find(name);
+            return it != _routes.end() ? static_cast<int>(it->second.kind) : 7;
+        }
+        std::string windText() const { return _wind.text(); } // EffectLog.h
 
         // part: "bust", "hair" or "parts"
         void setOuterForce(const std::string &part, double x, double y, double frames = 0.0, double easing = 0.0) {

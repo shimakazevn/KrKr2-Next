@@ -95,6 +95,12 @@ namespace motion::core {
         cellH = static_cast<double>(h) / std::max(1, h * division / std::max(1, w));
     }
 
+    // The original makes the picture small and large again in steps of 1/65536 that are rounded down. Where cells do not come out even, a middle
+    // that would lie on the border of two pixels therefore falls to the first one. What is to be taken off the middle, in pixels.
+    inline double emotePixelateLean(int size, int cells) {
+        return cells > 0 && (static_cast<long long>(size) << 16) % cells ? 1.0 / 256 : 0.0;
+    }
+
     inline int emoteBlurRadius(double w, double h, double param) {
         return std::max(0, (static_cast<int>(std::max(w, h) * param) - 1) / 2);
     }

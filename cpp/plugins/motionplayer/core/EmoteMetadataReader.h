@@ -83,11 +83,6 @@ namespace motion::core {
             return m;
         }
 
-        // A value that a script would read as a number. Some files hold "20" instead of 20.
-        static double loose(const Value &v) {
-            if(!v) return 0.0;
-            return v.type() == Value::String ? std::strtod(v.asString(), nullptr) : v.asDouble();
-        }
 
     private:
         static bool controlled(const EmoteModelMetadata &m, const std::string &name) {
@@ -194,7 +189,7 @@ namespace motion::core {
             auto &range = m.variableRanges[label];
             auto &frames = m.variableFrames[label];
             for(const auto &f : each(v["frameList"])) {
-                const double frame = loose(f["frame"]);
+                const double frame = f["frame"].asDouble();
                 range.min = std::min(range.min, frame);
                 range.max = std::max(range.max, frame);
                 frames.push_back({ f.text("label"), static_cast<float>(frame) });
@@ -211,8 +206,8 @@ namespace motion::core {
                 EmoteTimelineDef d;
                 d.label = v.text("label");
                 d.isDiff = v.integer("diff") != 0;
-                d.loopBegin = v.number("loopBegin", -1.0);
                 d.loopEnd = v.number("loopEnd", -1.0);
+                d.loopBegin = v.number("loopBegin", v["loopEnd"] ? 0.0 : -1.0); // goes round, too; without both the original never returns
                 d.lastTime = v.number("lastTime", -1.0);
                 double last = 0.0;
                 for(const auto &t : each(v["variableList"])) {
@@ -226,8 +221,8 @@ namespace motion::core {
                         k.empty = f.integer("type") == 0;
                         if(!k.empty) {
                             const auto content = f["content"];
-                            k.value = loose(content["value"]);
-                            k.power = emoteEasingPower(loose(content["easing"]));
+                            k.value = content["value"].asDouble();
+                            k.power = emoteEasingPower(content["easing"].asDouble());
                         }
                         track.keyframes.push_back(k);
                     }

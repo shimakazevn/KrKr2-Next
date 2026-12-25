@@ -231,14 +231,19 @@ namespace motion {
         // changes those. Multiplied by an alpha of 0 to 7 and divided again, 8 bits would lose their colours, which an opaque layer shows.
         class Straight {
         public:
-            explicit Straight(bool on) : _before(straight()) { straight() = on; }
-            ~Straight() { straight() = _before; }
+            // opaque: the target is a layer whose alpha says nothing. The original mixes there with the functions of Kirikiri, see formula().
+            explicit Straight(bool on, bool opaque = false) : _before(straight()), _opaque(overOpaque()) { straight() = on, overOpaque() = on && opaque; }
+            ~Straight() { straight() = _before, overOpaque() = _opaque; }
             Straight(const Straight &) = delete;
             Straight &operator=(const Straight &) = delete;
 
         private:
-            bool _before;
+            bool _before, _opaque;
         };
+        static bool &overOpaque() {
+            static bool on = false;
+            return on;
+        }
 
         static bool isStraight() { return straight(); }
 
@@ -248,9 +253,9 @@ namespace motion {
                                  const EmoteTriangles &tris, int opacity, int mode) {
             if(blendsAlone(mode)) return blendWithoutReading(dst, clip, src, tris, opacity, mode);
             static std::map<int, iTVPRenderMethod *> methods;
-            auto &method = methods[mode * 8 + 4 * straight() + 2 * layers() + nearest()];
+            auto &method = methods[mode * 16 + 8 * overOpaque() + 4 * straight() + 2 * layers() + nearest()];
             if(!method) {
-                const std::string name = std::string(layers() ? "EmoteLayer" : "EmoteBlend") + (nearest() ? "Near" : "") + (straight() ? "Straight" : "") + std::to_string(mode);
+                const std::string name = std::string(layers() ? "EmoteLayer" : "EmoteBlend") + (nearest() ? "Near" : "") + (straight() ? "Straight" : "") + (overOpaque() ? "Opaque" : "") + std::to_string(mode);
                 const bool grey = layers() && mode == core::kBlendGray; // a picture of what is below in grey, laid over it
                 const bool scaled = mode == core::kBlendAdd || mode == core::kBlendBurn5;
                 const std::string script = std::string("uniform float opacity;\nuniform vec2 texels;\n"
@@ -432,19 +437,22 @@ namespace motion {
         // area in cells of cw x ch, counted from the corner of src, of which the first width x height pixels count.
         // Each cell has the colour in its middle. One rectangle, however many cells: they took up to a megabyte of
         // vertices for a picture. A pixel that lies on the edge of a cell belongs to the one that begins there.
-        static void cells(tTVPBaseBitmap *dst, const tTVPRect &area, const tTVPBaseBitmap *src, double cw, double ch, int width, int height) {
+        static void cells(tTVPBaseBitmap *dst, const tTVPRect &area, const tTVPBaseBitmap *src, double cw, double ch, int width, int height, double leanX = 0.0, double leanY = 0.0) {
             static iTVPRenderMethod *method =
                 compile("EmoteCells",
                         "uniform vec2 texels;\n"
                         "uniform vec4 cell;\n" // its size, that of the picture
+                        "uniform vec2 lean;\n" // emotePixelateLean()
                         "void main() {\n"
-                        "    vec2 middle = (floor(v_texCoord0 * texels / cell.xy + 0.0005) + 0.5) * cell.xy;\n"
+                        "    vec2 middle = (floor(v_texCoord0 * texels / cell.xy + 0.0005) + 0.5) * cell.xy - lean;\n"
                         "    middle = floor(clamp(middle, vec2(0.0), cell.zw - 1.0) + 0.001) + 0.5;\n"
                         "    gl_FragColor = texture2D(tex0, middle / texels);\n"
                         "}", 1, 0)->SetBlendFuncSeparate(kFuncAdd, kOne, kZero, kOne, kZero);
             tellTexels(method, src);
             float cell[4] = { static_cast<float>(cw), static_cast<float>(ch), static_cast<float>(width), static_cast<float>(height) };
             method->SetParameterFloatArray(method->EnumParameterID("cell"), cell, 4);
+            float lean[2] = { static_cast<float>(leanX), static_cast<float>(leanY) };
+            method->SetParameterFloatArray(method->EnumParameterID("lean"), lean, 2);
             submit(method, dst, area, src, rectTriangles(area, 0, 0), 255);
         }
 
@@ -544,14 +552,17 @@ namespace motion {
                     return "return mix(2.0 * d * s, 1.0 - 2.0 * (1.0 - d) * (1.0 - s), step(0.5, s));";
                 case kBlendSoftLight:
                     return "return pow(max(d, 0.0001), mix(2.0 * (1.0 - s), 0.5 / max(s, 0.001), step(0.5, s)));";
-                case kBlendColorDodge: return "return d / max(1.0 - s, 0.0001);";
+                case kBlendColorDodge: // with whole white above, black below turns white, too
+                    return overOpaque() ? "return max(d / max(1.0 - s, 0.0001), step(0.999, s));" : "return d / max(1.0 - s, 0.0001);";
                 case kBlendColorBurn: return "return 1.0 - (1.0 - d) / max(s, 0.0001);";
                 case kBlendLighten: return "return max(d, s);";
                 case kBlendDarken: return "return min(d, s);";
                 case kBlendDifference: return "return abs(d - s);";
                 case kBlendExclusion: return "return d + s - 2.0 * d * s;";
                 // bitmaps hold red in the first channel
-                case kBlendGray: return "return dot(d, vec3(0.298912, 0.586611, 0.114478)) * s;";
+                case kBlendGray: // over an opaque layer the weights of doGrayScale()
+                    if(overOpaque()) return "return vec3(dot(d, vec3(54.0, 183.0, 19.0) / 256.0)) * s;";
+                    return "return dot(d, vec3(0.298912, 0.586611, 0.114478)) * s;";
                 default: return "return s;";
             }
         }

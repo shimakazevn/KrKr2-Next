@@ -346,6 +346,9 @@ static tTJSVariant ToScript(const std::vector<std::string> &list) {
         if(!player) return TJS_E_NATIVECLASSCRASH;                                                 \
         if(count < (min) || count > (max)) return TJS_E_BADPARAMCOUNT;                             \
         [[maybe_unused]] core::EmotePlayerCore &emote = player->emote();                           \
+        if(motion::EffectLog::on())                                                                \
+            player->logCall(count > 0 && p[0]->Type() == tvtVoid ? #name "(void)" : #name, std::strstr(#name, "Timeline") && count > 0 ? 1 : std::strcmp(#name, "Player_setVariable") ? 0 : 2, \
+                            count > 0 && p[0]->Type() == tvtString ? TextArg(count, p, 0) : std::string(), count > 2 && Arg(count, p, 2) > 0.0, count > 1 ? Arg(count, p, 1) : 0.0); \
         __VA_ARGS__                                                                                \
         return TJS_S_OK;                                                                           \
     }
@@ -1021,6 +1024,32 @@ template <class T> static tjs_error MakePlayer(T **result, tjs_int count, tTJSVa
     NCB_METHOD_RAW_CALLBACK(frameProgress, Player_frameProgress, 0);                               \
     NCB_METHOD_RAW_CALLBACK(modifyRoot, Player_modifyRoot, 0);
 
+// Names that the players of the original do not have, "storage" neither of them. What a script puts there is its own and does nothing to the character: "speed" 0 or another
+// "storage" stopped the whole figure here. They can be read before, too, because older scripts of this port do so.
+#define OWN_OF_SCRIPT(name, before)                                                                \
+    static tjs_error EmotePlayer_get_own_##name(tTJSVariant *r, tjs_int n, tTJSVariant **p, iTJSDispatch2 *objthis) { \
+        auto *player = GetPlayerInstance(objthis);                                                 \
+        if(!player) return TJS_E_NATIVECLASSCRASH;                                                 \
+        const auto own = player->ownOfScript.find(#name);                                          \
+        if(own == player->ownOfScript.end()) return before(r, n, p, objthis);                      \
+        if(r) *r = own->second;                                                                    \
+        return TJS_S_OK;                                                                           \
+    }                                                                                              \
+    static tjs_error EmotePlayer_set_own_##name(tTJSVariant *, tjs_int n, tTJSVariant **p, iTJSDispatch2 *objthis) { \
+        auto *player = GetPlayerInstance(objthis);                                                 \
+        if(!player) return TJS_E_NATIVECLASSCRASH;                                                 \
+        if(n < 1) return TJS_E_BADPARAMCOUNT;                                                      \
+        player->ownOfScript[#name] = *p[0];                                                        \
+        return TJS_S_OK;                                                                           \
+    }
+OWN_OF_SCRIPT(storage, Player_getStorage)
+OWN_OF_SCRIPT(tickCount, Player_getTickCount)
+OWN_OF_SCRIPT(speed, Player_getSpeed)
+OWN_OF_SCRIPT(colorWeight, Player_getColorWeight)
+OWN_OF_SCRIPT(tags, Player_getTags)
+OWN_OF_SCRIPT(mirror, EmotePlayer_getMirror)
+#undef OWN_OF_SCRIPT
+
 NCB_REGISTER_SUBCLASS_DELAY(Player) {
     Factory(&MakePlayer<motion::Player>);
     PLAYER_BOTH
@@ -1066,7 +1095,7 @@ NCB_REGISTER_SUBCLASS_DELAY(Player) {
     NCB_PROPERTY_RAW_CALLBACK(enableD3D, Player_getEnableD3D, Player_setEnableD3D, TJS_STATICMEMBER);
     NCB_PROPERTY_RAW_CALLBACK_RO(playing, Player_getPlaying, 0);
     NCB_PROPERTY_RAW_CALLBACK_RO(allplaying, Player_getAllplaying, 0);
-    NCB_PROPERTY_RAW_CALLBACK(storage, Player_getStorage, Player_setStorage, 0);
+    NCB_PROPERTY_RAW_CALLBACK(storage, EmotePlayer_get_own_storage, EmotePlayer_set_own_storage, 0);
     NCB_PROPERTY_RAW_CALLBACK(motion, Player_getMotion, Player_setMotion, 0);
     NCB_PROPERTY_RAW_CALLBACK(chara, Player_getChara, Player_setChara, 0);
     NCB_PROPERTY_RAW_CALLBACK(tickCount, Player_getTickCount, Player_setTickCount, 0);
@@ -1158,25 +1187,26 @@ NCB_REGISTER_SUBCLASS_DELAY(EmotePlayer) {
     // Reuse Player methods since EmotePlayer inherits from Player and GetPlayerInstance supports it
     // no "playing" here: a character of the original does not have it, it has "animating"
     NCB_PROPERTY_RAW_CALLBACK_RO(animating, Player_getAnimating, 0);
-    NCB_PROPERTY_RAW_CALLBACK(storage, Player_getStorage, Player_setStorage, 0);
+    NCB_PROPERTY_RAW_CALLBACK(storage, EmotePlayer_get_own_storage, EmotePlayer_set_own_storage, 0);
     NCB_PROPERTY_RAW_CALLBACK(motion, Player_getMotion, Player_setMotion, 0);
     NCB_PROPERTY_RAW_CALLBACK(chara, Player_getChara, Player_setChara, 0);
-    NCB_PROPERTY_RAW_CALLBACK(tickCount, Player_getTickCount, Player_setTickCount, 0);
+    NCB_PROPERTY_RAW_CALLBACK(tickCount, EmotePlayer_get_own_tickCount, EmotePlayer_set_own_tickCount, 0);
     // in frames, unlike those of Motion.Player: 0x100680c0, 0x100680d0
     NCB_PROPERTY_RAW_CALLBACK_RO(lastTime, Player_getFrameLastTime, 0);
     NCB_PROPERTY_RAW_CALLBACK_RO(loopTime, Player_getFrameLoopTime, 0);
     NCB_PROPERTY_RAW_CALLBACK_RO(frameLastTime, Player_getFrameLastTime, 0);
     NCB_PROPERTY_RAW_CALLBACK_RO(frameLoopTime, Player_getFrameLoopTime, 0);
+    NCB_PROPERTY_RAW_CALLBACK(__maskMode, Player_getMaskMode, Player_setMaskMode, 0); // for D3DEmotePlayer; the original has none here
     NCB_PROPERTY_RAW_CALLBACK(motionKey, Player_getMotionKey, Player_setMotionKey, 0);
     NCB_PROPERTY_RAW_CALLBACK(project, Player_getMotionKey, Player_setMotionKey, 0);
-    NCB_PROPERTY_RAW_CALLBACK(speed, Player_getSpeed, Player_setSpeed, 0);
+    NCB_PROPERTY_RAW_CALLBACK(speed, EmotePlayer_get_own_speed, EmotePlayer_set_own_speed, 0);
     NCB_PROPERTY_RAW_CALLBACK(completionType, Player_getCompletionType, Player_setCompletionType, 0);
     NCB_PROPERTY_RAW_CALLBACK_RO(variableKeys, Player_getVariableKeys, 0);
     NCB_PROPERTY_RAW_CALLBACK(outline, Player_getOutline, Player_setOutline, 0);
-    NCB_PROPERTY_RAW_CALLBACK(colorWeight, Player_getColorWeight, Player_setColorWeight, 0);
+    NCB_PROPERTY_RAW_CALLBACK(colorWeight, EmotePlayer_get_own_colorWeight, EmotePlayer_set_own_colorWeight, 0);
     NCB_PROPERTY_RAW_CALLBACK(onAction, Player_getOnAction, Player_setOnAction, 0);
     NCB_PROPERTY_RAW_CALLBACK(onSync, Player_getOnSync, Player_setOnSync, 0);
-    NCB_PROPERTY_RAW_CALLBACK_RO(tags, Player_getTags, 0);
+    NCB_PROPERTY_RAW_CALLBACK(tags, EmotePlayer_get_own_tags, EmotePlayer_set_own_tags, 0);
     NCB_METHOD_RAW_CALLBACK(play, Player_play, 0);
     NCB_METHOD_RAW_CALLBACK(stop, Player_stop, 0);
     NCB_METHOD_RAW_CALLBACK(progress, Player_progress, 0);
@@ -1245,7 +1275,7 @@ NCB_REGISTER_SUBCLASS_DELAY(EmotePlayer) {
     NCB_METHOD_RAW_CALLBACK(convergeOrbitControl, EmotePlayer_converge<nullptr>, TJS_STATICMEMBER);
     NCB_METHOD_RAW_CALLBACK(convergeClampControl, EmotePlayer_converge<nullptr>, TJS_STATICMEMBER);
     NCB_METHOD_RAW_CALLBACK(convergeSelectorControl, EmotePlayer_converge<nullptr>, TJS_STATICMEMBER);
-    NCB_PROPERTY_RAW_CALLBACK(mirror, EmotePlayer_getMirror, EmotePlayer_setMirror, 0);
+    NCB_PROPERTY_RAW_CALLBACK(mirror, EmotePlayer_get_own_mirror, EmotePlayer_set_own_mirror, 0);
     NCB_METHOD_RAW_CALLBACK(setOuterForce, EmotePlayer_setOuterForce, 0);
     NCB_METHOD_RAW_CALLBACK(fadeInTimeline, EmotePlayer_fadeInTimeline, 0);
     NCB_METHOD_RAW_CALLBACK(getTimelineTotalFrameCount, EmotePlayer_getTimelineTotalFrameCount, 0);

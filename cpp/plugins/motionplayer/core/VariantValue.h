@@ -3,6 +3,7 @@
 //
 #pragma once
 
+#include "PsbObject.h"
 #include "Variant.h"
 
 namespace motion::core {
@@ -25,9 +26,9 @@ namespace motion::core {
                 default: return Void;
             }
         }
-        bool asBool() const { return type() == Number && _v->real() != 0.0; }
-        int asInt() const { return type() == Number ? static_cast<int>(_v->integer()) : 0; }
-        double asDouble() const { return type() == Number ? _v->real() : 0.0; }
+        bool asBool() const { return type() == String ? asInt() != 0 : type() == Number && _v->real() != 0.0; }
+        int asInt() const { return type() == String ? static_cast<int>(asDouble()) : type() == Number ? static_cast<int>(_v->integer()) : 0; }
+        double asDouble() const { return type() == String ? psbNumberOf(asString()) : type() == Number ? _v->real() : 0.0; }
         float asFloat() const { return static_cast<float>(asDouble()); }
         const char *asString() const { return type() == String ? _v->string().c_str() : ""; }
 
@@ -37,11 +38,11 @@ namespace motion::core {
 
         double number(const char *key, double def = 0.0) const {
             const VariantValue v = (*this)[key];
-            return v.type() == Number ? v.asDouble() : def;
+            return v.type() == Number || v.type() == String ? v.asDouble() : def;
         }
         int integer(const char *key, int def = 0) const {
             const VariantValue v = (*this)[key];
-            return v.type() == Number ? v.asInt() : def;
+            return v.type() == Number || v.type() == String ? v.asInt() : def;
         }
         std::string text(const char *key) const { return (*this)[key].asString(); }
 
