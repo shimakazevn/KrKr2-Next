@@ -23,6 +23,10 @@ object EngineHost {
                       width: Int, height: Int): Boolean
     /** Makes a part of the container file readable as path. */
     external fun embed(path: String, container: String, offset: Long, size: Long)
+    /** A command to PatchLayers.h with what goes with it in lines; an answer in JSON. May block. */
+    external fun patches(command: String, argument: ByteArray): ByteArray
+    /** Lays the patches that count over the game, before open(); the folder for what is kept of this set of them. */
+    external fun mountPatches(): ByteArray
     external fun startupState(): Int
     /** Runs one frame on the engine's thread; false once the game has ended. */
     external fun tick(deltaMs: Int): Boolean

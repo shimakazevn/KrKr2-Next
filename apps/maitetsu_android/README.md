@@ -7,7 +7,7 @@ directly into the window; there is no Flutter and no list of games.
 |---|---|
 | `MaitetsuActivity.kt` | Window, touch, finding the game data, dialogs |
 | `EngineHost.kt` | Calls into the engine (`platforms/android/cpp/game_host_jni.cpp`) |
-| `PatchUpdater.kt` | Translation updates |
+| `Patches.kt`, `PatchesActivity.kt` | Patches in layers and translation updates; the rules are in `cpp/core/environ/PatchLayers.h` |
 | `KR2Activity.kt` | What the engine itself asks of its activity |
 
 ## Build

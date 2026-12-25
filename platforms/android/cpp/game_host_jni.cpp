@@ -73,6 +73,27 @@ HOST_METHOD(void, embed)(JNIEnv* env, jobject, jstring path, jstring container, 
     TVPAddEmbeddedFile(ToUtf8(env, path), ToUtf8(env, container), offset, size);
 }
 
+// Texts as bytes: Java's own UTF-8 is another one for letters beyond 16 bits.
+jbyteArray ToBytes(JNIEnv* env, const char* text) {
+    const auto size = static_cast<jsize>(std::strlen(text));
+    jbyteArray bytes = env->NewByteArray(size);
+    if (bytes) env->SetByteArrayRegion(bytes, 0, size, reinterpret_cast<const jbyte*>(text));
+    return bytes;
+}
+
+HOST_METHOD(jbyteArray, patches)(JNIEnv* env, jobject, jstring command, jbyteArray argument) {
+    std::string given(static_cast<size_t>(env->GetArrayLength(argument)), '\0');
+    env->GetByteArrayRegion(argument, 0, static_cast<jsize>(given.size()), reinterpret_cast<jbyte*>(given.data()));
+    std::string out(1 << 16, '\0');
+    return engine_patches(ToUtf8(env, command).c_str(), given.c_str(), out.data(), out.size()) == ENGINE_RESULT_OK ? ToBytes(env, out.c_str()) : ToBytes(env, "{}");
+}
+
+HOST_METHOD(jbyteArray, mountPatches)(JNIEnv* env, jobject) {
+    char cache[4096] = "";
+    engine_mount_patches(cache, sizeof cache);
+    return ToBytes(env, cache);
+}
+
 HOST_METHOD(jint, startupState)(JNIEnv*, jobject) {
     uint32_t state = ENGINE_STARTUP_STATE_IDLE;
     engine_get_startup_state(g_engine, &state);

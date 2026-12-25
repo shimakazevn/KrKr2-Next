@@ -34,9 +34,11 @@ android {
         versionName = "1.0.0"
         // Where release_patch.py publishes the translation; -PpatchUrl=http://... to test.
         val testServer = project.findProperty("patchUrl") as String?
-        val patchUrl = testServer
-            ?: "https://github.com/shimakazevn/maitetsu-mobile-update/releases/download/mobile-patch/"
-        buildConfigField("String", "PATCH_URL", "\"$patchUrl\"")
+        // The one address of the manifest; iOS has the same in Patches.swift.
+        val patchManifestUrl = (testServer
+            ?: "https://github.com/shimakazevn/maitetsu-mobile-update/releases/download/mobile-patch/") + "patch3.json"
+        buildConfigField("String", "PATCH_MANIFEST_URL", "\"$patchManifestUrl\"")
+        buildConfigField("boolean", "TEST_SERVER", (testServer != null).toString())
         manifestPlaceholders["testServer"] = (testServer != null).toString()
         // -PengineTest: an app of its own next to the game, for made-up models that a test puts into its own folder. It may not look anywhere else.
         val engineTest = project.hasProperty("engineTest")

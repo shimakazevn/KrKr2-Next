@@ -43,7 +43,9 @@ class MaitetsuActivity : KR2Activity(), SurfaceHolder.Callback, Choreographer.Fr
     private lateinit var pictures: PictureNotice
     private var quitting = false
     private var patchBusy = false
-    private var packagedPatch: PatchUpdater.Slice? = null
+    private var container: File? = null // the file that holds the archives, and where in it the patch lies that came with them
+    private var packagedAt = 0L
+    private var packagedSize = 0L
     private var resumed = false
     private var ticking = false
     private var lastFrameNanos = 0L
@@ -79,6 +81,7 @@ class MaitetsuActivity : KR2Activity(), SurfaceHolder.Callback, Choreographer.Fr
         super.onResume()
         resumed = true
         if (running) EngineHost.setPaused(false)
+        lookForPatches()
         update()
     }
 
@@ -145,7 +148,10 @@ class MaitetsuActivity : KR2Activity(), SurfaceHolder.Callback, Choreographer.Fr
         }
         if (dialog?.isShowing == true) return
         if (BuildConfig.ENGINE_TEST) {
-            File(getExternalFilesDir(null), "data.xp3").takeIf { it.isFile }?.let { open(it.path) }
+            val own = getExternalFilesDir(null)
+            val data = File(own, DATA_FILE).takeIf { it.isFile }?.let { gameInDataFile(it) }
+            if (data != null) return prepare(data)
+            File(own, "data.xp3").takeIf { it.isFile }?.let { open(it.path) }
             return
         }
         embeddedGame()?.let { return prepare(it) }
@@ -164,27 +170,51 @@ class MaitetsuActivity : KR2Activity(), SurfaceHolder.Callback, Choreographer.Fr
         prepare(path)
     }
 
-    /** Settles which translation is used, then opens the game. */
+    /** Settles which patches lie over the game, then opens it. Whatever goes wrong here, the game opens. */
     private fun prepare(path: String) {
         if (patchSettled) return open(path)
         if (patchBusy) return
         patchBusy = true
-        val updater = PatchUpdater(File(path).parentFile!!, packagedPatch)
+        val game = File(path).parentFile!!
+        val own = getExternalFilesDir(null)
+        // Beside the data file, or in the folder of the app. A game in a folder of its own keeps its
+        // patch.xp3 as one of its archives, as on a PC: there only the folder of the app counts.
+        val places = listOfNotNull(container?.parentFile?.takeIf { it.path != applicationInfo.sourceDir.substringBeforeLast('/') }, own)
+            .distinct().filter { it != game }
         @Suppress("DEPRECATION")
         val downloads = Environment.getExternalStorageDirectory().let { listOf(File(it, "Download"), it) }
         thread {
-            var release: PatchUpdater.Release? = null
+            var asks = emptyList<Patches.Layer>()
+            var offer: Patches.Offer? = null
             try {
-                updater.settle(downloads)
-                release = updater.findUpdate()
-            } catch (e: IOException) {
-                Log.w("krkr2", "patch check failed", e)
+                Patches.open(this, game, container, packagedAt, packagedSize, places)
+                if (!BuildConfig.ENGINE_TEST) {
+                    Patches.adopt(downloads)
+                    asks = Patches.scan().layers.filter { it.asks }
+                    offer = Patches.check(this)
+                }
+            } catch (e: Exception) {
+                Log.w("krkr2", "patches", e)
             }
             runOnUiThread {
-                if (isDestroyed) return@runOnUiThread
-                if (release == null) patchDone() else offerUpdate(updater, release)
+                if (!isDestroyed) askForeign(asks) { offer?.let { offerUpdate(it) } ?: patchDone() }
             }
         }
+    }
+
+    /** Patches of the user count only after a yes, because they can hold scripts; each file is asked for once. */
+    private fun askForeign(layers: List<Patches.Layer>, then: () -> Unit) {
+        val layer = layers.firstOrNull() ?: return then()
+        val go = { yes: Boolean ->
+            thread {
+                runCatching { if (yes) Patches.agree(layer) else Patches.turn(layer.kind, false) }
+                runOnUiThread { if (!isDestroyed) askForeign(layers.drop(1), then) }
+            }
+        }
+        dialog = AlertDialog.Builder(this).setTitle(R.string.foreign_title)
+            .setMessage(getString(R.string.foreign_text, layer.path)).setCancelable(false)
+            .setPositiveButton(R.string.foreign_use) { _, _ -> go(true) }
+            .setNegativeButton(R.string.foreign_leave) { _, _ -> go(false) }.show()
     }
 
     private fun patchDone() {
@@ -193,17 +223,23 @@ class MaitetsuActivity : KR2Activity(), SurfaceHolder.Callback, Choreographer.Fr
         update()
     }
 
-    private fun offerUpdate(updater: PatchUpdater, release: PatchUpdater.Release, text: Int = R.string.update_text) {
+    private fun offerUpdate(offer: Patches.Offer, text: Int = R.string.update_text) {
+        val more = if (offer.changelog.isEmpty()) "" else "\n\n" + offer.changelog
         dialog = AlertDialog.Builder(this).setTitle(R.string.update_title)
-            .setMessage(getString(text, megabytes(release.size))).setCancelable(false)
-            .setPositiveButton(R.string.update_now) { _, _ -> downloadUpdate(updater, release) }
+            .setMessage(getString(text, megabytes(offer.size)) + more).setCancelable(false)
+            .setPositiveButton(R.string.update_now) { _, _ -> downloadUpdate(offer) }
+            .setNeutralButton(R.string.skip_version) { d, _ ->
+                thread { runCatching { Patches.skip(offer) } }
+                d.dismiss()
+                patchDone()
+            }
             .setNegativeButton(R.string.later) { d, _ ->
                 d.dismiss()
                 patchDone()
             }.show()
     }
 
-    private fun downloadUpdate(updater: PatchUpdater, release: PatchUpdater.Release) {
+    private fun downloadUpdate(offer: Patches.Offer) {
         val stop = AtomicBoolean()
         val bar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply { max = 1000 }
         val edge = (24 * resources.displayMetrics.density).toInt()
@@ -217,18 +253,30 @@ class MaitetsuActivity : KR2Activity(), SurfaceHolder.Callback, Choreographer.Fr
         thread {
             var failed = false
             try {
-                updater.download(release) { done ->
-                    bar.post { bar.progress = (done * 1000 / release.size).toInt() }
+                Patches.download(offer) { done ->
+                    bar.post { bar.progress = (done * 1000 / offer.size).toInt() }
                     !stop.get()
                 }
-            } catch (e: IOException) {
+            } catch (e: Exception) {
                 Log.w("krkr2", "update failed", e)
                 failed = true
             }
             runOnUiThread {
                 if (isDestroyed) return@runOnUiThread
                 shown.dismiss()
-                if (failed && !stop.get()) offerUpdate(updater, release, R.string.update_failed) else patchDone()
+                if (failed && !stop.get()) offerUpdate(offer, R.string.update_failed) else patchDone()
+            }
+        }
+    }
+
+    /** What lies there now against what the running game has: a new patch counts from the next start. */
+    private fun lookForPatches() {
+        if (BuildConfig.ENGINE_TEST || Patches.running.isEmpty()) return
+        thread {
+            val key = runCatching { Patches.openLast(this)?.key }.getOrNull() ?: return@thread
+            if (key != toldKey && key != Patches.running) runOnUiThread {
+                toldKey = key
+                if (!isDestroyed) Toast.makeText(this, R.string.patches_changed, Toast.LENGTH_LONG).show()
             }
         }
     }
@@ -237,7 +285,16 @@ class MaitetsuActivity : KR2Activity(), SurfaceHolder.Callback, Choreographer.Fr
 
     private fun open(path: String) {
         opened = true
-        if (EngineHost.open(applicationContext, path, filesDir.path, cacheDir.path, width, height)) startFrames()
+        var cache = cacheDir.path
+        if (patchSettled) {
+            EngineHost.mountPatches().toString(Charsets.UTF_8).takeIf { it.isNotEmpty() }?.let { cache = it }
+            runCatching {
+                val status = Patches.scan()
+                Patches.running = status.key
+                Log.i("krkr2", "patches: ${Patches.told(status)}, update check: ${Patches.checked(this)}")
+            }
+        }
+        if (EngineHost.open(applicationContext, path, filesDir.path, cache, width, height)) startFrames()
         else fail()
     }
 
@@ -281,8 +338,10 @@ class MaitetsuActivity : KR2Activity(), SurfaceHolder.Callback, Choreographer.Fr
         for (name in names) {
             assets.openFd("$EMBEDDED_FOLDER/$name").use {
                 EngineHost.embed(File(folder, name).path, applicationInfo.sourceDir, it.startOffset, it.length)
-                if (name == PatchUpdater.NAME) {
-                    packagedPatch = PatchUpdater.Slice(File(applicationInfo.sourceDir), it.startOffset, it.length)
+                container = File(applicationInfo.sourceDir)
+                if (name == PATCH) {
+                    packagedAt = it.startOffset
+                    packagedSize = it.length
                 }
             }
         }
@@ -304,8 +363,11 @@ class MaitetsuActivity : KR2Activity(), SurfaceHolder.Callback, Choreographer.Fr
         if (entries.none { it.name == "data.xp3" }) return null
         val folder = File(data.parentFile, data.nameWithoutExtension).apply { mkdirs() }
         for (e in entries) EngineHost.embed(File(folder, e.name).path, data.path, e.offset, e.size)
-        packagedPatch = entries.firstOrNull { it.name == PatchUpdater.NAME }
-            ?.let { PatchUpdater.Slice(data, it.offset, it.size) }
+        container = data
+        entries.firstOrNull { it.name == PATCH }?.let {
+            packagedAt = it.offset
+            packagedSize = it.size
+        }
         return File(folder, "data.xp3").path
     }
 
@@ -474,10 +536,12 @@ class MaitetsuActivity : KR2Activity(), SurfaceHolder.Callback, Choreographer.Fr
         var opened = false
         var running = false
         var patchSettled = false
+        var toldKey = ""
 
         const val REQUEST_FOLDER = 1
         const val REQUEST_PERMISSION = 2
         const val DATA_FILE = "MaitetsuLastRun.dat"
+        const val PATCH = "patch3.xp3"
         const val EMBEDDED_FOLDER = "game"
         const val KEY_FOLDER = "game_folder"
     }
