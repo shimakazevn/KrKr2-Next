@@ -287,8 +287,18 @@ protected:
         tjs_int Opa;
         tjs_uint32 Color;
         tTVPRect Src, Dest;
+        // A small picture instead of a character, when Picture is set: message windows that let each character fade in lay them one by one on two
+        // bitmaps in turn. Referenced, so that whoever changes it gets a copy.
+        iTVPTexture2D *Picture = nullptr;
+        int Blend = 0; // tTVPBBBltMethod, with Opa; of a character, too
+        bool HoldAlpha = false;
     };
     mutable std::vector<tGlyphDraw> Glyphs;
+    // Nothing but a few characters that wait, on an empty bitmap with alpha. Such a one can be handed on, and laid on another one, without ever being drawn by itself.
+    bool OnlyCharacters() const;
+    // Those of a bitmap that has nothing else, as if its part src were laid at dest over what is here
+    void TakeCharacters(const tTVPNativeBaseBitmap &from, const tTVPRect &src, const tTVPRect &dest);
+    void PutOff(iTVPTexture2D *picture, const tTVPRect &src, const tTVPRect &dest, int blend, tjs_int opa, bool holdalpha);
 
     // Covered and Glyphs are never set both.
     // forgets what is not drawn yet; false if there was nothing

@@ -9,6 +9,8 @@
 // Base Layer Bitmap implementation
 //---------------------------------------------------------------------------
 #define _USE_MATH_DEFINES
+#include "../PerfSwitch.h"
+#include <algorithm>
 #include "tjsCommHead.h"
 
 #include <memory>
@@ -517,8 +519,10 @@ void tTVPNativeBaseBitmap::SetCover(iTVPTexture2D *tex, const tTVPRect &rect,
 //---------------------------------------------------------------------------
 bool tTVPNativeBaseBitmap::DropDeferred() const {
     if(!Glyphs.empty()) {
-        for(auto &g : Glyphs)
-            g.Data->Release();
+        for(auto &g : Glyphs) {
+            if(g.Picture) g.Picture->Release();
+            else g.Data->Release();
+        }
         Glyphs.clear();
         return true;
     }
@@ -537,7 +541,15 @@ void tTVPNativeBaseBitmap::DrawDeferred() const {
         std::vector<tGlyphDraw> glyphs;
         glyphs.swap(Glyphs); // from here on GetTexture() returns directly
         iTVPRenderManager *mgr = TVPGetRenderManager();
+        std::vector<iTVPRenderManager::tOpacity> before;
         for(auto &g : glyphs) {
+            if(g.Picture) {
+                iTVPRenderMethod *method = mgr->BorrowRenderMethod(g.Opa, g.HoldAlpha, g.Blend, before); // somebody may be about to draw with it
+                tRenderTexRectArray::Element picture[] = { tRenderTexRectArray::Element(g.Picture, g.Src) };
+                mgr->OperateRect(method, self->GetTextureForRender(method->IsBlendTarget(), &g.Dest), nullptr, g.Dest, tRenderTexRectArray(picture));
+                g.Picture->Release();
+                continue;
+            }
             g.Method->SetParameterOpa(g.OpaId, g.Opa);
             g.Method->SetParameterColor4B(g.ColorId, g.Color);
             tRenderTexRectArray::Element elm[] = {
@@ -549,6 +561,7 @@ void tTVPNativeBaseBitmap::DrawDeferred() const {
                              nullptr, g.Dest, tRenderTexRectArray(elm));
             g.Data->Release();
         }
+        iTVPRenderManager::RestoreOpacities(before);
         glyphs.clear();
         glyphs.swap(Glyphs); // keep the memory for the next text
         return;
@@ -673,6 +686,18 @@ bool tTVPNativeBaseBitmap::IsOpaque() const {
 bool tTVPNativeBaseBitmap::Assign(const tTVPNativeBaseBitmap &rhs) {
     if(this == &rhs)
         return false;
+    if(rhs.OnlyCharacters()) {
+        std::vector<tGlyphDraw> same(rhs.Glyphs);
+        for(auto &g : same) g.Data->AddRef();
+        rhs.Bitmap->AddRef(); // drawing on it makes a copy, as long as both have it
+        DropDeferred();
+        Bitmap->Release();
+        Bitmap = rhs.Bitmap;
+        Glyphs.swap(same);
+        Font = rhs.Font;
+        FontChanged = true;
+        return true;
+    }
     iTVPTexture2D *tex = rhs.GetTexture();
     if(!DropDeferred() && Bitmap == tex)
         return false;
@@ -751,6 +776,32 @@ void tTVPNativeBaseBitmap::IndependForText() {
     // Waiting glyphs mean that nobody has got the texture since the last text.
     if(Glyphs.empty())
         Independ();
+}
+//---------------------------------------------------------------------------
+bool tTVPNativeBaseBitmap::OnlyCharacters() const {
+    return !Covered && !Glyphs.empty() && Glyphs.size() <= 32 && Bitmap->IsClearedTransparent() && PERF_SWITCH("putoff", 1) &&
+        std::all_of(Glyphs.begin(), Glyphs.end(), [](const tGlyphDraw &g) { return !g.Picture && g.Blend == bmAlphaOnAlpha && g.Opa > 0; });
+}
+void tTVPNativeBaseBitmap::TakeCharacters(const tTVPNativeBaseBitmap &from, const tTVPRect &src, const tTVPRect &dest) {
+    IndependForText();
+    for(tGlyphDraw g : from.Glyphs) {
+        const tTVPRect was = g.Dest;
+        if(!TVPIntersectRect(&g.Dest, was, src)) continue;
+        g.Src.left += g.Dest.left - was.left, g.Src.top += g.Dest.top - was.top;
+        g.Src.right = g.Src.left + g.Dest.get_width(), g.Src.bottom = g.Src.top + g.Dest.get_height();
+        g.Dest.add_offsets(dest.left - src.left, dest.top - src.top);
+        g.Data->AddRef();
+        Glyphs.push_back(g);
+    }
+    if(Glyphs.size() >= 4096) DrawDeferred();
+}
+void tTVPNativeBaseBitmap::PutOff(iTVPTexture2D *picture, const tTVPRect &src, const tTVPRect &dest, int blend, tjs_int opa, bool holdalpha) {
+    IndependForText();
+    picture->AddRef();
+    tGlyphDraw g{};
+    g.Opa = opa, g.Src = src, g.Dest = dest, g.Picture = picture, g.Blend = blend, g.HoldAlpha = holdalpha;
+    Glyphs.push_back(g);
+    if(Glyphs.size() >= 4096) DrawDeferred();
 }
 //---------------------------------------------------------------------------
 void tTVPNativeBaseBitmap::IndependNoCopy() {
@@ -914,7 +965,7 @@ bool tTVPNativeBaseBitmap::InternalBlendText(tTVPCharacterData *data,
 
     data->AddRef();
     Glyphs.push_back({ data, method, opa_id, clr_id, dtdata->opa, color, srect,
-                       drect });
+                       drect, nullptr, static_cast<int>(dtdata->bltmode) });
     if(Glyphs.size() >= 4096 || TVPIsSoftwareRenderManager())
         DrawDeferred();
     return true;

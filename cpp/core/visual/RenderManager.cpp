@@ -2618,6 +2618,17 @@ iTVPRenderManager::GetRenderMethod(tjs_int opa, bool hda,
     return nullptr;
 }
 
+iTVPRenderMethod *iTVPRenderManager::BorrowRenderMethod(tjs_int opa, bool hda, int method, std::vector<tOpacity> &before) {
+    if(method < 0 || method > bmPsExclusion) return nullptr;
+    const auto &info = RenderMethodCache->Info[method];
+    iTVPRenderMethod *const with = hda ? info.WithOpaHDA : info.WithOpa;
+    if(with && std::none_of(before.begin(), before.end(), [&](const tOpacity &o) { return o.Method == with; })) {
+        const int id = hda ? info.HDAOpaID : info.NormalOpaID;
+        before.push_back({ with, id, with->GetParameterFloat(id) });
+    }
+    return GetRenderMethod(opa, hda, method);
+}
+
 void iTVPRenderManager::Initialize() {
     if (!RenderMethodCache) {
         RenderMethodCache = new tRenderMethodCache(this);

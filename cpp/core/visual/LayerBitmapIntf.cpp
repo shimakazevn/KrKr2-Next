@@ -11,6 +11,7 @@
 #include <vector>
 #include <cmath>
 
+#include "PerfSwitch.h"
 #include "tjsCommHead.h"
 
 #include "DebugIntf.h"
@@ -1532,6 +1533,10 @@ bool iTVPBaseBitmap::Blt(tjs_int x, tjs_int y, const iTVPBaseBitmap *ref,
         static_cast<const iTVPBaseBitmap*>(ref))->GetRenderManager();
     const bool cover = ref->Covered && !ref->Cover.KeepAlpha && ref != this &&
         mgr == src_mgr;
+    if(mgr == src_mgr && ref != this && method == bmAlphaOnAlpha && opa == 255 && !TVPIsSoftwareRenderManager() && ref->OnlyCharacters()) {
+        TakeCharacters(*ref, refrect, rect);
+        return true;
+    }
     iTVPTexture2D *src_tex_raw = cover ? ref->Cover.Texture : ref->GetTexture();
     iTVPTexture2D *converted_src = nullptr;
     if (mgr != src_mgr) {
@@ -1565,6 +1570,12 @@ bool iTVPBaseBitmap::Blt(tjs_int x, tjs_int y, const iTVPBaseBitmap *ref,
             from = ref->Cover.Rect;
         }
         SetCover(src_tex_raw, from, points, true);
+        return true;
+    }
+    // Small ones wait, as characters do, until somebody wants to see them: laid on two bitmaps in turn, each would take a render pass of its own.
+    if(!cover && mgr == src_mgr && ref != this && !TVPIsSoftwareRenderManager() &&
+       static_cast<tjs_int64>(refrect.get_width()) * refrect.get_height() <= 160 * 160 && PERF_SWITCH("putoff", 1)) {
+        PutOff(src_tex_raw, refrect, rect, method, opa, hda);
         return true;
     }
     iTVPTexture2D *reftex = GetTexture();

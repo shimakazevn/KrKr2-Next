@@ -1,4 +1,5 @@
 #pragma once
+#include <vector>
 #include "ComplexRect.h"
 #include <unordered_map>
 #include <stdint.h>
@@ -184,6 +185,7 @@ public:
     virtual void SetParameterFloat(int id, float Value) {};
     virtual void SetParameterColor4B(int id, unsigned int clr) {};
     virtual void SetParameterOpa(int id, int Value) {};
+    virtual float GetParameterFloat(int id) { return 0.f; }
     virtual void SetParameterFloatArray(int id, float *Value, int nElem) {};
     virtual iTVPRenderMethod *SetBlendFuncSeparate(int func, int srcRGB,
                                                    int dstRGB, int srcAlpha,
@@ -325,6 +327,17 @@ public:
     // utility function
     iTVPRenderMethod *GetRenderMethod(tjs_int opa, bool hda,
                                       int /*tTVPBBBltMethod*/ method);
+    // The same for what is drawn in the middle of something else, which may have asked for the method already: a method holds one opacity. What it
+    // held is put into "before", once for each, for RestoreOpacities().
+    struct tOpacity {
+        iTVPRenderMethod *Method;
+        int Id;
+        float Value;
+    };
+    iTVPRenderMethod *BorrowRenderMethod(tjs_int opa, bool hda, int method, std::vector<tOpacity> &before);
+    static void RestoreOpacities(const std::vector<tOpacity> &before) {
+        for(const auto &o : before) o.Method->SetParameterFloat(o.Id, o.Value);
+    }
     struct tRenderMethodCache *RenderMethodCache = nullptr;
 };
 

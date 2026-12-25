@@ -2186,6 +2186,11 @@ public:
 #endif
         return ret;
     }
+    float GetParameterFloat(int id) override {
+        GLfloat v = 0.f;
+        if(id >= 0) glGetUniformfv(program, id, &v);
+        return v;
+    }
     void SetParameterOpa(int id, int Value) override {
         krkr::gl::UseProgram(program);
         glUniform1f(id, Value / 255.f);
