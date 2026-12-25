@@ -8,6 +8,7 @@
  */
 
 #include "ncbind.hpp"
+#include "visual/LayerTrace.h" // EffectLog.h
 
 #define NCB_MODULE_NAME TJS_W("AlphaMovie.dll")
 
@@ -16,8 +17,8 @@ public:
   AlphaMovie() {}
   virtual ~AlphaMovie() {}
 
-  void open(tTJSVariant) {}
-  void play() {}
+  void open(tTJSVariant) { LayerTrace::call("AlphaMovie.open"); }
+  void play() { LayerTrace::call("AlphaMovie.play"); }
   void stop() {}
   void pause() {}
   void close() {}
@@ -54,7 +55,7 @@ public:
   int get_screenWidth() const { return 1280; }
   int get_screenHeight() const { return 720; }
 
-  int showNextImage(iTJSDispatch2 *) { return 0; }
+  int showNextImage(iTJSDispatch2 *) { LayerTrace::call("AlphaMovie.showNextImage"); return 0; }
 
 private:
   bool m_loop = false;

@@ -1,3 +1,4 @@
+#include "../visual/LayerTrace.h" // EffectLog.h
 #include "ncbind.hpp"
 #include <set>
 #include <spdlog/spdlog.h>
@@ -12,6 +13,7 @@ std::map<ttstr, ncbAutoRegister::INTERNAL_PLUGIN_LISTS > ncbAutoRegister::_inter
 
 bool ncbAutoRegister::LoadModule(const ttstr &_name)
 {
+	LayerTrace::listen(); // EffectLog.h
 	ttstr name = _name.AsLowerCase();
 	if (TVPRegisteredPlugins.find(name) != TVPRegisteredPlugins.end()) {
         spdlog::trace("ncbAutoRegister::LoadModule('{}'): already registered",
@@ -49,6 +51,7 @@ bool ncbAutoRegister::LoadModule(const ttstr &_name)
 	}
     spdlog::warn("ncbAutoRegister::LoadModule('{}'): module not found in internal plugin map",
                  name.AsStdString());
+	if(LayerTrace::on()) LayerTrace::missing().insert(name.AsStdString()); // EffectLog.h
 	return false;
 }
 

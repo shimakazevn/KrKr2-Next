@@ -1345,6 +1345,7 @@ namespace TJS {
         return TJS_E_INVALIDTYPE;
     }
 
+    void (*TJSCallMissed)(const tjs_char *, iTJSDispatch2 *, bool, tjs_int, tTJSVariant **) = nullptr; // EffectLog.h
     //---------------------------------------------------------------------------
     tjs_error tTJSCustomObject::FuncCall(tjs_uint32 flag,
                                          const tjs_char *membername,
@@ -1371,6 +1372,7 @@ namespace TJS {
                                               numparams, param, objthis);
             }
 
+            if(TJSCallMissed) TJSCallMissed(membername, this, result != nullptr, numparams, param); // EffectLog.h
             return TJS_E_MEMBERNOTFOUND; // member not found
         }
 
@@ -1422,6 +1424,8 @@ namespace TJS {
     }
 
     //---------------------------------------------------------------------------
+    void (*TJSNameMissed)(const tjs_char *, iTJSDispatch2 *) = nullptr; // EffectLog.h
+    void (*TJSNameFound)(const tjs_char *) = nullptr; // EffectLog.h
     tjs_error tTJSCustomObject::PropGet(tjs_uint32 flag,
                                         const tjs_char *membername,
                                         tjs_uint32 *hint, tTJSVariant *result,
@@ -1454,8 +1458,11 @@ namespace TJS {
             data = Add(membername, hint);
         }
 
-        if(!data)
+        if(!data) {
+            if(TJSNameMissed) TJSNameMissed(membername, this); // EffectLog.h
             return TJS_E_MEMBERNOTFOUND; // not found
+        }
+        if(TJSNameFound && (*membername == 'E' || *membername == 'D')) TJSNameFound(membername); // EffectLog.h
 
         return TJSDefaultPropGet(flag, GetValue(data), result, objthis);
     }

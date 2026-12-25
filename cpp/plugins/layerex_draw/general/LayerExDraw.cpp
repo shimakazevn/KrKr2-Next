@@ -1,3 +1,4 @@
+#include "visual/LayerTrace.h" // EffectLog.h
 #include <spdlog/spdlog.h>
 #include <filesystem>
 
@@ -810,6 +811,7 @@ bool Appearance::getLineCap(tTJSVariant &in, GpLineCap &cap,
 // --------------------------------------------------------
 
 void LayerExDraw::updateRect(RectFClass &rect) {
+        LayerTrace::call("layerExDraw"); // EffectLog.h
     if(updateWhenDraw) {
         tTVPRect rc((tjs_int)rect.X, (tjs_int)rect.Y,
                     (tjs_int)(rect.X + rect.Width), (tjs_int)(rect.Y + rect.Height));

@@ -2,6 +2,7 @@
 // Ported from https://github.com/wamsoft/layerExBTOA
 
 #include "ncbind.hpp"
+#include "visual/LayerTrace.h" // EffectLog.h
 #include <vector>
 
 #ifndef TJS_INTF_METHOD
@@ -163,6 +164,7 @@ GetClipBufferAndSize(iTJSDispatch2 *lay, tjs_int32 &l, tjs_int32 &t, tjs_int32 &
 
 static tjs_error TJS_INTF_METHOD
 copyRightBlueToLeftAlpha(tTJSVariant *result, tjs_int numparams, tTJSVariant **param, iTJSDispatch2 *lay) {
+    LayerTrace::call("copyRightBlueToLeftAlpha"); // EffectLog.h
     WrtRefT dbuf = 0;
     tjs_int32 dw, dh, dpitch;
     if (!GetLayerBufferAndSize(lay, dw, dh, dbuf, dpitch))
@@ -191,6 +193,7 @@ copyRightBlueToLeftAlpha(tTJSVariant *result, tjs_int numparams, tTJSVariant **p
 
 static tjs_error TJS_INTF_METHOD
 copyBottomBlueToTopAlpha(tTJSVariant *result, tjs_int numparams, tTJSVariant **param, iTJSDispatch2 *lay) {
+    LayerTrace::call("copyBottomBlueToTopAlpha"); // EffectLog.h
     WrtRefT dbuf = 0;
     tjs_int32 dw, dh, dpitch;
     if (!GetLayerBufferAndSize(lay, dw, dh, dbuf, dpitch))
@@ -219,6 +222,7 @@ copyBottomBlueToTopAlpha(tTJSVariant *result, tjs_int numparams, tTJSVariant **p
 
 static tjs_error TJS_INTF_METHOD
 fillAlpha(tTJSVariant *result, tjs_int numparams, tTJSVariant **param, iTJSDispatch2 *lay) {
+    LayerTrace::call("fillAlpha"); // EffectLog.h
     WrtRefT dbuf = 0;
     tjs_int32 l, t, dw, dh, dpitch;
     if (!GetClipBufferAndSize(lay, l, t, dw, dh, dbuf, dpitch))
@@ -371,6 +375,7 @@ static inline iTJSDispatch2 *GetSrcDstLayerInfo(
 
 static tjs_error TJS_INTF_METHOD
 clipAlphaRect(tTJSVariant *result, tjs_int numparams, tTJSVariant **param, iTJSDispatch2 *dst) {
+    LayerTrace::call("clipAlphaRect"); // EffectLog.h
     ncbPropAccessor layObj(dst);
 
     ReadRefT sbuf = 0;
@@ -520,6 +525,7 @@ none:
 
 static tjs_error TJS_INTF_METHOD
 overwrapRect(tTJSVariant *result, tjs_int numparams, tTJSVariant **param, iTJSDispatch2 *dst) {
+    LayerTrace::call("overwrapRect"); // EffectLog.h
     ncbPropAccessor layObj(dst);
 
     ReadRefT sbuf = 0;

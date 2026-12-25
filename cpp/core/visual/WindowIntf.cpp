@@ -14,6 +14,7 @@
 #include <algorithm>
 #include <spdlog/spdlog.h>
 #include "MsgIntf.h"
+#include "LayerTrace.h"
 #include "WindowIntf.h"
 #include "LayerIntf.h"
 #include "DebugIntf.h"
@@ -627,7 +628,7 @@ void tTJSNI_BaseWindow::PostReleaseCaptureEvent() {
 //---------------------------------------------------------------------------
 void tTJSNI_BaseWindow::RegisterLayerManager(iTVPLayerManager *manager) {
     if(DrawDevice)
-        DrawDevice->AddLayerManager(manager);
+        DrawDevice->AddLayerManager(manager), LayerTrace::call("window.primaryLayers"); // EffectLog.h
 }
 //---------------------------------------------------------------------------
 void tTJSNI_BaseWindow::UnregisterLayerManager(iTVPLayerManager *manager) {

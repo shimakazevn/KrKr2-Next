@@ -21,6 +21,7 @@
 #include <spdlog/spdlog.h>
 
 #include "tjsArray.h"
+#include "LayerTrace.h" // EffectLog.h
 #include "LayerIntf.h"
 #include "MsgIntf.h"
 #include "LayerBitmapIntf.h"
@@ -424,6 +425,7 @@ tTJSNI_BaseLayer::tTJSNI_BaseLayer() {
 
 //---------------------------------------------------------------------------
 tTJSNI_BaseLayer::~tTJSNI_BaseLayer() {
+    LayerTrace::gone(this); // EffectLog.h
     TVPLayerInstanceCount.fetch_sub(1, std::memory_order_relaxed);
     tTVPTempBitmapHolder::Release();
 }
@@ -1678,6 +1680,7 @@ tTVPBlendOperationMode tTJSNI_BaseLayer::GetOperationModeFromType() const {
 
 //---------------------------------------------------------------------------
 void tTJSNI_BaseLayer::SetType(tTVPLayerType type) {
+    if(LayerTrace::on()) LayerTrace::self(this, "SetType"); // EffectLog.h
     // set layer type to "type"
     if(Type != type) {
         Type = type;
@@ -2411,6 +2414,7 @@ void tTJSNI_BaseLayer::AllocateDefaultImage() {
 
 //---------------------------------------------------------------------------
 void tTJSNI_BaseLayer::AssignImages(tTJSNI_BaseLayer *src) {
+    if(LayerTrace::on()) LayerTrace::from(this, LayerTrace::of(src), "AssignImages"); // EffectLog.h
     // assign images
     bool main_changed = true;
 
@@ -3059,6 +3063,7 @@ void tTJSNI_BaseLayer::SetProvincePixel(tjs_int x, tjs_int y, tjs_int n) {
 
 //---------------------------------------------------------------------------
 const void *tTJSNI_BaseLayer::GetMainImagePixelBuffer() const {
+    if(LayerTrace::on()) LayerTrace::self(this, "read"); // EffectLog.h
     if(!MainImage)
         return nullptr;
     return MainImage->GetScanLine(0);
@@ -3066,6 +3071,7 @@ const void *tTJSNI_BaseLayer::GetMainImagePixelBuffer() const {
 
 //---------------------------------------------------------------------------
 void *tTJSNI_BaseLayer::GetMainImagePixelBufferForWrite() {
+    if(LayerTrace::on()) LayerTrace::self(this, "write"); // EffectLog.h
     if(!MainImage)
         return nullptr;
     ImageModified = true;
@@ -4097,6 +4103,7 @@ void tTJSNI_BaseLayer::ResetClip() {
 //---------------------------------------------------------------------------
 void tTJSNI_BaseLayer::SetClip(tjs_int left, tjs_int top, tjs_int width,
                                tjs_int height) {
+    if(LayerTrace::on()) LayerTrace::area(this, "SetClip", width, height, -1); // EffectLog.h
     if(!MainImage)
         TVPThrowExceptionMessage(TVPNotDrawableLayerType);
 
@@ -4326,6 +4333,7 @@ bool tTJSNI_BaseLayer::GetBltMethodFromOperationModeAndDrawFace(
 
 //---------------------------------------------------------------------------
 void tTJSNI_BaseLayer::FillRect(const tTVPRect &rect, tjs_uint32 color) {
+    if(LayerTrace::on()) LayerTrace::area(this, "FillRect", rect.get_width(), rect.get_height(), static_cast<int>(color >> 24)); // EffectLog.h
     // fill given rectangle with given "color"
     // this method does not do transparent coloring.
 
@@ -4584,6 +4592,7 @@ void tTJSNI_BaseLayer::DrawGlyph(tjs_int x, tjs_int y, iTJSDispatch2 *glyph,
 //---------------------------------------------------------------------------
 void tTJSNI_BaseLayer::PiledCopy(tjs_int dx, tjs_int dy, tTJSNI_BaseLayer *src,
                                  const tTVPRect &srcrect) {
+    if(LayerTrace::on()) LayerTrace::from(this, LayerTrace::above(src), "PiledCopy"); // EffectLog.h
     // rectangle copy of piled layer image
 
     // this can transfer the piled image of the source layer
@@ -4630,6 +4639,7 @@ void tTJSNI_BaseLayer::PiledCopy(tjs_int dx, tjs_int dy, tTJSNI_BaseLayer *src,
 void tTJSNI_BaseLayer::CopyRect(tjs_int dx, tjs_int dy, iTVPBaseBitmap *src,
                                 iTVPBaseBitmap *provincesrc,
                                 const tTVPRect &srcrect) {
+    if(LayerTrace::on()) LayerTrace::from(this, LayerTrace::ofPicture(this, src), "CopyRect"); // EffectLog.h
     // copy rectangle
 
     // this method switches automatically backward or forward copy,
@@ -4728,6 +4738,7 @@ bool tTJSNI_BaseLayer::Copy9Patch(const iTVPBaseBitmap *src, tTVPRect &margin) {
 void tTJSNI_BaseLayer::StretchCopy(const tTVPRect &destrect,
                                    iTVPBaseBitmap *src, const tTVPRect &srcrect,
                                    tTVPBBStretchType type, tjs_real typeopt) {
+    if(LayerTrace::on()) LayerTrace::from(this, LayerTrace::ofPicture(this, src), "StretchCopy"); // EffectLog.h
     // stretching copy
     tTVPRect ur = destrect;
     if(ur.right < ur.left)
@@ -4778,6 +4789,7 @@ void tTJSNI_BaseLayer::StretchCopy(const tTVPRect &destrect,
 void tTJSNI_BaseLayer::AffineCopy(const t2DAffineMatrix &matrix,
                                   iTVPBaseBitmap *src, const tTVPRect &srcrect,
                                   tTVPBBStretchType type, bool clear) {
+    if(LayerTrace::on()) LayerTrace::from(this, LayerTrace::ofPicture(this, src), "AffineCopy"); // EffectLog.h
     // affine copy
     tTVPRect updaterect;
     bool updated;
@@ -4823,6 +4835,7 @@ void tTJSNI_BaseLayer::AffineCopy(const t2DAffineMatrix &matrix,
 void tTJSNI_BaseLayer::AffineCopy(const tTVPPointD *points, iTVPBaseBitmap *src,
                                   const tTVPRect &srcrect,
                                   tTVPBBStretchType type, bool clear) {
+    if(LayerTrace::on()) LayerTrace::from(this, LayerTrace::ofPicture(this, src), "AffineCopy"); // EffectLog.h
     // affine copy
     tTVPRect updaterect;
     bool updated;
@@ -4981,6 +4994,7 @@ void tTJSNI_BaseLayer::OperateRect(tjs_int dx, tjs_int dy, iTVPBaseBitmap *src,
                                    const tTVPRect &srcrect,
                                    tTVPBlendOperationMode mode,
                                    tjs_int opacity) {
+    if(LayerTrace::on()) LayerTrace::from(this, LayerTrace::ofPicture(this, src), "OperateRect"); // EffectLog.h
     // operate on rectangle ( add/sub/mul/div and others )
     tTVPRect rect;
     if(!ClipDestPointAndSrcRect(dx, dy, rect, srcrect))
@@ -5133,6 +5147,7 @@ void tTJSNI_BaseLayer::OperateStretch(const tTVPRect &destrect,
                                       tTVPBlendOperationMode mode,
                                       tjs_int opacity, tTVPBBStretchType type,
                                       tjs_real typeopt) {
+    if(LayerTrace::on()) LayerTrace::from(this, LayerTrace::ofPicture(this, src), "OperateStretch"); // EffectLog.h
     // stretching operation (add/mul/sub etc.)
 
     tTVPRect ur = destrect;
@@ -5375,6 +5390,7 @@ void tTJSNI_BaseLayer::OperateAffine(const t2DAffineMatrix &matrix,
                                      const tTVPRect &srcrect,
                                      tTVPBlendOperationMode mode,
                                      tjs_int opacity, tTVPBBStretchType type) {
+    if(LayerTrace::on()) LayerTrace::from(this, LayerTrace::ofPicture(this, src), "OperateAffine"); // EffectLog.h
     // affine operation
     tTVPRect updaterect;
     bool updated;
@@ -5412,6 +5428,7 @@ void tTJSNI_BaseLayer::OperateAffine(const tTVPPointD *points,
                                      const tTVPRect &srcrect,
                                      tTVPBlendOperationMode mode,
                                      tjs_int opacity, tTVPBBStretchType type) {
+    if(LayerTrace::on()) LayerTrace::from(this, LayerTrace::ofPicture(this, src), "OperateAffine"); // EffectLog.h
     // affine operation
     tTVPRect updaterect;
     bool updated;
@@ -5445,6 +5462,7 @@ void tTJSNI_BaseLayer::OperateAffine(const tTVPPointD *points,
 
 //---------------------------------------------------------------------------
 void tTJSNI_BaseLayer::DoBoxBlur(tjs_int xblur, tjs_int yblur) {
+    if(LayerTrace::on()) LayerTrace::self(this, "DoBoxBlur"); // EffectLog.h
     // blur with box blur method
     if(!MainImage)
         TVPThrowExceptionMessage(TVPNotDrawableLayerType);
@@ -7577,6 +7595,7 @@ tTVPBaseTexture *tTJSNI_BaseLayer::Complete() {
 void tTJSNI_BaseLayer::StartTransition(const ttstr &name, bool withchildren,
                                        tTJSNI_BaseLayer *transsource,
                                        tTJSVariantClosure options) {
+    if(LayerTrace::on()) LayerTrace::self(this, "StartTransition"); // EffectLog.h
     // start transition
 
     // is current transition processing?
