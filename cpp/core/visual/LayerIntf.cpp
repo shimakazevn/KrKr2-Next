@@ -23,6 +23,7 @@
 #include "tjsArray.h"
 #include "LayerTrace.h" // EffectLog.h
 #include "LayerIntf.h"
+#include "FilmLayers.h"
 #include "MsgIntf.h"
 #include "LayerBitmapIntf.h"
 #include "LayerTreeOwner.h"
@@ -499,6 +500,7 @@ tjs_error tTJSNI_BaseLayer::Construct(tjs_int numparams, tTJSVariant **param,
 //---------------------------------------------------------------------------
 void tTJSNI_BaseLayer::Invalidate() {
     Shutdown = true;
+    TVPForgetFilmLayer(this);
 
     // stop transition
     StopTransition();

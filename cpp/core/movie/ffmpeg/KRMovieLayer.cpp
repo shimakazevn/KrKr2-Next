@@ -4,9 +4,7 @@
 #include "Application.h"
 #include "VideoOvlImpl.h"
 
-extern "C" {
-#include "libswscale/swscale.h"
-}
+#include "YuvToRgba.h"
 
 NS_KRMOVIE_BEGIN
 
@@ -66,15 +64,9 @@ int VideoPresentLayer::AddVideoPicture(DVDVideoPicture &pic, int index) {
     int width = pic.iWidth, height = pic.iHeight;
 
     uint8_t *data = (uint8_t *)TJSAlignedAlloc(width * height * 4, 4);
-    int datasize = width * 4;
-
-    img_convert_ctx = sws_getCachedContext(
-        img_convert_ctx, width, height, AV_PIX_FMT_YUV420P, width, height,
-        AV_PIX_FMT_RGBA, /*sws_flags*/ SWS_FAST_BILINEAR, nullptr, nullptr,
-        nullptr);
-    assert(img_convert_ctx);
-    int processed = sws_scale(img_convert_ctx, pic.data, pic.iLineSize, 0,
-                              pic.iHeight, &data, &datasize);
+    const uint8_t *const from[] = { pic.data[0], pic.data[1], pic.data[2] };
+    const int stride[] = { pic.iLineSize[0], pic.iLineSize[1], pic.iLineSize[2] };
+    krmovie::yuv420ToRgba(from, stride, data, width * 4, width, height);
 
     BitmapPicture picbuf;
     picbuf.width = width;

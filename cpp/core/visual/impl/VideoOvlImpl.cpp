@@ -21,6 +21,7 @@
 #include "StorageImpl.h"
 #include "ScriptMgnIntf.h"
 #include "DrawDevice.h"
+#include "../FilmLayers.h"
 #include "krmovie.h"
 #include "PluginImpl.h"
 #include "WaveImpl.h" // for DirectSound attenuate <-> TVP volume
@@ -183,6 +184,7 @@ void tTJSNI_VideoOverlay::EnsureOverlayLayer(long videoW, long videoH) {
         OverlayLayer->SetImageSize(videoW, videoH);
     UpdateOverlayLayerGeometry();
     OverlayLayer->SetVisible(Visible);
+    TVPFilmLayers().push_back(OverlayLayer);
 }
 //---------------------------------------------------------------------------
 void tTJSNI_VideoOverlay::UpdateOverlayLayerGeometry() {
@@ -200,6 +202,7 @@ void tTJSNI_VideoOverlay::UpdateOverlayLayerGeometry() {
 }
 //---------------------------------------------------------------------------
 void tTJSNI_VideoOverlay::DestroyOverlayLayer() {
+    TVPForgetFilmLayer(OverlayLayer);
     if(OverlayLayerObj) {
         if(OverlayLayerObj->IsValid(0, nullptr, nullptr, OverlayLayerObj) == TJS_S_TRUE) {
             try {
@@ -736,12 +739,17 @@ void tTJSNI_VideoOverlay::WndProc(NativeEvent &ev) {
                                     EnsureOverlayLayer(width, height);
                                     tTVPBaseTexture *buff = VideoOverlay->GetFrontBuffer();
                                     if(buff && OverlayLayer) {
-                                        if((long)OverlayLayer->GetImageWidth() != width ||
-                                           (long)OverlayLayer->GetImageHeight() != height) {
-                                            OverlayLayer->SetImageSize(width, height);
+                                        // As large as its rectangle: a layer has no more room than its image, so a film of another size is stretched to it.
+                                        const long w = Rect.get_width() > 0 ? Rect.get_width() : width, h = Rect.get_height() > 0 ? Rect.get_height() : height;
+                                        if((long)OverlayLayer->GetImageWidth() != w ||
+                                           (long)OverlayLayer->GetImageHeight() != h) {
+                                            OverlayLayer->SetImageSize(w, h);
                                             UpdateOverlayLayerGeometry();
                                         }
-                                        OverlayLayer->AssignMainImage(buff);
+                                        if(w == width && h == height)
+                                            OverlayLayer->AssignMainImage(buff);
+                                        else if(auto *image = OverlayLayer->GetMainImage())
+                                            image->StretchBlt(tTVPRect(0, 0, w, h), tTVPRect(0, 0, w, h), buff, tTVPRect(0, 0, width, height), bmCopy, 255, false, stLinear);
                                         OverlayLayer->SetVisible(Visible);
                                         OverlayLayer->Update();
                                     }

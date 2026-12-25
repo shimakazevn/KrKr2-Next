@@ -9,6 +9,8 @@
 #include <cerrno>
 #include <cstdint>
 #include <cstring>
+#include <deque>
+#include <utility>
 
 #include <dav1d/dav1d.h>
 extern "C" {
@@ -19,7 +21,12 @@ extern "C" {
 namespace {
     struct Dav1dPriv {
         Dav1dContext *ctx;
+        std::deque<Dav1dPicture> *ready; // decoded, and not given to the caller yet, who takes one for each packet
     };
+    void forget(Dav1dPriv *priv) {
+        for(auto &p : *priv->ready) dav1d_picture_unref(&p);
+        priv->ready->clear();
+    }
 
     AVPixelFormat pixelFormat(const Dav1dPicture &p) {
         switch(p.p.layout) {
@@ -57,21 +64,30 @@ namespace {
         auto *priv = static_cast<Dav1dPriv *>(avctx->priv_data);
         Dav1dSettings s;
         dav1d_default_settings(&s);
-        s.n_threads = std::max(1, std::min(avctx->thread_count, 4));
-        s.max_frame_delay = 1; // one picture out for every packet in
+        // Several pictures at a time. One alone is mostly the work of one thread, because the films are not cut into tiles, and those that
+        // others are made from took up to 200 ms on a phone: longer than the pictures that wait to be shown last.
+        s.n_threads = std::max(1, std::min(avctx->thread_count, 6));
+        s.max_frame_delay = std::min(s.n_threads, 4);
         s.logger.callback = nullptr;
+        priv->ready = new std::deque<Dav1dPicture>();
         return dav1d_open(&priv->ctx, &s) < 0 ? AVERROR(ENOMEM) : 0;
     }
 
     int decoderClose(AVCodecContext *avctx) {
         auto *priv = static_cast<Dav1dPriv *>(avctx->priv_data);
+        if(priv->ready)
+            forget(priv);
+        delete priv->ready;
+        priv->ready = nullptr;
         if(priv->ctx)
             dav1d_close(&priv->ctx);
         return 0;
     }
 
     void decoderFlush(AVCodecContext *avctx) {
-        dav1d_flush(static_cast<Dav1dPriv *>(avctx->priv_data)->ctx);
+        auto *priv = static_cast<Dav1dPriv *>(avctx->priv_data);
+        forget(priv);
+        dav1d_flush(priv->ctx);
     }
 
     int outputPicture(AVCodecContext *avctx, AVFrame *frame,
@@ -123,7 +139,8 @@ namespace {
 
     int decoderDecode(AVCodecContext *avctx, void *out, int *gotFrame,
                       AVPacket *pkt) {
-        Dav1dContext *ctx = static_cast<Dav1dPriv *>(avctx->priv_data)->ctx;
+        auto *priv = static_cast<Dav1dPriv *>(avctx->priv_data);
+        Dav1dContext *ctx = priv->ctx;
         *gotFrame = 0;
         Dav1dData data{};
         if(pkt->size > 0) {
@@ -137,8 +154,8 @@ namespace {
 
         Dav1dPicture pic{};
         int result = pkt->size;
-        bool have = false;
-        for(;;) {
+        bool again = pkt->size == 0; // at the end: the second time it gives what it still works on
+        while(pkt->size > 0 || priv->ready->empty()) {
             if(data.sz > 0) {
                 const int r = dav1d_send_data(ctx, &data);
                 if(r < 0 && r != DAV1D_ERR(EAGAIN)) {
@@ -149,22 +166,24 @@ namespace {
             Dav1dPicture next{};
             const int r = dav1d_get_picture(ctx, &next);
             if(r == 0) {
-                // The caller takes one picture per packet: keep the latest.
-                if(have)
-                    dav1d_picture_unref(&pic);
-                pic = next; // takes over the reference
-                have = true;
-                if(pkt->size == 0)
-                    break; // draining: one at a time
+                priv->ready->push_back(next); // takes over the reference
+                // Asked once more, dav1d would take it that no data comes for now, and finish all it has begun.
+                if(data.sz == 0)
+                    break;
             } else if(r != DAV1D_ERR(EAGAIN)) {
                 result = AVERROR_INVALIDDATA;
                 break;
-            } else if(data.sz == 0) {
+            } else if(data.sz == 0 && !std::exchange(again, false)) {
                 break;
             }
         }
         if(data.sz > 0)
             dav1d_data_unref(&data);
+        const bool have = !priv->ready->empty();
+        if(have) {
+            pic = priv->ready->front();
+            priv->ready->pop_front();
+        }
         if(have) {
             if(result >= 0) {
                 const int r =

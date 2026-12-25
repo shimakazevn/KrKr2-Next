@@ -17,7 +17,8 @@ class TVPYUVSprite;
 using OverlayNode = void;
 
 NS_KRMOVIE_BEGIN
-#define MAX_BUFFER_COUNT 4
+// pictures that wait to be shown: a quarter of a second, for the moments in which the decoder is late
+#define MAX_BUFFER_COUNT 8
 
 class TVPMoviePlayer : public iTVPVideoOverlay, public CBaseRenderer {
 public:

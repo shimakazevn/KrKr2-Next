@@ -20,6 +20,7 @@
 #include "WindowIntf.h"
 #include "WindowImpl.h"
 #include "visual/PerfSwitch.h"
+#include "visual/FilmLayers.h"
 #include "visual/D3DTrace.h" // EffectLog.h
 #include <algorithm>
 #include <memory>
@@ -448,6 +449,19 @@ private:
         }
         Whole(const Whole &) = delete;
     };
+    // A film, as large as it was told to be, in the measure of the first primary layer
+    void film(tTJSNI_BaseLayer *f) {
+        const tTJSNI_BaseLayer *root = f->GetManager()->GetPrimaryLayer();
+        const auto *picture = f->GetMainImage();
+        if(!root || !root->GetWidth() || !root->GetHeight()) return;
+        const tjs_int64 w = root->GetWidth(), h = root->GetHeight();
+        const auto x = [&](tjs_int64 v) { return static_cast<tjs_int>(v * _width / w); };
+        const auto y = [&](tjs_int64 v) { return static_cast<tjs_int>(v * _height / h); };
+        const tTVPRect all(0, 0, _width, _height), from(0, 0, static_cast<tjs_int>(picture->GetWidth()), static_cast<tjs_int>(picture->GetHeight()));
+        const tTVPRect to(x(f->GetLeft()), y(f->GetTop()), x(f->GetLeft() + static_cast<tjs_int64>(f->GetWidth())), y(f->GetTop() + static_cast<tjs_int64>(f->GetHeight())));
+        if(to.right <= to.left || to.bottom <= to.top) return;
+        _picture->StretchBlt(all, to, picture, from, bmCopy, 255, false, stLinear);
+    }
     // front: the front page alone, also while the page turns, and of that what lies below limit, if it is not 0
     iTVPBaseBitmap *compose(bool front = false, tjs_int limit = 0) {
         _laid = false;
@@ -458,6 +472,9 @@ private:
         auto list = _pages.pieces(Managers.size(), [&](size_t i) { return _visible[i] != 0; }, [&](size_t i) { return Managers[i]->GetPrimaryLayer(); }, front);
         if(limit) list.erase(std::remove_if(list.begin(), list.end(), [&](const auto &p) { return p.index >= limit; }), list.end());
         D3DTrace::laid(list, Managers.size(), _pages.link->layers, _pages.turning()); // EffectLog.h
+        std::vector<tTJSNI_BaseLayer *> films; // above everything, as the window that a film has in the original engine; no part of a page that is captured
+        if(!front) for(auto *f : TVPFilmLayers())
+            if(f->GetVisible() && f->GetMainImage() && std::find(Managers.begin(), Managers.end(), static_cast<iTVPLayerManager *>(f->GetManager())) != Managers.end()) films.push_back(f);
         size_t first = 0; // nothing shows from below an opaque one
         for(size_t i = 0; i < list.size(); ++i)
             if(list[i].floor == 1 && Managers[list[i].at]->GetPrimaryLayer() && Managers[list[i].at]->GetPrimaryLayer()->GetType() == ltOpaque) first = i;
@@ -482,7 +499,7 @@ private:
             const tTVPRect from(0, 0, static_cast<tjs_int>(one.layer->GetWidth()), static_cast<tjs_int>(one.layer->GetHeight()));
             const bool same = from.right == _width && from.bottom == _height;
             // The only one that shows, opaque and as large as all, needs no second picture.
-            if(!_always && (front || !_pages.turning()) && first + 1 == list.size() && one.opaque && same && one.picture->GetWidth() == w && one.picture->GetHeight() == h) return one.picture;
+            if(films.empty() && !_always && (front || !_pages.turning()) && first + 1 == list.size() && one.opaque && same && one.picture->GetWidth() == w && one.picture->GetHeight() == h) return one.picture;
             below(one.opaque);
             const tTVPBBBltMethod how = one.opaque ? bmCopy : bmAlpha;
             if(same) _picture->Blt(0, 0, one.picture, from, how, 255, !one.opaque);
@@ -490,6 +507,7 @@ private:
         }
         below(false);
         if(!front) _pages.fade(_picture.get());
+        for(auto *f : films) film(f);
         _laid = true;
         return _picture.get();
     }
