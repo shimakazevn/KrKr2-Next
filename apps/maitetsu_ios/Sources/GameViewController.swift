@@ -36,7 +36,10 @@ final class GameView: UIView {
         }
     }
 
+    /// Somebody plays already: no time for questions.
+    private(set) var touched = false
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+        touched = true
         for touch in touches {
             pointers[touch] = (0...).first { id in !pointers.values.contains(id) }
         }
@@ -144,17 +147,47 @@ final class GameViewController: UIViewController, UIDocumentPickerDelegate, QLPr
     /// Whatever goes wrong here, the game opens.
     private func settlePatches(_ game: Game) async {
         let status = await Task.detached { () -> Patches.Status? in
-            _ = Patches.open(game)
-            Patches.adopt()
-            return Patches.scan()
+            Patches.open(game)
         }.value
         // Patches of the user count only after a yes, because they can hold scripts; each file is asked for once.
         for layer in status?.layers ?? [] where layer.asks {
             let yes = await ask(PatchesViewController.question, PatchesViewController.warning(layer), yes: "Dùng", no: "Không dùng")
             _ = await Task.detached { yes ? Patches.agree(layer) : Patches.turn(layer.kind, on: false) }.value
         }
-        if let offer = await Patches.check() { await update(offer) }
-        Patches.running = await Task.detached { Patches.scan()?.key ?? "" }.value
+        Patches.running = await Task.detached {
+            Patches.starting()
+            return Patches.scan()?.key ?? ""
+        }.value
+    }
+
+    /// Asks the server while the game loads: nothing waits for it. The answer shows only over a title that nobody has touched yet;
+    /// whoever plays already is asked at a later start.
+    private func lookForUpdate() {
+        Task { @MainActor in
+            let offer = await Patches.check()
+            Log.write("update check: \(Patches.checked)")
+            waiting = offer
+        }
+    }
+
+    /// An update that nobody was asked about yet.
+    private var waiting: Patches.Offer?
+    private var settled = false
+    private var runningSince: CFTimeInterval = 0
+
+    /// With every frame: what waits shows when the title has stood still for a while.
+    private func offerAtTitle(_ now: CFTimeInterval) {
+        if !settled, now - runningSince > 5 {
+            settled = true
+            Task.detached { Patches.started() }
+        }
+        guard let offer = waiting else { return }
+        if gameView.touched {
+            waiting = nil
+        } else if settled, presentedViewController == nil {
+            waiting = nil
+            Task { @MainActor in await update(offer) }
+        }
     }
 
     private enum Answer { case update, later, skip }
@@ -182,6 +215,12 @@ final class GameViewController: UIViewController, UIDocumentPickerDelegate, QLPr
                     DispatchQueue.main.async { shown.message = "\(Int(part * 100))%" }
                 }
                 await dismissShown()
+                toldKey = await Task.detached { Patches.scan()?.key ?? "" }.value
+                // An app of iOS cannot start itself again.
+                let ready = UIAlertController(title: "Đã tải xong bản dịch \(offer.version)",
+                                              message: "Bản mới có hiệu lực khi bạn thoát hẳn game rồi mở lại. Hãy lưu trước nếu bạn đang chơi.", preferredStyle: .alert)
+                ready.addAction(UIAlertAction(title: "Đóng", style: .default))
+                present(ready, animated: true)
                 return
             } catch Patches.UpdateError.stopped {
                 return
@@ -242,6 +281,7 @@ final class GameViewController: UIViewController, UIDocumentPickerDelegate, QLPr
         link.isPaused = !active
         link.add(to: .main, forMode: .common)
         self.link = link
+        lookForUpdate()
     }
 
     private func fail() {
@@ -282,6 +322,7 @@ final class GameViewController: UIViewController, UIDocumentPickerDelegate, QLPr
             case .running:
                 guard engine.attach(gameView.layer, width: pixels.width, height: pixels.height) else { return fail() }
                 phase = .running
+                runningSince = now
                 let audio = AVAudioSession.sharedInstance()
                 Log.write("audio: \(audio.sampleRate) Hz, buffer \(audio.ioBufferDuration * 1000) ms, options \(audio.categoryOptions.rawValue)")
                 spinner.stopAnimating()
@@ -298,6 +339,7 @@ final class GameViewController: UIViewController, UIDocumentPickerDelegate, QLPr
         } else {
             if engine.takeCloseRequest() { askToClose() }
             if let picture = engine.takeSavedPicture() { tell(picture) }
+            offerAtTitle(now)
         }
     }
 

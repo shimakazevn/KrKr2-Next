@@ -9,7 +9,7 @@ final class Patches: NSObject, URLSessionDataDelegate {
         let kind, path, sha256, problem: String
         let there, off, agreed, active: Bool
         let size: UInt64
-        let version: Int
+        let version: String
         /// A patch of the user that waits for an answer: it can hold scripts.
         var asks: Bool { there && !agreed && !off && problem.isEmpty }
     }
@@ -17,14 +17,16 @@ final class Patches: NSObject, URLSessionDataDelegate {
     struct Status: Decodable {
         let key: String
         let restore: Bool
-        let previous: Int
+        let previous: String
+        /// A download that did not come up twice and was given up for the one before.
+        let gaveup: String
         /// The highest first.
         let layers: [Layer]
     }
 
     struct Offer: Decodable {
         let status: String
-        let version: Int
+        let version: String
         let size: UInt64
         let url, changelog: String
     }
@@ -34,13 +36,11 @@ final class Patches: NSObject, URLSessionDataDelegate {
 
     enum UpdateError: Error { case http(Int), tooLarge, incomplete, wrong(String), stopped, noPlace }
 
-    /// The one address of the manifest; Android has the same in build.gradle.kts.
-    static let manifest = "https://github.com/shimakazevn/maitetsu-mobile-update/releases/download/mobile-patch/patch3.json"
     static let packaged = "patch3.xp3"
 
     /// Of the set of patches that the running game has; empty before. For the main thread.
     static var running = ""
-    /// How the last look for an update ended: "", "offer", "none", "skipped", "needsapp", "invalid", "offline".
+    /// How the last look for an update ended: "", "unset", "offline" or what Offer in PatchLayers.h says.
     static var checked: String {
         get { UserDefaults.standard.string(forKey: "patchesChecked") ?? "" }
         set { UserDefaults.standard.set(newValue, forKey: "patchesChecked") }
@@ -59,20 +59,29 @@ final class Patches: NSObject, URLSessionDataDelegate {
         let file = patch?.file ?? game.archives["data.xp3"]?.file
         let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
         let app = Int(Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "") ?? 1
-        let lines: [String] = [game.folder.path, caches.path, file?.path ?? "", String(patch?.offset ?? 0), String(patch?.size ?? 0),
-                               String(app), manifest, Game.documents.path, game.folder.path]
+        // Downloads and what is chosen lie where the Files app does not show them.
+        var own = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("patches")
+        try? FileManager.default.createDirectory(at: own, withIntermediateDirectories: true)
+        var alone = URLResourceValues()
+        alone.isExcludedFromBackup = true // they can be fetched again
+        try? own.setResourceValues(alone)
+        let lines: [String] = [game.folder.path, own.path, caches.path, file?.path ?? "", String(patch?.offset ?? 0), String(patch?.size ?? 0),
+                               String(app), Game.documents.path, game.folder.path]
         return ask("open", lines.joined(separator: "\n"))
     }
 
     static func scan() -> Status? { ask("scan") }
     static func turn(_ kind: String, on: Bool) -> Status? { ask(on ? "on" : "off", kind) }
     static func agree(_ layer: Layer) -> Status? { ask("agree", layer.sha256) }
-    static func skip(_ offer: Offer) -> Status? { ask("skip", String(offer.version)) }
+    static func skip(_ offer: Offer) -> Status? { ask("skip", offer.version) }
     static func restore() -> Status? { ask("restore") }
-    /// Takes a newer published patch that the user has put into the documents by hand.
-    static func adopt() {
-        struct Done: Decodable { let done: Bool }
-        _ = ask("adopt", Game.documents.path, as: Done.self)
+    /// The game begins to load, or has come up. A new download that never comes up is given up at the next start but one.
+    static func starting() { _ = ask("starting", as: Status.self) }
+    static func started() { _ = ask("running", as: Status.self) }
+    /// Where the manifest is, "" as long as there is no server: PatchConfig.h, for Android alike.
+    private static var manifest: String {
+        struct Config: Decodable { let manifest: String }
+        return ask("config", as: Config.self)?.manifest ?? ""
     }
 
     /// Lays the patches that count over the game, before it is opened; the folder for what is kept of this set of them.
@@ -83,21 +92,38 @@ final class Patches: NSObject, URLSessionDataDelegate {
 
     // MARK: Update
 
-    /// The published patch when there is a newer one. Never longer than five seconds, whatever the net does.
+    /// The published patch when there is a newer one. Never longer than three seconds, whatever the net does; the game does not wait for it.
+    /// The server is only asked whether its answer is another one.
     static func check() async -> Offer? {
+        let address = await Task.detached { Self.manifest }.value
+        guard let url = URL(string: address), !address.isEmpty else {
+            checked = "unset"
+            return nil
+        }
+        let store = UserDefaults.standard
+        let kept = store.string(forKey: "patchesAnswer")
         let settings = URLSessionConfiguration.ephemeral
-        settings.timeoutIntervalForRequest = 4
-        settings.timeoutIntervalForResource = 5
+        settings.timeoutIntervalForRequest = 2.5
+        settings.timeoutIntervalForResource = 3
         settings.waitsForConnectivity = false
         let session = URLSession(configuration: settings)
         defer { session.finishTasksAndInvalidate() }
-        var request = URLRequest(url: URL(string: manifest)!, cachePolicy: .reloadIgnoringLocalCacheData)
+        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData)
         request.setValue("MaitetsuApp", forHTTPHeaderField: "User-Agent")
+        if kept != nil, let tag = store.string(forKey: "patchesAnswerTag") { request.setValue(tag, forHTTPHeaderField: "If-None-Match") }
         do {
             let (data, response) = try await session.data(for: request)
-            let code = (response as? HTTPURLResponse)?.statusCode ?? 0
-            guard code == 200, data.count < 65536 else { throw UpdateError.http(code) }
-            let text = String(decoding: data, as: UTF8.self)
+            let http = response as? HTTPURLResponse
+            let code = http?.statusCode ?? 0
+            let text: String
+            if code == 304, let kept {
+                text = kept
+            } else {
+                guard code == 200, data.count < 65536 else { throw UpdateError.http(code) }
+                text = String(decoding: data, as: UTF8.self)
+                store.set(text, forKey: "patchesAnswer")
+                store.set(http?.value(forHTTPHeaderField: "ETag"), forKey: "patchesAnswerTag")
+            }
             let offer: Offer? = await Task.detached { Self.ask("offer", text) }.value
             checked = offer?.status ?? "invalid"
             return offer?.status == "offer" ? offer : nil

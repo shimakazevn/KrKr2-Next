@@ -42,6 +42,7 @@ final class PatchesViewController: UITableViewController {
         case "download": return "Bản dịch tải về"
         case "xp3": return "patch.xp3 của bạn"
         case "dat": return "patch.dat của bạn"
+        case "patch3": return "patch3.xp3 của bạn"
         default: return "Dữ liệu game gốc"
         }
     }
@@ -52,7 +53,7 @@ final class PatchesViewController: UITableViewController {
         switch layer.problem {
         case "damaged", "gone": return "File hỏng hoặc chép chưa xong, không dùng"
         case "older than the data": return "Cũ hơn bản có sẵn trong dữ liệu game, không dùng"
-        case "own patch3": return "Có patch3.xp3 riêng trong thư mục game, nên không dùng bản tải về"
+        case "other data": return "Dành cho bản dữ liệu game khác, không dùng"
         default: return "Đang tắt"
         }
     }
@@ -62,7 +63,9 @@ final class PatchesViewController: UITableViewController {
         case "none", "offer": return "Lần kiểm tra gần nhất: đã hỏi được máy chủ."
         case "skipped": return "Có bản dịch mới mà bạn đã chọn bỏ qua."
         case "needsapp": return "Có bản dịch mới, nhưng cần cập nhật app trước."
-        case "invalid": return "Máy chủ trả lời sai, game vẫn dùng bản hiện có."
+        case "unset": return "Chưa có máy chủ bản dịch. App sẽ tự kiểm tra khi có."
+        case "otherdata": return "Có bản dịch mới, nhưng không dành cho bản dữ liệu game này."
+        case "invalid", "unsigned", "old", "channel": return "Máy chủ trả lời sai, game vẫn dùng bản hiện có."
         case "offline": return "Không hỏi được máy chủ, game vẫn dùng bản hiện có."
         default: return "Chưa kiểm tra bản dịch mới."
         }
@@ -74,7 +77,7 @@ final class PatchesViewController: UITableViewController {
     }
 
     override func tableView(_ tableView: UITableView, titleForFooterInSection section: Int) -> String? {
-        guard section == 0, let status else { return look }
+        guard section == 0, let status else { return (self.status.map { $0.gaveup.isEmpty ? "" : "Bản \($0.gaveup) không mở được game hai lần liền nên đã được bỏ.\n" } ?? "") + look }
         return !Patches.running.isEmpty && Patches.running != status.key
             ? "Bản vá đã đổi. Hãy thoát hẳn game rồi mở lại để áp dụng."
             : "Lớp ở trên thắng lớp ở dưới khi có cùng một file. Thay đổi ở đây có hiệu lực từ lần mở game sau."
@@ -94,7 +97,7 @@ final class PatchesViewController: UITableViewController {
         cell.detailTextLabel?.numberOfLines = 0
         var lines = [state(layer)]
         if layer.there {
-            if layer.version > 0 { lines.append("Phiên bản \(layer.version)") }
+            if !layer.version.isEmpty { lines.append("Phiên bản \(layer.version)") }
             if layer.size > 0 { lines.append(ByteCountFormatter.string(fromByteCount: Int64(layer.size), countStyle: .file)) }
             lines.append(URL(fileURLWithPath: layer.path).lastPathComponent)
             if !layer.sha256.isEmpty { lines.append("SHA-256 \(layer.sha256)") }
