@@ -189,6 +189,7 @@ public:
     bool stale = true, updating = false;
     std::vector<D3DPicture *> pictures;
     std::vector<iTJSDispatch2 *> canvases; // of D3DEmotePlayer, which takes them back; counted
+    const std::shared_ptr<D3DLayer *> self = std::make_shared<D3DLayer *>(this); // for D3DLayerHandle; nothing once this is gone
 
     static tjs_error factory(D3DLayer **result, tjs_int count, tTJSVariant **param, iTJSDispatch2 *objthis) {
         auto *self = *result = new D3DLayer();
@@ -198,6 +199,7 @@ public:
         return TJS_S_OK;
     }
     ~D3DLayer() {
+        *self = nullptr;
         for(auto *p : pictures) p->layer = nullptr;
         for(auto *c : canvases) c->Release();
         if(!link) return;
@@ -416,6 +418,36 @@ private:
     std::unique_ptr<tTVPBaseTexture> _before;
 };
 
+// What a D3DEmotePlayer knows of its layer. Scripts keep the figure in the layer and only forget both when another one takes their place, so the
+// figure must not keep the layer: with a reference to it neither ever ended, and each candidate of photo mode stayed on the screen.
+class D3DLayerHandle {
+public:
+    std::shared_ptr<D3DLayer *> to;
+    static tjs_error factory(D3DLayerHandle **result, tjs_int count, tTJSVariant **param, iTJSDispatch2 *) {
+        auto *made = *result = new D3DLayerHandle();
+        iTJSDispatch2 *o = count > 0 && param[0]->Type() == tvtObject ? param[0]->AsObjectNoAddRef() : nullptr;
+        if(auto *layer = o ? ncbInstanceAdaptor<D3DLayer>::GetNativeInstance(o) : nullptr) made->to = layer->self;
+        return TJS_S_OK;
+    }
+    D3DLayer *layer() const { return to ? *to : nullptr; }
+    static tjs_error place(tTJSVariant *result, tjs_int count, tTJSVariant **param, D3DLayerHandle *self) {
+        if(result) result->Clear();
+        return self && self->layer() ? D3DLayer::place(result, count, param, self->layer()) : TJS_S_OK;
+    }
+    static tjs_error figure(tTJSVariant *result, tjs_int count, tTJSVariant **param, D3DLayerHandle *self) {
+        return self && self->layer() ? D3DLayer::figure(result, count, param, self->layer()) : TJS_S_OK;
+    }
+    bool plainFiles() const { return layer() && layer()->plainFiles(); }
+    bool lateControls() const { return layer() && layer()->lateControls(); }
+};
+NCB_REGISTER_CLASS(D3DLayerHandle) {
+    Factory(&Class::factory);
+    RawCallback(TJS_W("__place"), &Class::place, 0);
+    RawCallback(TJS_W("__figure"), &Class::figure, 0);
+    Property(TJS_W("__plainFiles"), &Class::plainFiles, 0);
+    Property(TJS_W("__lateControls"), &Class::lateControls, 0);
+}
+
 NCB_REGISTER_CLASS(D3DLayer) {
     Factory(&Class::factory);
     RawCallback(TJS_W("missing"), &D3DTrace::missing, 0); // EffectLog.h
@@ -471,13 +503,13 @@ class D3DEmotePlayer {
     var _layer, _manager, _player, _canvas, _shown = false, _main, _metadata;
     var smoothing = true, meshDivisionRatio = 1.0, bustScale = 1.0, hairScale = 1.0, partsScale = 1.0;
     function D3DEmotePlayer(layer, manager = void) {
-        _layer = layer;
+        _layer = new global.D3DLayerHandle(layer);
         _manager = manager === void ? new global.Motion.ResourceManager(global.Window.mainWindow, 64 * 1024 * 1024) : manager;
         _player = new global.Motion.EmotePlayer(_manager);
         _player.completionType = 1;
     }
     function finalize() {
-        if(_canvas !== void) { if(isvalid _layer) _layer.__figure(_canvas, false); if(isvalid _canvas) invalidate _canvas; }
+        if(_canvas !== void) { _layer.__figure(_canvas, false); if(isvalid _canvas) invalidate _canvas; }
         if(_player !== void && isvalid _player) invalidate _player;
     }
     function load(files*) {
