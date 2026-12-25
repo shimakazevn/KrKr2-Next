@@ -572,7 +572,9 @@ class D3DEmotePlayer {
     function setCoord(x, y, z = 0, time = 0) { _player.setCoord(x, y, time); }
     function setRot(angle, time = 0, easing = 0) { _player.setRotate(angle, time, easing); }
     function setScale(scale, time = 0, easing = 0) { _player.setScale(scale, time, easing); }
-    function setColor(color, time = 0, easing = 0) { _player.setColor(color, time, easing); }
+    // 0xRRGGBBAA here, 0x808080FF for nothing: what scripts give (0x808080FF, 0x6060A0FF) has the alpha last. Motion.EmotePlayer has it first, as
+    // emoteplayer.dll answers. Taken for that, a figure of the usual colour was half clear and pale. (The source of this file says alpha first.)
+    function setColor(color, time = 0, easing = 0) { color = (int)color; _player.setColor((color & 0xFF) << 24 | color >> 8 & 0xFFFFFF, time, easing); }
     function setVariable(name, value, time = 0, easing = 0) { _player.setVariable(name, value, time, easing); }
     function getVariable(name) { return _player.getVariable(name); }
     function startWind(start, goal, speed, powMin, powMax) { _player.startWind(start, goal, speed, powMin, powMax); }
