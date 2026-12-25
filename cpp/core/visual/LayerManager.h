@@ -509,6 +509,7 @@ public:
     void RemoveTreeModalState(tTJSNI_BaseLayer *root);
     // remove modal state from given tree
     tTJSNI_BaseLayer *GetCurrentModalLayer() const;
+    bool HasCapture() const { return CaptureOwner != nullptr; }
 
 private:
     bool SearchAttentionPoint(tTJSNI_BaseLayer *target, tjs_int &x, tjs_int &y);

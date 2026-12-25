@@ -732,6 +732,7 @@ public:
 
     tjs_uint IncCacheEnabledCount();
     tjs_uint DecCacheEnabledCount();
+    friend class DrawDeviceD3D; // takes the whole picture of a primary layer with its alpha: Complete()
 
     void SetCached(bool b);
     bool GetCached() const { return Cached; }

@@ -114,6 +114,7 @@ set(KRKR2PLUGIN_SRCS
     dataPack.cpp
     layerExLongExposure.cpp
     drawDeviceD2DCompat.cpp
+    drawDeviceD3DCompat.cpp
     wfBasicEffectCompat.cpp
     wfTypicalDSPCompat.cpp
     shellExecuteCompat.cpp
