@@ -131,6 +131,8 @@ public:
 
     void SetLoop(bool b);
     [[nodiscard]] bool GetLoop() const { return Loop; }
+    [[nodiscard]] bool IsOn() const { return VideoOverlay && OverlayLayer && Visible && !Loop && Status == ssPlay; }
+    void EndNow(); // as at its end
 
     void SetLayer1(tTJSNI_BaseLayer *l);
     tTJSNI_BaseLayer *GetLayer1() { return Layer1; }

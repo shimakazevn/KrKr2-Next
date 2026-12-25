@@ -10,6 +10,8 @@
 #include "EngineLoop.h"
 #include "CloseRequest.h"
 #include "TouchGestures.h"
+#include "FilmTaps.h"
+#include "FilmLayers.h"
 #include "SavedPicture.h"
 #include "UpperBar.h"
 #include <algorithm>
@@ -177,6 +179,7 @@ struct BarWorld {
 };
 static BarWorld s_bar_world;
 static UpperBar<BarWorld> s_bar(s_bar_world);
+static FilmTaps s_film_taps;
 
 static int64_t Now() {
     return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
@@ -305,6 +308,7 @@ EngineInputEvent EngineLoop::BelowUpperEdge(EngineInputEvent event) {
 }
 
 bool EngineLoop::Finger(const EngineInputEvent& event) {
+    if (s_film_taps.takes(event, Now(), TVPFilmIsOn(), [] { TVPEndFilms(); })) return true;
     if (s_bar.takes(event, Now())) return true;
     return Dispatch(s_bar.open() ? event : BelowUpperEdge(event));
 }

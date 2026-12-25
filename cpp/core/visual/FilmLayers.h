@@ -7,6 +7,10 @@
 
 class tTJSNI_BaseLayer;
 
+// A film that is on, above everything, and does not begin again by itself; and to end it as if it were over. VideoOvlImpl.cpp
+bool TVPFilmIsOn();
+void TVPEndFilms();
+
 inline std::vector<tTJSNI_BaseLayer *> &TVPFilmLayers() { // of the engine thread
     static std::vector<tTJSNI_BaseLayer *> list;
     return list;
