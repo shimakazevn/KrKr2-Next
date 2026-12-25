@@ -492,6 +492,10 @@ namespace motion::core {
             std::array<MotionPoint, 4> corner{};
             int divX = 0, divY = 0;
             std::vector<MotionPoint> mesh; // (divX + 1) * (divY + 1) points
+            // The same for a picture that only its own patch bends. The list of what is drawn has the patch for it (as "bezierPatch"), so who
+            // draws has to take this grid: without it an eyelid stayed flat while all around it moved.
+            std::vector<MotionPoint> bent;
+            int bentX = 0, bentY = 0;
             std::unique_ptr<MotionPlayer> child; // type 3
             std::unique_ptr<Emitter> emitter;    // type 4
             // type 12: the layers whose pictures are the shape, and whether it cuts now
@@ -999,7 +1003,7 @@ namespace motion::core {
                 if(!all && !n.now.visible) continue;
                 if(n.child) n.child->makeGrids(all);
                 else if(n.emitter) for(const auto &c : n.emitter->particles) c->makeGrids(all);
-                else makeGrid(n);
+                else makeGrid(n), makeBent(n);
             }
         }
 
@@ -2325,6 +2329,7 @@ namespace motion::core {
             }
             n.control.clear();
             n.mesh.clear();
+            n.bent.clear();
             n.divX = n.divY = 0;
             if(k.empty || !((0x1C41 >> n.type) & 1) || !n.picture.valid) return;
 
@@ -2433,6 +2438,14 @@ namespace motion::core {
             return points;
         }
 
+        void makeBent(Node &n) const {
+            if(!n.mesh.empty() || !n.bent.empty() || n.meshTransform != 1 || n.control.empty() || n.current().empty || !n.picture.valid) return;
+            if(!divide(n, n.bentX, n.bentY)) return;
+            for(int j = 0; j <= n.bentY; ++j) {
+                const double v = static_cast<float>(j) / static_cast<float>(n.bentY);
+                for(int i = 0; i <= n.bentX; ++i) n.bent.push_back(motionBezier(n.control, { static_cast<float>(i) / static_cast<float>(n.bentX), v }));
+            }
+        }
         // The rest of 0x1003f330: the picture as a grid that follows the meshes. The original
         // makes it in every step; only drawing needs it.
         void makeGrid(Node &n) const {

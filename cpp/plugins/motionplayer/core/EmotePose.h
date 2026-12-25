@@ -40,10 +40,11 @@ namespace motion::core {
         MotionPoint shift;
 
         // The picture as a grid of (columns + 1) * (rows + 1) points, row by row.
-        int columns() const { return node->mesh.empty() ? 1 : node->divX; }
-        int rows() const { return node->mesh.empty() ? 1 : node->divY; }
+        int columns() const { return !node->mesh.empty() ? node->divX : !node->bent.empty() ? node->bentX : 1; }
+        int rows() const { return !node->mesh.empty() ? node->divY : !node->bent.empty() ? node->bentY : 1; }
         MotionPoint point(int column, int row) const {
             const MotionPoint &p = !node->mesh.empty() ? node->mesh[static_cast<size_t>(row) * (node->divX + 1) + column]
+                : !node->bent.empty() ? node->bent[static_cast<size_t>(row) * (node->bentX + 1) + column]
                                                        : node->corner[row ? (column ? 2 : 3) : column];
             return scale == 1.0 ? p : MotionPoint{ p.x * scale + shift.x, p.y * scale + shift.y };
         }
