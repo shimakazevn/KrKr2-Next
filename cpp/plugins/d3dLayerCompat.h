@@ -501,6 +501,7 @@ NCB_ATTACH_CLASS_WITH_HOOK(LayerOfD3D, Layer) {
 static const char *const D3DEmotePlayerScript = R"TJS(
 class D3DEmotePlayer {
     var _layer, _manager, _player, _canvas, _shown = false, _main, _metadata;
+    var __textures = 0; // made ready by load()
     var smoothing = true, meshDivisionRatio = 1.0, bustScale = 1.0, hairScale = 1.0, partsScale = 1.0;
     function D3DEmotePlayer(layer, manager = void) {
         _layer = new global.D3DLayerHandle(layer);
@@ -521,6 +522,7 @@ class D3DEmotePlayer {
             else if(typeof metadata.base == "Object" && metadata.base !== null) { _main = files[i]; _metadata = metadata; }
         }
         _start();
+        for(var i = 0; i < files.count; i++) __textures += _player.__prepareTextures(files[i]);
     }
     // Not in the source of this file, and off: debug.krkr2.d3dplain 1 opens NAME where a script asks for dx_NAME and both are there. It was a
     // way around the packed meshes (meshCombinator) of dx_NAME, before core/MotionPlayer.h knew them.

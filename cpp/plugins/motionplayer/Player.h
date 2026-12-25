@@ -3114,6 +3114,25 @@ namespace motion {
             if(auto *m = model()) m->frameProgress(0.0); // as at 0x10069090, so the next step moves the clock
             _poseDirty = true;
         }
+        // The shared textures of a loaded file, made now and not when they are first drawn: unpacking a large one takes longer than a short movement
+        // that a script starts together with the figure (100 ms), which then was over before it was seen. How many there are.
+        int prepareTextures(const ttstr &storage) {
+            ensureMetadataLoaded();
+            const auto wanted = ResourceManager::getLoadedFile(storage);
+            if(!wanted || !wanted->getStructure()) return 0;
+            int ready = 0;
+            for(const auto &f : _emoteModelFiles) {
+                if(f.second != wanted) continue;
+                const auto groups = wanted->getStructure()->root()["source"];
+                for(size_t i = 0; i < groups.size(); ++i) {
+                    const auto entry = groups.entry(i);
+                    if(entry.second["texture"].type() == core::PsbValue::Dict && atlasOf(f.first, std::string(entry.first), std::string()).bitmap) ++ready;
+                }
+                break;
+            }
+            return ready;
+        }
+
         void poseChanged() { _poseDirty = true; }
         // EffectLog.h: which functions scripts call, and whether what they name is there. what: 1 a timeline, 2 a variable
         void logCall(const char *name, int what = 0, const std::string &label = std::string(), bool timed = false, double value = 0.0) { // EffectLog.h

@@ -828,6 +828,7 @@ OF_MODEL(preview, script::whole(0), script::whole(model->preview), model->previe
 #undef OF_MODEL
 PLAYER_CALLBACK(Player_getMaskMode, 0, EMOTE_ANSWER(script::whole(player->maskMode));)
 PLAYER_CALLBACK(Player_setMaskMode, 1, player->maskMode = static_cast<int>(p[0]->AsInteger()); player->poseChanged(); player->linesChanged();)
+PLAYER_CALLBACK(Player_prepareTextures, 1, EMOTE_ANSWER(script::whole(player->prepareTextures(ttstr(*p[0]))));)
 PLAYER_CALLBACK(Player_getPriorDraw, 0, EMOTE_ANSWER(script::whole(player->priorDraw));)
 PLAYER_CALLBACK(Player_setPriorDraw, 1, player->priorDraw = p[0]->operator bool(); player->poseChanged();)
 PLAYER_CALLBACK(Player_getStereovision, 0, EMOTE_ANSWER(script::whole(player->stereovision));)
@@ -1197,6 +1198,7 @@ NCB_REGISTER_SUBCLASS_DELAY(EmotePlayer) {
     NCB_PROPERTY_RAW_CALLBACK_RO(frameLastTime, Player_getFrameLastTime, 0);
     NCB_PROPERTY_RAW_CALLBACK_RO(frameLoopTime, Player_getFrameLoopTime, 0);
     NCB_PROPERTY_RAW_CALLBACK(__maskMode, Player_getMaskMode, Player_setMaskMode, 0); // for D3DEmotePlayer; the original has none here
+    NCB_METHOD_RAW_CALLBACK(__prepareTextures, Player_prepareTextures, 0); // likewise
     NCB_PROPERTY_RAW_CALLBACK(motionKey, Player_getMotionKey, Player_setMotionKey, 0);
     NCB_PROPERTY_RAW_CALLBACK(project, Player_getMotionKey, Player_setMotionKey, 0);
     NCB_PROPERTY_RAW_CALLBACK(speed, EmotePlayer_get_own_speed, EmotePlayer_set_own_speed, 0);
