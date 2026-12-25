@@ -8,6 +8,12 @@
  */
 
 #include "EngineLoop.h"
+#include "CloseRequest.h"
+#include "TouchGestures.h"
+#include "SavedPicture.h"
+#include "UpperBar.h"
+#include <algorithm>
+#include <chrono>
 
 #include <spdlog/spdlog.h>
 
@@ -26,6 +32,9 @@
 #include "WindowIntf.h"
 #include "WindowImpl.h"
 #include "tvpinputdefs.h"
+#include "LayerIntf.h"
+#include "LayerManager.h"
+#include "D3DTrace.h" // EffectLog.h
 #include "EventIntf.h"
 
 // Forward declarations for functions used by the engine core
@@ -79,6 +88,99 @@ int TVPDrawSceneOnce(int interval) {
 // ---------------------------------------------------------------------------
 
 static EngineLoop* s_instance = nullptr;
+extern bool TVPTerminated; // SysInitImpl.h
+static TouchGestures s_gestures;
+
+// The game as UpperBar.h needs it
+struct BarWorld {
+    using Part = std::pair<size_t, const tTJSNI_BaseLayer*>; // of which primary layer; only compared later, never used
+    using Parts = std::vector<Part>;
+
+    static tTVPDrawDevice* Device() {
+        return TVPMainWindow ? dynamic_cast<tTVPDrawDevice*>(TVPMainWindow->GetDrawDevice()) : nullptr;
+    }
+    static tTVPRect Picture() {
+        const auto* device = Device();
+        return device ? device->GetPictureRect() : tTVPRect(0, 0, 0, 0);
+    }
+    template <typename Each>
+    static void Managers(Each&& each) {
+        auto* device = Device();
+        for (size_t i = 0; device; ++i) {
+            auto* any = device->GetLayerManagerAt(i);
+            if (!any) break;
+            tjs_int w = 0, h = 0;
+            if (auto* manager = dynamic_cast<tTVPLayerManager*>(any); manager && manager->GetPrimaryLayerSize(w, h) && w > 0 && h > 0) each(i, manager, w, h);
+        }
+    }
+    // The layer at a place given as parts of the picture, or the narrow one that holds it
+    static const tTJSNI_BaseLayer* At(tTVPLayerManager* manager, double x, double y) {
+        auto* root = manager->GetPrimaryLayer();
+        if (!root) return nullptr;
+        const double w = root->GetWidth(), h = root->GetHeight();
+        auto* layer = manager->GetMostFrontChildAt(static_cast<tjs_int>(x * w), static_cast<tjs_int>(y * h), nullptr, true);
+        const auto narrow = [&](const tTJSNI_BaseLayer* l) { return l && l != root && l->GetHeight() < h * 0.4; };
+        if (!narrow(layer)) return nullptr;
+        while (narrow(layer->GetParent())) layer = layer->GetParent();
+        return layer;
+    }
+    Parts edge() {
+        Parts parts;
+        Managers([&](size_t i, tTVPLayerManager* manager, tjs_int, tjs_int) {
+            for (const double y : { 0.002, 0.015, 0.035 })
+                for (int x = 1; x < 24; ++x)
+                    if (const Part part{ i, At(manager, x / 24.0, y) }; part.second && std::find(parts.begin(), parts.end(), part) == parts.end()) parts.push_back(part);
+        });
+        return parts;
+    }
+    bool in(const Part& part, double x, double y) {
+        const tTVPRect p = Picture();
+        bool found = false;
+        if (p.get_width() > 0 && p.get_height() > 0)
+            Managers([&](size_t i, tTVPLayerManager* manager, tjs_int, tjs_int) {
+                if (i == part.first) found = At(manager, (x - p.left) / p.get_width(), (y - p.top) / p.get_height()) == part.second;
+            });
+        return found;
+    }
+    bool modal() {
+        bool any = false;
+        Managers([&](size_t, tTVPLayerManager* manager, tjs_int, tjs_int) { any = any || manager->GetCurrentModalLayer(); });
+        return any;
+    }
+    double depth(double y) {
+        const tTVPRect p = Picture();
+        return p.get_height() > 0 ? (y - p.top) / p.get_height() : 1.0;
+    }
+    static void Mouse(double x, double y) {
+        const tTVPRect p = Picture();
+        auto* win = TVPMainWindow;
+        if (!win || p.get_width() <= 0 || p.get_height() <= 0) return;
+        const auto sx = static_cast<tjs_int>(p.left + x * p.get_width()), sy = static_cast<tjs_int>(p.top + y * p.get_height());
+        if (win->GetForm()) win->GetForm()->UpdateCursorPos(sx, sy);
+        TVPPostInputEvent(new tTVPOnMouseMoveInputEvent(win, sx, sy, 0));
+    }
+    // From below to the very edge, for only a mouse that moves is noticed.
+    void toEdge() {
+        if (D3DTrace::on()) D3DTrace::say("bar: the mouse goes to the edge, there now " + std::to_string(edge().size())); // EffectLog.h
+        for (const double y : { 0.15, 0.05, 0.001 }) Mouse(0.5, y);
+    }
+    void toRest() {
+        if (D3DTrace::on()) D3DTrace::say("bar: the mouse goes away, there now " + std::to_string(edge().size())); // EffectLog.h
+        static constexpr double places[][2] = { { 0.5, 0.45 }, { 0.5, 0.33 }, { 0.03, 0.45 }, { 0.97, 0.45 }, { 0.25, 0.45 }, { 0.75, 0.45 } };
+        for (const auto& place : places) {
+            bool free = true;
+            Managers([&](size_t, tTVPLayerManager* manager, tjs_int, tjs_int) { free = free && !At(manager, place[0], place[1]); });
+            if (free) return Mouse(place[0], place[1]);
+        }
+        Mouse(0.5, 0.45);
+    }
+};
+static BarWorld s_bar_world;
+static UpperBar<BarWorld> s_bar(s_bar_world);
+
+static int64_t Now() {
+    return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
 
 EngineLoop::EngineLoop() = default;
 
@@ -103,10 +205,35 @@ void EngineLoop::Start() {
     update_enabled_ = true;
 }
 
+void EngineLoop::BeginFrame() {
+    static bool told = false; // EffectLog.h
+    if (!told && D3DTrace::on()) told = true, D3DTrace::say("bar: frames are counted"); // EffectLog.h
+    s_gestures.tick(Now(), [this](const EngineInputEvent& e) { Finger(e); });
+    s_bar.tick(Now());
+    SavedPicture::look(Now());
+}
+
+void EngineLoop::EndFrame() {
+    if (!CloseRequest::granted.exchange(false) || TVPTerminated) return;
+    // The user has said yes. The game hears of it first, as when its window is closed on a PC, for it may have something to save;
+    // what it answers does not matter any more.
+    CloseRequest::confirm = false;
+    if (D3DTrace::on()) D3DTrace::say("close: the user agreed, the game is told"); // EffectLog.h
+    try {
+        if (TVPMainWindow) TVPMainWindow->OnClose();
+    } catch (...) {
+        spdlog::warn("the game failed while it was told that it closes");
+    }
+    if (D3DTrace::on()) D3DTrace::say(TVPTerminated ? "close: it ended itself" : "close: ended by the app"); // EffectLog.h
+    if (!TVPTerminated) TVPTerminateAsync(0);
+}
+
 void EngineLoop::Tick(float delta) {
     if (!started_)
         return;
+    BeginFrame();
     ::Application->Run();
+    EndFrame();
     iTVPTexture2D::RecycleProcess();
     if (s_postUpdate)
         s_postUpdate();
@@ -161,6 +288,28 @@ uint32_t EngineLoop::ConvertModifiers(int32_t modifiers) {
 }
 
 bool EngineLoop::HandleInputEvent(const EngineInputEvent& event) {
+    bool known = true;
+    s_gestures.handle(event, Now(), [&](const EngineInputEvent& e) { known = Finger(e); }, [] { s_bar.together(Now()); });
+    return known;
+}
+
+EngineInputEvent EngineLoop::BelowUpperEdge(EngineInputEvent event) {
+    if (event.type != kEngineInputPointerDown && event.type != kEngineInputPointerMove && event.type != kEngineInputPointerUp)
+        return event;
+    auto* win = TVPMainWindow;
+    auto* device = win ? dynamic_cast<tTVPDrawDevice*>(win->GetDrawDevice()) : nullptr;
+    if (!device) return event;
+    const tTVPRect picture = device->GetPictureRect();
+    event.y = std::max(event.y, picture.top + picture.get_height() * 0.04);
+    return event;
+}
+
+bool EngineLoop::Finger(const EngineInputEvent& event) {
+    if (s_bar.takes(event, Now())) return true;
+    return Dispatch(s_bar.open() ? event : BelowUpperEdge(event));
+}
+
+bool EngineLoop::Dispatch(const EngineInputEvent& event) {
     switch (event.type) {
         case kEngineInputPointerDown:
             HandlePointerDown(event);

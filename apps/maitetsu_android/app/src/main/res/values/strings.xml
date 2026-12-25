@@ -10,6 +10,11 @@
     <string name="close">Đóng</string>
     <string name="quit_question">Thoát game?</string>
     <string name="quit">Thoát</string>
+    <string name="quit_warning">Phần chưa lưu sẽ mất.</string>
+    <string name="stay">Chơi tiếp</string>
+    <string name="picture_saved">Đã chụp màn hình, lưu tại %1$s</string>
+    <string name="open">Mở</string>
+    <string name="no_viewer">Máy chưa có app xem ảnh.</string>
     <string name="cancel">Chơi tiếp</string>
     <string name="update_title">Có bản dịch mới</string>
     <string name="update_text">Tải về khoảng %1$d MB. Tiến trình đã lưu không bị ảnh hưởng.</string>

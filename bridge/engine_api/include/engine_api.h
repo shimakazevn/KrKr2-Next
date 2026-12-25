@@ -288,6 +288,20 @@ ENGINE_API_EXPORT engine_result_t engine_add_embedded_file(
     uint64_t offset, uint64_t size);
 
 /*
+ * With enabled, a game that closes its window (or calls System.terminate) stays, and the app is to ask the user:
+ * engine_take_close_request tells once for each time (*out_asked 1), after a tick. engine_confirm_close ends the game with the next tick;
+ * without it the game just goes on. Off at first: the game closes at once.
+ */
+ENGINE_API_EXPORT engine_result_t engine_set_confirm_close(uint32_t enabled);
+ENGINE_API_EXPORT engine_result_t engine_take_close_request(uint32_t* out_asked);
+ENGINE_API_EXPORT engine_result_t engine_confirm_close(void);
+
+/*
+ * The path (UTF-8) of a picture that the game just saved for the user, once for each; an empty text when there is none. For after a tick.
+ */
+ENGINE_API_EXPORT engine_result_t engine_take_saved_picture(char* out_path, size_t size);
+
+/*
  * Sets an Android Surface (from SurfaceTexture) as the render target.
  * When set, engine_tick renders to an EGL WindowSurface created from the
  * ANativeWindow. eglSwapBuffers() delivers frames directly to Flutter's

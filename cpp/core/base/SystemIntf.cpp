@@ -11,6 +11,8 @@
 #include "tjsCommHead.h"
 
 #include "tjsMessage.h"
+#include "../environ/CloseRequest.h"
+#include <spdlog/spdlog.h>
 #include "SystemIntf.h"
 #include "SysInitIntf.h"
 #include "SysInitImpl.h"
@@ -111,7 +113,7 @@ tTJSNC_System::tTJSNC_System() : inherited(TJS_W("System")) {
         int code = numparams > 0 ? param[0]->AsInteger() : 0;
         if(!TVPStartupSuccess) {
             ;
-        } else {
+        } else if(!CloseRequest::hold()) {
             TVPTerminateAsync(code);
         }
 
@@ -126,6 +128,7 @@ tTJSNC_System::tTJSNC_System() : inherited(TJS_W("System")) {
         if(!TVPStartupSuccess) {
             ;
         } else {
+            spdlog::info("System.exit");
             TVPTerminateSync(code);
         }
 

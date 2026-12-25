@@ -32,5 +32,10 @@ object EngineHost {
     external fun setSurface(surface: Surface, width: Int, height: Int): Long
     external fun dropSurface(number: Long)
     external fun input(type: Int, pointer: Int, x: Float, y: Float, dx: Float, dy: Float, timeMicros: Long)
+    /** Whether the game wants to close since the last call; it goes on until confirmClose(). */
+    external fun takeCloseRequest(): Boolean
+    external fun confirmClose()
+    /** The path of a picture that the game just saved, in UTF-8, once; null when there is none. */
+    external fun takeSavedPicture(): ByteArray?
     external fun lastError(): String
 }

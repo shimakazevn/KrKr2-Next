@@ -40,6 +40,8 @@ ANativeWindow* krkr_AcquireSurface(uint32_t* width, uint32_t* height, uint32_t* 
 #include "environ/Platform.h"
 #include "environ/EngineBootstrap.h"
 #include "environ/EngineLoop.h"
+#include "environ/CloseRequest.h"
+#include "environ/SavedPicture.h"
 #include "environ/MainScene.h"
 #include "base/ScriptMgnIntf.h"
 #include "base/StorageIntf.h"
@@ -1081,6 +1083,31 @@ engine_result_t engine_open_game_async(engine_handle_t handle,
   return ENGINE_RESULT_OK;
 }
 
+engine_result_t engine_set_confirm_close(uint32_t enabled) {
+  CloseRequest::confirm = enabled != 0;
+  return ENGINE_RESULT_OK;
+}
+
+engine_result_t engine_take_close_request(uint32_t* out_asked) {
+  if (out_asked == nullptr) return ENGINE_RESULT_INVALID_ARGUMENT;
+  *out_asked = CloseRequest::asked.exchange(false) ? 1 : 0;
+  return ENGINE_RESULT_OK;
+}
+
+engine_result_t engine_confirm_close(void) {
+  CloseRequest::granted = true;
+  return ENGINE_RESULT_OK;
+}
+
+engine_result_t engine_take_saved_picture(char* out_path, size_t size) {
+  if (out_path == nullptr || size == 0) return ENGINE_RESULT_INVALID_ARGUMENT;
+  const std::string path = SavedPicture::take();
+  out_path[0] = '\0';
+  if (path.size() >= size) return ENGINE_RESULT_INVALID_ARGUMENT;
+  std::memcpy(out_path, path.c_str(), path.size() + 1);
+  return ENGINE_RESULT_OK;
+}
+
 engine_result_t engine_add_embedded_file(const char* path_utf8,
                                          const char* container_utf8,
                                          uint64_t offset, uint64_t size) {
@@ -1459,7 +1486,10 @@ static engine_result_t EngineTickImpl(engine_handle_s* impl,
   if (g_touch_boost.exchange(false)) FramePerformanceHint().Boost();
 #endif
   if (::Application) {
+    auto* loop = EngineLoop::GetInstance();
+    if (loop) loop->BeginFrame();
     ::Application->Run();
+    if (loop) loop->EndFrame();
   }
   ::TVPDrawSceneOnce(0);
 #if defined(KRKR_FRAME_STATISTICS)
@@ -2873,6 +2903,22 @@ engine_result_t engine_open_game(engine_handle_t handle,
   impl->last_error.clear();
   SetThreadError(nullptr);
   return ENGINE_RESULT_OK;
+}
+
+engine_result_t engine_set_confirm_close(uint32_t) {
+  return ENGINE_RESULT_NOT_SUPPORTED;
+}
+
+engine_result_t engine_take_close_request(uint32_t*) {
+  return ENGINE_RESULT_NOT_SUPPORTED;
+}
+
+engine_result_t engine_confirm_close(void) {
+  return ENGINE_RESULT_NOT_SUPPORTED;
+}
+
+engine_result_t engine_take_saved_picture(char*, size_t) {
+  return ENGINE_RESULT_NOT_SUPPORTED;
 }
 
 engine_result_t engine_add_embedded_file(const char*, const char*, uint64_t,

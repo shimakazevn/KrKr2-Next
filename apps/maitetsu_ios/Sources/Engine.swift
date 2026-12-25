@@ -36,6 +36,7 @@ final class Engine {
         set(ENGINE_OPTION_ARCHIVE_CACHE_COUNT, "20")
         set(ENGINE_OPTION_AUTOPATH_CACHE_COUNT, "192")
         resize(width: width, height: height)
+        engine_set_confirm_close(1)
         return engine_open_game_async(handle, game.folder.appendingPathComponent("data.xp3").path, nil) == ENGINE_RESULT_OK
     }
 
@@ -71,6 +72,19 @@ final class Engine {
 
     func tick(milliseconds: UInt32) -> Bool {
         engine_tick(handle, milliseconds) == ENGINE_RESULT_OK
+    }
+
+    /// Whether the game wants to close since the last call; it goes on until confirmClose().
+    func takeCloseRequest() -> Bool {
+        var asked: UInt32 = 0
+        return engine_take_close_request(&asked) == ENGINE_RESULT_OK && asked != 0
+    }
+    func confirmClose() { engine_confirm_close() }
+    /// A picture that the game just saved, once.
+    func takeSavedPicture() -> URL? {
+        var path = [CChar](repeating: 0, count: 4096)
+        guard engine_take_saved_picture(&path, path.count) == ENGINE_RESULT_OK, path[0] != 0 else { return nil }
+        return URL(fileURLWithPath: String(cString: path))
     }
 
     func pause() { engine_pause(handle) }

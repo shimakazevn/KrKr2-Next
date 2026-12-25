@@ -20,6 +20,12 @@
 #include "DebugIntf.h"
 
 #include "TVPScreen.h"
+#include "../../environ/SavedPicture.h"
+
+#include <algorithm>
+#include <ctime>
+#include <string_view>
+#include <spdlog/spdlog.h>
 
 std::string TVPShowFileSelector(const std::string &title,
                                 const std::string &filename,
@@ -97,6 +103,51 @@ static void TVPPushFilterPair(std::vector<std::wstring> &filters, std::wstring f
 #endif
 
 //---------------------------------------------------------------------------
+extern ttstr TVPDataPath;
+
+// A phone has no box to choose a place in. A game that wants to save a picture gets one without being asked back: the name it proposes, with
+// the time where that has none, in the folder "screenshots" beside that of the saves. Empty for anything that is no picture.
+static ttstr TVPPlaceForPicture(ttstr name, const ttstr &ext) {
+    static const tjs_char *const pictures[] = { TJS_W(".png"), TJS_W(".bmp"), TJS_W(".jpg"), TJS_W(".jpeg"), TJS_W(".tlg") };
+    name = TVPExtractStorageName(name);
+    ttstr type = TVPExtractStorageExt(name);
+    const auto known = [&] {
+        ttstr lower(type);
+        lower.ToLowerCase();
+        return std::any_of(std::begin(pictures), std::end(pictures), [&](const tjs_char *p) { return lower == p; });
+    };
+    if(known()) name = ttstr(name.c_str(), name.GetLen() - type.GetLen());
+    else {
+        type = ext.IsEmpty() || ext[0] == TJS_W('.') ? ext : TJS_W(".") + ext;
+        if(!known()) return ttstr();
+    }
+    std::u16string clean;
+    int digits = 0, most = 0; // a row of eight is a date
+    for(tjs_int i = 0; i < name.GetLen() && clean.size() < 60; ++i) { // 60 letters of three bytes are what a file system takes, with the rest
+        const auto c = static_cast<char16_t>(name[i]);
+        digits = c >= u'0' && c <= u'9' ? digits + 1 : 0, most = std::max(most, digits);
+        clean += c < 0x20 || std::u16string_view(u"/\\:*?\"<>|").find(c) != std::u16string_view::npos ? u'_' : c;
+    }
+    while(!clean.empty() && (clean.back() == u' ' || clean.back() == u'.' || (clean.back() >= 0xD800 && clean.back() < 0xDC00))) clean.pop_back();
+    if(clean.empty()) clean = u"screenshot";
+    if(most < 8) {
+        const std::time_t now = std::time(nullptr);
+        char at[32] = "";
+        if(const std::tm *t = std::localtime(&now)) std::strftime(at, sizeof at, "_%Y%m%d_%H%M%S", t);
+        for(const char *p = at; *p; ++p) clean += static_cast<char16_t>(*p);
+    }
+    ttstr folder = TVPDataPath;
+    while(folder.GetLen() && folder.GetLastChar() == TJS_W('/')) folder = ttstr(folder.c_str(), folder.GetLen() - 1);
+    folder = TVPExtractStoragePath(folder) + TJS_W("screenshots/");
+    TVPGetLocalName(folder);
+    if(!TVPCheckExistentLocalFolder(folder) && !TVPCreateFolders(folder)) return ttstr();
+    if(folder.GetLastChar() != TJS_W('/')) folder += TJS_W("/");
+    const ttstr stem = folder + ttstr(reinterpret_cast<const tjs_char *>(clean.c_str()));
+    ttstr place = stem + type;
+    for(tjs_int n = 2; TVPCheckExistentLocalFile(place); ++n) place = stem + TJS_W("_") + ttstr(n) + type;
+    return place;
+}
+
 bool TVPSelectFile(iTJSDispatch2 *params) {
     // show open dialog box
     // NOTE: currently this only shows ANSI version of file open
@@ -310,6 +361,32 @@ bool TVPSelectFile(iTJSDispatch2 *params) {
 
     std::string filename;
     std::string result;
+
+    if(TJS_SUCCEEDED(params->PropGet(TJS_MEMBERMUSTEXIST, TJS_W("save"), nullptr, &val, params)) && val.operator bool()) {
+        ttstr name, ext;
+        if(TJS_SUCCEEDED(params->PropGet(TJS_MEMBERMUSTEXIST, TJS_W("name"), nullptr, &val, params)) && val.Type() != tvtVoid) name = val;
+        if(TJS_SUCCEEDED(params->PropGet(TJS_MEMBERMUSTEXIST, TJS_W("defaultExt"), nullptr, &val, params)) && val.Type() != tvtVoid) ext = val;
+        if(ext.IsEmpty() && TJS_SUCCEEDED(params->PropGet(TJS_MEMBERMUSTEXIST, TJS_W("filter"), nullptr, &val, params))) {
+            tTJSVariant first = val; // "what it is(*.png)|*.png", or a list of such
+            if(val.Type() == tvtObject && (!val.AsObjectNoAddRef() || TJS_FAILED(val.AsObjectNoAddRef()->PropGetByNum(TJS_MEMBERMUSTEXIST, 0, &first, val.AsObjectNoAddRef())))) first.Clear();
+            if(first.Type() == tvtString) {
+                ttstr filter(first);
+                filter.ToLowerCase();
+                for(const tjs_char *one : { TJS_W(".png"), TJS_W(".bmp"), TJS_W(".jpg") })
+                    if(ext.IsEmpty() && TJS_strstr(filter.c_str(), one)) ext = one;
+            }
+        }
+        const ttstr place = TVPPlaceForPicture(name, ext);
+        spdlog::info("a picture to save: name of {} letters, type of {}, {}", name.GetLen(), ext.GetLen(), place.IsEmpty() ? "NO PLACE" : "placed");
+        if(!place.IsEmpty()) {
+            val = static_cast<tjs_int>(1);
+            params->PropSet(TJS_MEMBERENSURE, TJS_W("filterIndex"), nullptr, &val, params);
+            SavedPicture::expect(place.AsStdString());
+            val = TVPNormalizeStorageName(place);
+            params->PropSet(TJS_MEMBERENSURE, TJS_W("name"), nullptr, &val, params);
+            return true;
+        }
+    }
 
     // get filter
     if(TJS_SUCCEEDED(params->PropGet(TJS_MEMBERMUSTEXIST, TJS_W("filter"),

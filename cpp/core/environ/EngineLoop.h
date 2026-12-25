@@ -94,6 +94,11 @@ public:
      */
     void Tick(float delta);
 
+    /** What belongs to each frame beside the game itself: fingers, the upper bar, pictures that were saved, and the wish to close. A host that
+     *  runs the application by itself (engine_tick) calls these around it. */
+    void BeginFrame();
+    void EndFrame();
+
     /** Whether the loop has been started. */
     bool IsStarted() const { return started_; }
 
@@ -115,6 +120,13 @@ public:
 
 private:
     void DoStartup(const std::string& path);
+
+    /** Hands an event on as that of a mouse. */
+    bool Dispatch(const EngineInputEvent& event);
+    /** From a finger to the mouse, unless the touch is for the upper bar (UpperBar.h). */
+    bool Finger(const EngineInputEvent& event);
+    /** One finger does not get to the very edge that brings up the bar; what is pressed there lies a little lower, too. */
+    static EngineInputEvent BelowUpperEdge(EngineInputEvent event);
 
     // Input helpers
     void HandlePointerDown(const EngineInputEvent& event);

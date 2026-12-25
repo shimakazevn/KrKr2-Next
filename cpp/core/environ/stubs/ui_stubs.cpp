@@ -12,6 +12,7 @@
  */
 
 #include "../../visual/PerfSwitch.h"
+#include "../CloseRequest.h"
 #include <spdlog/spdlog.h>
 #include <string>
 #include <vector>
@@ -59,6 +60,7 @@ public:
             width_  = 1280;
             height_ = 720;
         }
+        last_mouse_x_ = width_ / 2, last_mouse_y_ = height_ / 2; // not in the corner, where a game would think that its upper bar is wanted
         spdlog::info("FlutterWindowLayer created: {}x{}", width_, height_);
     }
 
@@ -410,6 +412,8 @@ public:
     bool GetWindowActive() override { return active_; }
 
     void Close() override {
+        spdlog::info("the game closes its window");
+        if (CloseRequest::hold()) return; // the app asks, and ends the game itself then
         closing_ = true;
         spdlog::debug("FlutterWindowLayer::Close called");
         TVPTerminateAsync(0);

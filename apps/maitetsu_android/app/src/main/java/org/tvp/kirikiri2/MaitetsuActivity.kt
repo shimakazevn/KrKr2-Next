@@ -40,6 +40,7 @@ class MaitetsuActivity : KR2Activity(), SurfaceHolder.Callback, Choreographer.Fr
     private var width = 0
     private var height = 0
     private var hasSurface = false
+    private lateinit var pictures: PictureNotice
     private var quitting = false
     private var patchBusy = false
     private var packagedPatch: PatchUpdater.Slice? = null
@@ -66,9 +67,11 @@ class MaitetsuActivity : KR2Activity(), SurfaceHolder.Callback, Choreographer.Fr
         surfaceView.setOnTouchListener { _, event -> onGameTouch(event) }
         progress = ProgressBar(this)
         val wrap = FrameLayout.LayoutParams.WRAP_CONTENT
+        pictures = PictureNotice(this)
         setContentView(FrameLayout(this).apply {
             addView(surfaceView)
             addView(progress, FrameLayout.LayoutParams(wrap, wrap, android.view.Gravity.CENTER))
+            addView(pictures.view, pictures.place)
         })
     }
 
@@ -403,6 +406,8 @@ class MaitetsuActivity : KR2Activity(), SurfaceHolder.Callback, Choreographer.Fr
                 quit()
                 return
             }
+            if (EngineHost.takeCloseRequest()) askToClose()
+            EngineHost.takeSavedPicture()?.let { pictures.saved(File(String(it, Charsets.UTF_8))) }
             if (progress.visibility == View.VISIBLE && EngineHost.frameRendered()) progress.visibility = View.GONE
         }
         Choreographer.getInstance().postFrameCallback(this)
@@ -416,8 +421,9 @@ class MaitetsuActivity : KR2Activity(), SurfaceHolder.Callback, Choreographer.Fr
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN ->
                 send(EngineHost.POINTER_DOWN, event, index)
-            MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP, MotionEvent.ACTION_CANCEL ->
-                send(EngineHost.POINTER_UP, event, index)
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP -> send(EngineHost.POINTER_UP, event, index)
+            MotionEvent.ACTION_CANCEL -> // it is the end of all of them
+                for (i in 0 until event.pointerCount) send(EngineHost.POINTER_UP, event, i)
             MotionEvent.ACTION_MOVE ->
                 for (i in 0 until event.pointerCount) send(EngineHost.POINTER_MOVE, event, i)
         }
@@ -449,6 +455,14 @@ class MaitetsuActivity : KR2Activity(), SurfaceHolder.Callback, Choreographer.Fr
         dialog = AlertDialog.Builder(this).setMessage(R.string.quit_question)
             .setPositiveButton(R.string.quit) { _, _ -> quit() }
             .setNegativeButton(R.string.cancel, null).show()
+    }
+
+    /** The button of the game itself was pressed: it plays on behind the question. */
+    private fun askToClose() {
+        if (dialog?.isShowing == true || isFinishing) return
+        dialog = AlertDialog.Builder(this).setTitle(R.string.quit_question).setMessage(R.string.quit_warning)
+            .setPositiveButton(R.string.quit) { _, _ -> EngineHost.confirmClose() }
+            .setNegativeButton(R.string.stay, null).show()
     }
 
     private companion object {

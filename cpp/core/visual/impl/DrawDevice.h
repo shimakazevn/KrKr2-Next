@@ -553,6 +553,8 @@ protected:
 
 public:
     iTVPWindow *GetWindowInterface() const { return Window; }
+    // where the picture of the game lies on the surface
+    const tTVPRect &GetPictureRect() const { return ViewportValid ? ViewportRect : DestRect; }
 
     //! @brief		指定位置にあるレイヤマネージャを得る
     //! @param		index		インデックス(0～)

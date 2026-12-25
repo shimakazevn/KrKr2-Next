@@ -5,6 +5,7 @@
  *        themselves run on the engine's tick worker.
  */
 
+#include <cstring>
 #include <jni.h>
 
 #include <string>
@@ -63,6 +64,7 @@ HOST_METHOD(jboolean, open)(JNIEnv* env, jobject, jobject context, jstring game_
     SetOption(ENGINE_OPTION_ARCHIVE_CACHE_COUNT, "20");
     SetOption(ENGINE_OPTION_AUTOPATH_CACHE_COUNT, "192");
     engine_set_surface_size(g_engine, static_cast<uint32_t>(width), static_cast<uint32_t>(height));
+    engine_set_confirm_close(1);
     return engine_open_game_async(g_engine, ToUtf8(env, game_path).c_str(), nullptr) == ENGINE_RESULT_OK;
 }
 
@@ -120,6 +122,25 @@ HOST_METHOD(void, input)(JNIEnv*, jobject, jint type, jint pointer, jfloat x, jf
     event.delta_y = dy;
     event.pointer_id = pointer;
     engine_send_input(g_engine, &event);
+}
+
+HOST_METHOD(jboolean, takeCloseRequest)(JNIEnv*, jobject) {
+    uint32_t asked = 0;
+    return engine_take_close_request(&asked) == ENGINE_RESULT_OK && asked;
+}
+
+// Bytes of UTF-8: NewStringUTF wants another encoding
+HOST_METHOD(jbyteArray, takeSavedPicture)(JNIEnv* env, jobject) {
+    char path[4096];
+    if (engine_take_saved_picture(path, sizeof path) != ENGINE_RESULT_OK || !path[0]) return nullptr;
+    const auto size = static_cast<jsize>(std::strlen(path));
+    jbyteArray bytes = env->NewByteArray(size);
+    if (bytes) env->SetByteArrayRegion(bytes, 0, size, reinterpret_cast<const jbyte*>(path));
+    return bytes;
+}
+
+HOST_METHOD(void, confirmClose)(JNIEnv*, jobject) {
+    engine_confirm_close();
 }
 
 HOST_METHOD(jstring, lastError)(JNIEnv* env, jobject) {

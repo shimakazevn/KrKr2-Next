@@ -1,4 +1,5 @@
 import AVFoundation
+import QuickLook
 import UIKit
 import UniformTypeIdentifiers
 
@@ -57,7 +58,7 @@ final class GameView: UIView {
 }
 
 /// Opens the game right away and lets the engine draw straight into the window.
-final class GameViewController: UIViewController, UIDocumentPickerDelegate {
+final class GameViewController: UIViewController, UIDocumentPickerDelegate, QLPreviewControllerDataSource {
     private enum Phase { case idle, preparing, starting, running, over }
 
     private let engine = Engine()
@@ -239,7 +240,67 @@ final class GameViewController: UIViewController, UIDocumentPickerDelegate {
             // The game was closed from its own menu.
             if engine.lastError.contains("terminat") { leave(0) }
             fail()
+        } else {
+            if engine.takeCloseRequest() { askToClose() }
+            if let picture = engine.takeSavedPicture() { tell(picture) }
         }
+    }
+
+    // MARK: A picture that the game took of itself
+
+    private var picture: URL?
+    private var notice: UIView?
+
+    private func tell(_ file: URL) {
+        picture = file
+        notice?.removeFromSuperview()
+        let label = UILabel()
+        label.text = "Đã chụp màn hình, lưu tại \(file.pathComponents.suffix(3).joined(separator: "/"))"
+        label.textColor = .white
+        label.font = .systemFont(ofSize: 14)
+        label.numberOfLines = 2
+        label.lineBreakMode = .byTruncatingMiddle
+        let open = UIButton(type: .system)
+        open.setTitle("Mở", for: .normal)
+        open.titleLabel?.font = .boldSystemFont(ofSize: 16)
+        open.setContentCompressionResistancePriority(.required, for: .horizontal)
+        open.addTarget(self, action: #selector(showPicture), for: .touchUpInside)
+        let row = UIStackView(arrangedSubviews: [label, open])
+        row.spacing = 20
+        row.alignment = .center
+        row.isLayoutMarginsRelativeArrangement = true
+        row.layoutMargins = UIEdgeInsets(top: 8, left: 18, bottom: 8, right: 18)
+        row.backgroundColor = UIColor(white: 0.12, alpha: 0.9)
+        row.layer.cornerRadius = 10
+        row.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(row)
+        NSLayoutConstraint.activate([
+            row.centerXAnchor.constraint(equalTo: view.centerXAnchor),
+            row.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -48),
+            row.widthAnchor.constraint(lessThanOrEqualTo: view.widthAnchor, multiplier: 0.7),
+        ])
+        notice = row
+        DispatchQueue.main.asyncAfter(deadline: .now() + 6) { [weak row] in row?.removeFromSuperview() }
+    }
+
+    @objc private func showPicture() {
+        notice?.removeFromSuperview()
+        guard picture != nil, presentedViewController == nil else { return }
+        let preview = QLPreviewController()
+        preview.dataSource = self
+        present(preview, animated: true)
+    }
+
+    func numberOfPreviewItems(in controller: QLPreviewController) -> Int { picture == nil ? 0 : 1 }
+    func previewController(_ controller: QLPreviewController, previewItemAt index: Int) -> QLPreviewItem { picture! as NSURL }
+
+    /// The button of the game itself was pressed: it plays on behind the question.
+    private func askToClose() {
+        guard presentedViewController == nil else { return }
+        let alert = UIAlertController(title: "Thoát game?", message: "Phần chưa lưu sẽ mất.", preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: "Chơi tiếp", style: .cancel))
+        alert.addAction(UIAlertAction(title: "Thoát", style: .destructive) { [weak self] _ in self?.engine.confirmClose() })
+        present(alert, animated: true)
     }
 
     // MARK: Game data
