@@ -15,6 +15,8 @@
 
 /** Frame rate limit (0 = unlimited / follow vsync). */
 #define ENGINE_OPTION_FPS_LIMIT           "fps_limit"
+/* How often a second the host calls engine_tick(), 60 if it does not say: Android gives the processor speed by it. Limits nothing. */
+#define ENGINE_OPTION_DISPLAY_FPS         "display_fps"
 
 /** Render pipeline selection ("opengl" or "software"). */
 #define ENGINE_OPTION_RENDERER            "renderer"

@@ -32,6 +32,8 @@ object EngineHost {
     external fun tick(deltaMs: Int): Boolean
     external fun frameRendered(): Boolean
     external fun setPaused(paused: Boolean)
+    /** How often a second tick() comes: so soon each frame has to be ready. */
+    external fun setFrameRate(framesPerSecond: Int)
     /** The number that comes back takes this surface away again, and no other one. */
     external fun setSurface(surface: Surface, width: Int, height: Int): Long
     external fun dropSurface(number: Long)

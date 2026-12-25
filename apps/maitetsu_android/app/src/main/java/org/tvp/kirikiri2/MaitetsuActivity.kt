@@ -15,6 +15,7 @@ import android.provider.Settings
 import android.util.Log
 import android.view.Choreographer
 import android.view.MotionEvent
+import android.view.Surface
 import android.view.SurfaceHolder
 import android.view.SurfaceView
 import android.view.View
@@ -127,6 +128,9 @@ class MaitetsuActivity : KR2Activity(), SurfaceHolder.Callback, Choreographer.Fr
         width = w
         height = h
         hasSurface = true
+        // Since Android 15 games get 60 frames per second unless they ask for more.
+        if (framesPerSecond > 60 && Build.VERSION.SDK_INT >= 30)
+            holder.surface.setFrameRate(framesPerSecond.toFloat(), Surface.FRAME_RATE_COMPATIBILITY_DEFAULT)
         surfaceNumber = EngineHost.setSurface(holder.surface, w, h)
         update()
     }
@@ -491,6 +495,7 @@ class MaitetsuActivity : KR2Activity(), SurfaceHolder.Callback, Choreographer.Fr
             when (EngineHost.startupState()) {
                 EngineHost.RUNNING -> {
                     running = true
+                    EngineHost.setFrameRate(framesPerSecond)
                     // The app may have been in the background meanwhile.
                     EngineHost.setPaused(false)
                 }

@@ -143,6 +143,7 @@ struct engine_handle_s {
   // Frame rate limiting (0 = unlimited / follow vsync)
   struct FpsLimitState {
     uint32_t limit = 0;
+    uint32_t display = 60;  // ticks a second, as the host says
     uint64_t interval_us = 0;
     std::chrono::steady_clock::time_point last_render_time{};
     bool initialized = false;
@@ -1525,7 +1526,7 @@ static engine_result_t EngineTickImpl(engine_handle_s* impl,
     // Finishing well before the next frame is due leaves time for Flutter and
     // the system to put the frame on the screen.
     const int64_t frame_ns = 1000 * static_cast<int64_t>(
-        impl->fps.limit > 0 ? impl->fps.interval_us : 16667);
+        impl->fps.limit > 0 ? impl->fps.interval_us : 1000000u / impl->fps.display);
     FramePerformanceHint().Report(frame_ns * 7 / 10, static_cast<int64_t>(ms * 1e6));
 #endif
   }
@@ -1930,6 +1931,12 @@ engine_result_t engine_set_option(engine_handle_t handle,
 
   // Handle fps_limit option: controls C++ side frame rate throttling
   const std::string key(option->key_utf8);
+  if (key == ENGINE_OPTION_DISPLAY_FPS) {
+    impl->fps.display = static_cast<uint32_t>(std::clamp(std::atoi(option->value_utf8), 30, 1000));
+    ClearHandleErrorLocked(impl);
+    SetThreadError(nullptr);
+    return ENGINE_RESULT_OK;
+  }
   if (key == ENGINE_OPTION_FPS_LIMIT) {
     const int fps = std::atoi(option->value_utf8);
     impl->fps.limit = fps > 0 ? static_cast<uint32_t>(fps) : 0;

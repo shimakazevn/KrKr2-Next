@@ -109,6 +109,14 @@ HOST_METHOD(jboolean, frameRendered)(JNIEnv*, jobject) {
     return engine_get_frame_rendered_flag(g_engine, &rendered) == ENGINE_RESULT_OK && rendered;
 }
 
+HOST_METHOD(void, setFrameRate)(JNIEnv*, jobject, jint frames_per_second) {
+    const std::string value = std::to_string(frames_per_second);
+    engine_option_t option{};
+    option.key_utf8 = ENGINE_OPTION_DISPLAY_FPS;
+    option.value_utf8 = value.c_str();
+    engine_set_option(g_engine, &option);
+}
+
 HOST_METHOD(void, setPaused)(JNIEnv*, jobject, jboolean paused) {
     if (paused) {
         engine_pause(g_engine);
