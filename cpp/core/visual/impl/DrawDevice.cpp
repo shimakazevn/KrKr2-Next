@@ -48,6 +48,11 @@ tTVPDrawDevice::~tTVPDrawDevice() {
 //---------------------------------------------------------------------------
 
 //---------------------------------------------------------------------------
+// A point of the layer goes to the first pixel of the window that lies on it, and a pixel to the point it lies on, so that a point comes back as
+// it went. Rounded down both ways, 50 came back as 49 where a point is not a whole number of pixels.
+static tjs_int RoundedDown(tjs_int64 a, tjs_int64 b) { return static_cast<tjs_int>(a >= 0 ? a / b : -((-a + b - 1) / b)); }
+static tjs_int RoundedUp(tjs_int64 a, tjs_int64 b) { return -RoundedDown(-a, b); }
+//---------------------------------------------------------------------------
 bool tTVPDrawDevice::TransformToPrimaryLayerManager(tjs_int &x, tjs_int &y) {
     iTVPLayerManager *manager = GetLayerManagerAt(PrimaryLayerManagerIndex);
     if(!manager)
@@ -102,8 +107,8 @@ bool tTVPDrawDevice::TransformToPrimaryLayerManager(tjs_int &x, tjs_int &y) {
     }
 
     // Map from source (surface) coordinates to primary layer coordinates
-    x = src_w ? ((x - src_left) * pl_w / src_w) : 0;
-    y = src_h ? ((y - src_top)  * pl_h / src_h) : 0;
+    x = src_w > 0 ? RoundedDown(static_cast<tjs_int64>(x - src_left) * pl_w, src_w) : 0;
+    y = src_h > 0 ? RoundedDown(static_cast<tjs_int64>(y - src_top) * pl_h, src_h) : 0;
 
     return true;
 }
@@ -160,8 +165,8 @@ bool tTVPDrawDevice::TransformFromPrimaryLayerManager(tjs_int &x, tjs_int &y) {
     }
 
     // Map from primary layer coordinates to destination (surface) coordinates
-    x = pl_w ? (x * dst_w / pl_w) : 0;
-    y = pl_h ? (y * dst_h / pl_h) : 0;
+    x = pl_w > 0 ? RoundedUp(static_cast<tjs_int64>(x) * dst_w, pl_w) : 0;
+    y = pl_h > 0 ? RoundedUp(static_cast<tjs_int64>(y) * dst_h, pl_h) : 0;
     x += dst_left;
     y += dst_top;
     return true;

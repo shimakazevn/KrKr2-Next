@@ -420,8 +420,10 @@ bool iTVPBaseBitmap::FillColor(tTVPRect rect, tjs_uint32 color, tjs_int opa) {
     } else {
         static iTVPRenderMethod *_method =
             TVPGetRenderManager()->GetRenderMethod("ConstColorAlphaBlend");
-        static int color_id = _method->EnumParameterID("color");
+        static int opa_id = _method->EnumParameterID("opacity"),
+                   color_id = _method->EnumParameterID("color");
         method = _method;
+        method->SetParameterOpa(opa_id, opa);
         method->SetParameterColor4B(color_id, color | 0xFF000000);
     }
     iTVPTexture2D *reftex = GetTexture();

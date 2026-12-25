@@ -2427,35 +2427,8 @@ public:
     void onFinish() override { glDisable(GL_ALPHA_TEST); }
 };
 
-class tTVPOGLRenderMethod_Script_BlendColor
-    : public tTVPOGLRenderMethod_Script {
-    typedef tTVPOGLRenderMethod_Script inherit;
-    int EnumParameterID(const char *name) override {
-        if(!strcmp(name, "opacity")) {
-            return 0x709AC167;
-        }
-        return inherit::EnumParameterID(name);
-    }
-    void SetParameterOpa(int id, int Value) override {
-        if(id == 0x709AC167) {
-            float v = Value / 255.f;
-            krkr::gl::UseProgram(program);
-            glBlendColor(v, v, v, v);
-        } else {
-            inherit::SetParameterOpa(id, Value);
-        }
-    };
-    void SetParameterFloat(int id, float Value) override {
-        if(id == 0x709AC167) {
-            float v = Value;
-            krkr::gl::UseProgram(program);
-            glBlendColor(v, v, v, v);
-        } else {
-            inherit::SetParameterFloat(id, Value);
-        }
-    };
-};
-
+// The opacity always goes through the shader. The constant colour of blending (glBlendColor) must not be used: on the GPU of a Pixel 6 (Mali)
+// what was mixed by it did not show at all.
 class tTVPOGLRenderMethod_AdjustGamma : public tTVPOGLRenderMethod_Script {
     typedef tTVPOGLRenderMethod_Script inherit;
     int EnumParameterID(const char *name) override {
@@ -3342,36 +3315,38 @@ public:
                                    GL_ONE);
         TEST_SHADER(FillColor,
                     TVPFillColor(testdest, 256 * 256, TEST_SHADER_COLOR));
-        CompileAndRegScript<tTVPOGLRenderMethod_Script_BlendColor>(
-            "FillMask", "void main(){gl_FragColor = vec4(0,0,0,1);}", 0)
-            ->SetBlendFuncSeparate(GL_FUNC_ADD, GL_ZERO, GL_ONE,
-                                   GL_CONSTANT_COLOR, GL_ZERO);
+        CompileAndRegScript<tTVPOGLRenderMethod_Script>(
+            "FillMask",
+            opacityPrefix +
+                "void main(){gl_FragColor = vec4(0.0, 0.0, 0.0, opacity);}",
+            0)
+            ->SetBlendFuncSeparate(GL_FUNC_ADD, GL_ZERO, GL_ONE, GL_ONE,
+                                   GL_ZERO);
         TEST_SHADER(FillMask,
                     TVPFillMask(testdest, 256 * 256, TEST_SHADER_OPA));
 
         // ---------- ConstColorAlphaBlend ----------
-        CompileAndRegScript<tTVPOGLRenderMethod_Script_BlendColor>(
-            "ConstColorAlphaBlend", fillColorShader, 0)
-            ->SetBlendFuncSeparate(GL_FUNC_ADD, GL_CONSTANT_COLOR,
-                                   GL_ONE_MINUS_CONSTANT_COLOR, GL_ZERO,
+        CompileAndRegScript<tTVPOGLRenderMethod_Script>(
+            "ConstColorAlphaBlend",
+            opacityPrefix + colorPrefix +
+                "void main(){gl_FragColor = vec4(color.rgb, opacity);}",
+            0)
+            ->SetBlendFuncSeparate(GL_FUNC_ADD, GL_SRC_ALPHA,
+                                   GL_ONE_MINUS_SRC_ALPHA, GL_ZERO,
                                    GL_ONE);
         TEST_SHADER(ConstColorAlphaBlend,
                     TVPConstColorAlphaBlend(testdest, 256 * 256,
                                             TEST_SHADER_COLOR,
                                             TEST_SHADER_OPA));
 
-        CompileAndRegScript<tTVPOGLRenderMethod_Script_BlendColor>(
+        CompileAndRegScript<tTVPOGLRenderMethod_Script>(
             "ConstColorAlphaBlend_a",
-            colorPrefix +
-                "void main(){\n"
-                "    vec4 s = color;\n"
-                "    s.a = 1.0;\n"
-                "    gl_FragColor = s;\n"
-                "}",
+            opacityPrefix + colorPrefix +
+                "void main(){gl_FragColor = vec4(color.rgb, opacity);}",
             0)
-            ->SetBlendFuncSeparate(
-                GL_FUNC_ADD, GL_CONSTANT_COLOR, GL_ONE_MINUS_CONSTANT_COLOR,
-                GL_CONSTANT_COLOR, GL_ONE_MINUS_CONSTANT_COLOR);
+            ->SetBlendFuncSeparate(GL_FUNC_ADD, GL_SRC_ALPHA,
+                                   GL_ONE_MINUS_SRC_ALPHA, GL_ONE,
+                                   GL_ONE_MINUS_SRC_ALPHA);
         TEST_SHADER(ConstColorAlphaBlend_a,
                     TVPConstColorAlphaBlend_a(testdest, 256 * 256,
                                               TEST_SHADER_COLOR,
@@ -3443,10 +3418,14 @@ public:
         TEST_SHADER(CopyMask, TVPCopyMask(testdest, testdata1, 256 * 256));
 
         // ---------- ConstAlphaBlend ----------
-        CompileAndRegScript<tTVPOGLRenderMethod_Script_BlendColor>(
-            "ConstAlphaBlend", copyShader, 1)
-            ->SetBlendFuncSeparate(GL_FUNC_ADD, GL_CONSTANT_COLOR,
-                                   GL_ONE_MINUS_CONSTANT_COLOR, GL_ZERO,
+        CompileAndRegScript<tTVPOGLRenderMethod_Script>(
+            "ConstAlphaBlend",
+            opacityPrefix + ScriptCommonPrefix +
+                "    gl_FragColor = vec4(s.rgb, opacity);\n"
+                "}",
+            1)
+            ->SetBlendFuncSeparate(GL_FUNC_ADD, GL_SRC_ALPHA,
+                                   GL_ONE_MINUS_SRC_ALPHA, GL_ZERO,
                                    GL_ONE);
         TEST_SHADER(ConstAlphaBlend,
                     TVPConstAlphaBlend_HDA(testdest, testdata1, 256 * 256,
@@ -3759,15 +3738,10 @@ public:
             ->SetBlendFuncSeparate(GL_FUNC_ADD, GL_SRC_ALPHA,
                                    GL_ONE_MINUS_SRC_ALPHA, GL_ZERO, GL_ONE);
 
-        CompileAndRegScript<tTVPOGLRenderMethod_Script_BlendColor>(
-            "AlphaBlend_SD",
-            /*opacityPrefix +*/ ScriptCommonPrefix +
-                "    gl_FragColor = s;\n"
-                "}",
-            1)
-            ->SetBlendFuncSeparate(
-                GL_FUNC_ADD, GL_CONSTANT_COLOR, GL_ONE_MINUS_CONSTANT_COLOR,
-                GL_CONSTANT_COLOR, GL_ONE_MINUS_CONSTANT_COLOR);
+        CompileAndRegRegularBlendMethod(
+            "AlphaBlend_SD", opacityPrefix,
+            "    gl_FragColor = mix(d, s, opacity);\n"
+            "}");
         TEST_SHADER_BLTO(AlphaBlend);
 
         CompileAndRegScript<tTVPOGLRenderMethod_Script>(
@@ -3884,10 +3858,14 @@ public:
         }
 
         // --------- AddBlend ----------
-        CompileAndRegScript<tTVPOGLRenderMethod_Script_BlendColor>(
-            "AddBlend", copyShader, 1)
-            ->SetBlendFuncSeparate(GL_FUNC_ADD, GL_CONSTANT_COLOR, GL_ONE,
-                                   GL_ZERO, GL_ONE);
+        CompileAndRegScript<tTVPOGLRenderMethod_Script>(
+            "AddBlend",
+            opacityPrefix + ScriptCommonPrefix +
+                "    gl_FragColor = vec4(s.rgb * opacity, s.a);\n"
+                "}",
+            1)
+            ->SetBlendFuncSeparate(GL_FUNC_ADD, GL_ONE, GL_ONE, GL_ZERO,
+                                   GL_ONE);
         TEST_SHADER_BLTO(AddBlend);
 
         // --------- SubBlend ----------
