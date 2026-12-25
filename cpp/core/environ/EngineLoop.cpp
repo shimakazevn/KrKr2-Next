@@ -11,6 +11,7 @@
 #include "CloseRequest.h"
 #include "TouchGestures.h"
 #include "FilmTaps.h"
+#include "Gamepads.h"
 #include "FilmLayers.h"
 #include "SavedPicture.h"
 #include "UpperBar.h"
@@ -214,6 +215,22 @@ void EngineLoop::BeginFrame() {
     s_gestures.tick(Now(), [this](const EngineInputEvent& e) { Finger(e); });
     s_bar.tick(Now());
     SavedPicture::look(Now());
+    FollowGamepads(Now());
+}
+
+void EngineLoop::FollowGamepads(int64_t now) {
+    auto& pads = Gamepads::shared();
+    if (pads.confirmedTwice(now, TVPFilmIsOn())) {
+        pads.release();
+        TVPEndFilms();
+    }
+    pads.tick(now, [this](int key, bool down, bool again) {
+        EngineInputEvent e;
+        e.type = down ? kEngineInputKeyDown : kEngineInputKeyUp;
+        e.key_code = key;
+        e.modifiers = again ? TVP_SS_REPEAT : 0;
+        Dispatch(e);
+    });
 }
 
 void EngineLoop::EndFrame() {

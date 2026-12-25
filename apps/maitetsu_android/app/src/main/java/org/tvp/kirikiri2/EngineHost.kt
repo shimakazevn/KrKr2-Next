@@ -40,6 +40,10 @@ object EngineHost {
     external fun input(type: Int, pointer: Int, x: Float, y: Float, dx: Float, dy: Float, timeMicros: Long)
     /** Whether the game wants to close since the last call; it goes on until confirmClose(). */
     external fun takeCloseRequest(): Boolean
+    /** Game controllers, see engine_set_gamepad() in engine_api.h. */
+    external fun setGamepad(id: Int, buttons: Int, axes: FloatArray)
+    external fun removeGamepad(id: Int)
+    external fun releaseGamepads()
     external fun confirmClose()
     /** The path of a picture that the game just saved, in UTF-8, once; null when there is none. */
     external fun takeSavedPicture(): ByteArray?

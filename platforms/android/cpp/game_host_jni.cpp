@@ -55,6 +55,9 @@ HOST_METHOD(jboolean, open)(JNIEnv* env, jobject, jobject context, jstring game_
     if (engine_create(&desc, &g_engine) != ENGINE_RESULT_OK) return JNI_FALSE;
 
     SetOption(ENGINE_OPTION_RENDERER, ENGINE_RENDERER_OPENGL);
+    // What two buttons of a pad do beside those that the game sets: Y goes on by itself, R skips as long as it is held.
+    SetOption("-padbtn4", "f6");
+    SetOption("-padbtn6", "control");
     SetOption(ENGINE_OPTION_ANGLE_BACKEND, ENGINE_ANGLE_BACKEND_GLES);
     SetOption(ENGINE_OPTION_MEMORY_PROFILE, ENGINE_MEMORY_PROFILE_AGGRESSIVE);
     SetOption(ENGINE_OPTION_MEMORY_BUDGET_MB, "0");
@@ -152,6 +155,17 @@ HOST_METHOD(void, input)(JNIEnv*, jobject, jint type, jint pointer, jfloat x, jf
     event.pointer_id = pointer;
     engine_send_input(g_engine, &event);
 }
+
+HOST_METHOD(void, setGamepad)(JNIEnv* env, jobject, jint id, jint buttons, jfloatArray axes) {
+    if (!axes || env->GetArrayLength(axes) < 6) return;
+    float values[6];
+    env->GetFloatArrayRegion(axes, 0, 6, values);
+    engine_set_gamepad(id, static_cast<uint32_t>(buttons), values);
+}
+
+HOST_METHOD(void, removeGamepad)(JNIEnv*, jobject, jint id) { engine_remove_gamepad(id); }
+
+HOST_METHOD(void, releaseGamepads)(JNIEnv*, jobject) { engine_release_gamepads(); }
 
 HOST_METHOD(jboolean, takeCloseRequest)(JNIEnv*, jobject) {
     uint32_t asked = 0;

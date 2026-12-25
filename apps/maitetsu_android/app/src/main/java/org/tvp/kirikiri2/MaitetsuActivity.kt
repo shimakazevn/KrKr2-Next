@@ -14,6 +14,7 @@ import android.provider.DocumentsContract
 import android.provider.Settings
 import android.util.Log
 import android.view.Choreographer
+import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.Surface
 import android.view.SurfaceHolder
@@ -42,6 +43,7 @@ class MaitetsuActivity : KR2Activity(), SurfaceHolder.Callback, Choreographer.Fr
     private var height = 0
     private var hasSurface = false
     private lateinit var pictures: PictureNotice
+    private val gamepads by lazy { Gamepads(this) }
     private var quitting = false
     private var patchBusy = false
     private var createdAt = 0L
@@ -97,6 +99,7 @@ class MaitetsuActivity : KR2Activity(), SurfaceHolder.Callback, Choreographer.Fr
 
     override fun onDestroy() {
         super.onDestroy()
+        if (running) gamepads.stop()
         // The engine cannot start twice in one process. When the system merely
         // replaces this activity, the next one goes on with the running game.
         if (quitting) Process.killProcess(Process.myPid())
@@ -107,8 +110,13 @@ class MaitetsuActivity : KR2Activity(), SurfaceHolder.Callback, Choreographer.Fr
         finish()
     }
 
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean = (running && gamepads.key(event)) || super.dispatchKeyEvent(event)
+
+    override fun dispatchGenericMotionEvent(event: MotionEvent): Boolean = (running && gamepads.motion(event)) || super.dispatchGenericMotionEvent(event)
+
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
+        if (!hasFocus) gamepads.release()
         if (hasFocus) hideSystemBars()
     }
 
@@ -495,6 +503,7 @@ class MaitetsuActivity : KR2Activity(), SurfaceHolder.Callback, Choreographer.Fr
             when (EngineHost.startupState()) {
                 EngineHost.RUNNING -> {
                     running = true
+                    gamepads.start()
                     EngineHost.setFrameRate(framesPerSecond)
                     // The app may have been in the background meanwhile.
                     EngineHost.setPaused(false)

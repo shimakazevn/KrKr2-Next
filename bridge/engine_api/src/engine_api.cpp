@@ -41,6 +41,7 @@ ANativeWindow* krkr_AcquireSurface(uint32_t* width, uint32_t* height, uint32_t* 
 #include "environ/EngineBootstrap.h"
 #include "environ/EngineLoop.h"
 #include "environ/CloseRequest.h"
+#include "environ/Gamepads.h"
 #include "environ/PatchLayers.h"
 #include "environ/SavedPicture.h"
 #include "environ/MainScene.h"
@@ -1098,6 +1099,25 @@ engine_result_t engine_take_close_request(uint32_t* out_asked) {
 
 engine_result_t engine_confirm_close(void) {
   CloseRequest::granted = true;
+  return ENGINE_RESULT_OK;
+}
+
+engine_result_t engine_set_gamepad(int32_t id, uint32_t buttons, const float axes[6]) {
+  if (axes == nullptr) return ENGINE_RESULT_INVALID_ARGUMENT;
+  GamepadState state;
+  state.buttons = buttons;
+  std::copy(axes, axes + 6, state.axes.begin());
+  Gamepads::shared().set(id, state);
+  return ENGINE_RESULT_OK;
+}
+
+engine_result_t engine_remove_gamepad(int32_t id) {
+  Gamepads::shared().remove(id);
+  return ENGINE_RESULT_OK;
+}
+
+engine_result_t engine_release_gamepads(void) {
+  Gamepads::shared().release();
   return ENGINE_RESULT_OK;
 }
 
@@ -2945,6 +2965,18 @@ engine_result_t engine_confirm_close(void) {
 }
 
 engine_result_t engine_take_saved_picture(char*, size_t) {
+  return ENGINE_RESULT_NOT_SUPPORTED;
+}
+
+engine_result_t engine_set_gamepad(int32_t, uint32_t, const float*) {
+  return ENGINE_RESULT_NOT_SUPPORTED;
+}
+
+engine_result_t engine_remove_gamepad(int32_t) {
+  return ENGINE_RESULT_NOT_SUPPORTED;
+}
+
+engine_result_t engine_release_gamepads(void) {
   return ENGINE_RESULT_NOT_SUPPORTED;
 }
 

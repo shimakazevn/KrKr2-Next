@@ -311,6 +311,15 @@ ENGINE_API_EXPORT engine_result_t engine_confirm_close(void);
 ENGINE_API_EXPORT engine_result_t engine_take_saved_picture(char* out_path, size_t size);
 
 /*
+ * Game controllers. buttons: the bits of XInput (cpp/core/environ/Gamepads.h). axes: left x, left y, right x, right y (-1...1, up and right are more), left and
+ * right trigger (0...1). Whenever something of a pad changes; on any thread. The game gets the keys that Kirikiri has for pads.
+ */
+ENGINE_API_EXPORT engine_result_t engine_set_gamepad(int32_t id, uint32_t buttons, const float axes[6]);
+ENGINE_API_EXPORT engine_result_t engine_remove_gamepad(int32_t id);
+/* The app is not in front any more, or shows a box of its own: nothing counts as pressed until it is let go. */
+ENGINE_API_EXPORT engine_result_t engine_release_gamepads(void);
+
+/*
  * Sets an Android Surface (from SurfaceTexture) as the render target.
  * When set, engine_tick renders to an EGL WindowSurface created from the
  * ANativeWindow. eglSwapBuffers() delivers frames directly to Flutter's

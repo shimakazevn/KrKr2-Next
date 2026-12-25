@@ -97,6 +97,7 @@ public:
     /** What belongs to each frame beside the game itself: fingers, the upper bar, pictures that were saved, and the wish to close. A host that
      *  runs the application by itself (engine_tick) calls these around it. */
     void BeginFrame();
+    void FollowGamepads(int64_t now);
     void EndFrame();
 
     /** Whether the loop has been started. */

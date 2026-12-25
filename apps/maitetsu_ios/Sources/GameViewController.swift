@@ -71,6 +71,7 @@ final class GameViewController: UIViewController, UIDocumentPickerDelegate, QLPr
     private var link: CADisplayLink?
     private var phase = Phase.idle
     private var active = false
+    private let gamepads = Gamepads()
     private var inTick = false
     private var lastFrame: CFTimeInterval = 0
 
@@ -121,6 +122,7 @@ final class GameViewController: UIViewController, UIDocumentPickerDelegate, QLPr
     func setActive(_ value: Bool) {
         guard active != value else { return }
         active = value
+        if !value { gamepads.release() }
         if phase == .running { value ? engine.resume() : engine.pause() }
         link?.isPaused = !value
         lastFrame = 0
@@ -332,6 +334,7 @@ final class GameViewController: UIViewController, UIDocumentPickerDelegate, QLPr
         guard phase == .running else { return }
         let delta = lastFrame == 0 ? 16 : (now - lastFrame) * 1000
         lastFrame = now
+        gamepads.read(quiet: presentedViewController != nil)
         if !engine.tick(milliseconds: UInt32(min(max(delta, 1), 100))) {
             // The game was closed from its own menu.
             if engine.lastError.contains("terminat") { leave(0) }

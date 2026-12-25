@@ -18,6 +18,8 @@ targets:
         # Game Mode: the first key is for iOS 18, the second for iOS 26 and later.
         GCSupportsGameMode: true
         LSSupportsGameMode: true
+        GCSupportsControllerUserInteraction: true
+        GCSupportedGameControllers: [{ ProfileName: ExtendedGamepad }]
         # The data file and the saves are in "On My iPhone" in the Files app.
         UIFileSharingEnabled: true
         LSSupportsOpeningDocumentsInPlace: true
