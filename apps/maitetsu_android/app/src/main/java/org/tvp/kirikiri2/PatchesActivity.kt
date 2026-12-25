@@ -70,6 +70,7 @@ class PatchesActivity : Activity() {
                 "download" -> R.string.layer_download
                 "xp3" -> R.string.layer_xp3
                 "dat" -> R.string.layer_dat
+                "patch3" -> R.string.layer_patch3
                 else -> R.string.layer_base
             })
             if (l.kind == "base" || !l.there) text(if (l.there) name else getString(R.string.layer_absent, name), 17f)
@@ -86,19 +87,22 @@ class PatchesActivity : Activity() {
                     l.active -> R.string.layer_active
                     l.problem == "damaged" || l.problem == "gone" -> R.string.layer_damaged
                     l.problem == "older than the data" -> R.string.layer_older
-                    l.problem == "own patch3" -> R.string.layer_foreign
+                    l.problem == "other data" -> R.string.layer_other_data
                     else -> R.string.layer_off
                 }),
-                l.version.takeIf { it > 0 }?.let { getString(R.string.layer_version, it) },
+                l.version.takeIf { it.isNotEmpty() }?.let { getString(R.string.layer_version, it) },
                 l.size.takeIf { it > 0 }?.let { Formatter.formatFileSize(this, it) },
                 l.path,
                 l.sha256.takeIf { it.isNotEmpty() }?.let { "SHA-256 $it" }).joinToString("\n"))
         }
+        if (status.gaveUp.isNotEmpty()) text(getString(R.string.gave_up, status.gaveUp))
         text(getString(when (Patches.checked(this)) {
+            "unset" -> R.string.checked_unset
+            "otherdata" -> R.string.checked_other_data
             "none", "offer" -> R.string.checked_fine
             "skipped" -> R.string.checked_skipped
             "needsapp" -> R.string.checked_app
-            "invalid" -> R.string.checked_invalid
+            "invalid", "unsigned", "old", "channel" -> R.string.checked_invalid
             "offline" -> R.string.checked_offline
             else -> R.string.checked_never
         }))

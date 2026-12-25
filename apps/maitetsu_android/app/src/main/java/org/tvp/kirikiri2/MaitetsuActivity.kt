@@ -43,6 +43,7 @@ class MaitetsuActivity : KR2Activity(), SurfaceHolder.Callback, Choreographer.Fr
     private lateinit var pictures: PictureNotice
     private var quitting = false
     private var patchBusy = false
+    private var createdAt = 0L
     private var container: File? = null // the file that holds the archives, and where in it the patch lies that came with them
     private var packagedAt = 0L
     private var packagedSize = 0L
@@ -54,6 +55,7 @@ class MaitetsuActivity : KR2Activity(), SurfaceHolder.Callback, Choreographer.Fr
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        createdAt = SystemClock.elapsedRealtime()
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         if (Build.VERSION.SDK_INT >= 28) {
             window.attributes = window.attributes.apply {
@@ -181,23 +183,16 @@ class MaitetsuActivity : KR2Activity(), SurfaceHolder.Callback, Choreographer.Fr
         // patch.xp3 as one of its archives, as on a PC: there only the folder of the app counts.
         val places = listOfNotNull(container?.parentFile?.takeIf { it.path != applicationInfo.sourceDir.substringBeforeLast('/') }, own)
             .distinct().filter { it != game }
-        @Suppress("DEPRECATION")
-        val downloads = Environment.getExternalStorageDirectory().let { listOf(File(it, "Download"), it) }
         thread {
             var asks = emptyList<Patches.Layer>()
-            var offer: Patches.Offer? = null
             try {
-                Patches.open(this, game, container, packagedAt, packagedSize, places)
-                if (!BuildConfig.ENGINE_TEST) {
-                    Patches.adopt(downloads)
-                    asks = Patches.scan().layers.filter { it.asks }
-                    offer = Patches.check(this)
-                }
+                val status = Patches.open(this, game, container, packagedAt, packagedSize, places)
+                if (!BuildConfig.ENGINE_TEST) asks = status.layers.filter { it.asks }
             } catch (e: Exception) {
                 Log.w("krkr2", "patches", e)
             }
             runOnUiThread {
-                if (!isDestroyed) askForeign(asks) { offer?.let { offerUpdate(it) } ?: patchDone() }
+                if (!isDestroyed) askForeign(asks) { patchDone() }
             }
         }
     }
@@ -223,6 +218,33 @@ class MaitetsuActivity : KR2Activity(), SurfaceHolder.Callback, Choreographer.Fr
         update()
     }
 
+    /**
+     * Asks the server while the game loads: nothing waits for it. The answer shows only over a title
+     * that nobody has touched yet; whoever plays already is asked at a later start.
+     */
+    private fun lookForUpdate() {
+        if (BuildConfig.ENGINE_TEST && !BuildConfig.TEST_SERVER) return
+        thread {
+            val offer = runCatching { Patches.check(this) }.getOrNull()
+            Log.i("krkr2", "update check: ${Patches.checked(this)}")
+            if (offer != null) runOnUiThread { waiting = offer }
+        }
+    }
+
+    /** With every frame: [waiting] shows when the title has stood still for a while. */
+    private fun offerAtTitle(now: Long) {
+        if (!settled && firstPicture != 0L && now - firstPicture > SETTLED_NANOS) {
+            settled = true
+            thread { runCatching { Patches.started() } }
+        }
+        val offer = waiting ?: return
+        if (touched) waiting = null
+        else if (settled && dialog?.isShowing != true) {
+            waiting = null
+            if (BuildConfig.ENGINE_TEST) downloadUpdate(offer) else offerUpdate(offer)
+        }
+    }
+
     private fun offerUpdate(offer: Patches.Offer, text: Int = R.string.update_text) {
         val more = if (offer.changelog.isEmpty()) "" else "\n\n" + offer.changelog
         dialog = AlertDialog.Builder(this).setTitle(R.string.update_title)
@@ -231,12 +253,8 @@ class MaitetsuActivity : KR2Activity(), SurfaceHolder.Callback, Choreographer.Fr
             .setNeutralButton(R.string.skip_version) { d, _ ->
                 thread { runCatching { Patches.skip(offer) } }
                 d.dismiss()
-                patchDone()
             }
-            .setNegativeButton(R.string.later) { d, _ ->
-                d.dismiss()
-                patchDone()
-            }.show()
+            .setNegativeButton(R.string.later, null).show()
     }
 
     private fun downloadUpdate(offer: Patches.Offer) {
@@ -264,9 +282,22 @@ class MaitetsuActivity : KR2Activity(), SurfaceHolder.Callback, Choreographer.Fr
             runOnUiThread {
                 if (isDestroyed) return@runOnUiThread
                 shown.dismiss()
-                if (failed && !stop.get()) offerUpdate(offer, R.string.update_failed) else patchDone()
+                if (BuildConfig.ENGINE_TEST) Log.i("krkr2", "update ended: ${if (failed) "failed" else if (stop.get()) "stopped" else "done"}")
+                else if (failed) { if (!stop.get()) offerUpdate(offer, R.string.update_failed) }
+                else if (!stop.get()) offerRestart(offer)
             }
         }
+    }
+
+    /** The running game keeps the patches it has; the new one counts from the next start. */
+    private fun offerRestart(offer: Patches.Offer) {
+        thread { runCatching { Patches.scan().key }.getOrNull()?.let { runOnUiThread { toldKey = it } } }
+        dialog = AlertDialog.Builder(this).setTitle(getString(R.string.update_ready, offer.version)).setMessage(R.string.update_ready_text)
+            .setPositiveButton(R.string.restart) { _, _ ->
+                packageManager.getLaunchIntentForPackage(packageName)?.component?.let { startActivity(Intent.makeRestartActivityTask(it)) }
+                Process.killProcess(Process.myPid())
+            }
+            .setNegativeButton(R.string.later, null).show()
     }
 
     /** What lies there now against what the running game has: a new patch counts from the next start. */
@@ -287,15 +318,17 @@ class MaitetsuActivity : KR2Activity(), SurfaceHolder.Callback, Choreographer.Fr
         opened = true
         var cache = cacheDir.path
         if (patchSettled) {
+            runCatching { Patches.starting() }
             EngineHost.mountPatches().toString(Charsets.UTF_8).takeIf { it.isNotEmpty() }?.let { cache = it }
             runCatching {
                 val status = Patches.scan()
                 Patches.running = status.key
-                Log.i("krkr2", "patches: ${Patches.told(status)}, update check: ${Patches.checked(this)}")
+                Log.i("krkr2", "patches: ${Patches.told(status)}, start ${SystemClock.elapsedRealtime() - createdAt} ms")
             }
         }
         if (EngineHost.open(applicationContext, path, filesDir.path, cache, width, height)) startFrames()
-        else fail()
+        else return fail()
+        lookForUpdate()
     }
 
     private fun ask(text: Int, button: Int, action: () -> Unit) {
@@ -474,7 +507,14 @@ class MaitetsuActivity : KR2Activity(), SurfaceHolder.Callback, Choreographer.Fr
             }
             if (EngineHost.takeCloseRequest()) askToClose()
             EngineHost.takeSavedPicture()?.let { pictures.saved(File(String(it, Charsets.UTF_8))) }
-            if (progress.visibility == View.VISIBLE && EngineHost.frameRendered()) progress.visibility = View.GONE
+            if (progress.visibility == View.VISIBLE && EngineHost.frameRendered()) {
+                progress.visibility = View.GONE
+                if (firstPicture == 0L) {
+                    firstPicture = frameTimeNanos
+                    Log.i("krkr2", "first picture ${SystemClock.elapsedRealtime() - createdAt} ms")
+                }
+            }
+            offerAtTitle(frameTimeNanos)
         }
         Choreographer.getInstance().postFrameCallback(this)
     }
@@ -483,6 +523,7 @@ class MaitetsuActivity : KR2Activity(), SurfaceHolder.Callback, Choreographer.Fr
 
     private fun onGameTouch(event: MotionEvent): Boolean {
         if (!running) return true
+        touched = true
         val index = event.actionIndex
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN ->
@@ -537,6 +578,12 @@ class MaitetsuActivity : KR2Activity(), SurfaceHolder.Callback, Choreographer.Fr
         var running = false
         var patchSettled = false
         var toldKey = ""
+        var waiting: Patches.Offer? = null // an update that nobody was asked about yet
+        var touched = false
+        var settled = false
+        var firstPicture = 0L
+
+        const val SETTLED_NANOS = 4_000_000_000L
 
         const val REQUEST_FOLDER = 1
         const val REQUEST_PERMISSION = 2

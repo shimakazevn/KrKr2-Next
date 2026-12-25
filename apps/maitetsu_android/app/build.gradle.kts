@@ -32,11 +32,10 @@ android {
         targetSdk = 36
         versionCode = 1
         versionName = "1.0.0"
-        // Where release_patch.py publishes the translation; -PpatchUrl=http://... to test.
+        // -PpatchUrl=http://.../ to test the update of the translation with a server of one's own.
         val testServer = project.findProperty("patchUrl") as String?
-        // The one address of the manifest; iOS has the same in Patches.swift.
-        val patchManifestUrl = (testServer
-            ?: "https://github.com/shimakazevn/maitetsu-mobile-update/releases/download/mobile-patch/") + "patch3.json"
+        // The address of the manifest is in cpp/core/environ/PatchConfig.h, for iOS alike; here only that of a test.
+        val patchManifestUrl = testServer?.let { it + "manifest.json" }.orEmpty()
         buildConfigField("String", "PATCH_MANIFEST_URL", "\"$patchManifestUrl\"")
         buildConfigField("boolean", "TEST_SERVER", (testServer != null).toString())
         manifestPlaceholders["testServer"] = (testServer != null).toString()
@@ -82,7 +81,7 @@ android {
         }
     }
 
-    if (project.hasProperty("engineTest")) {
+    if (project.hasProperty("engineTest") && !project.hasProperty("patchUrl")) { // no right to use the net, but to test the update
         listOf("debug", "release").forEach { sourceSets.getByName(it).manifest.srcFile("src/enginetest/AndroidManifest.xml") }
     }
 
