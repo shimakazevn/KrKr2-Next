@@ -32,6 +32,12 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         window.rootViewController = game
         window.makeKeyAndVisible()
         self.window = window
+        if options.shortcutItem?.type == "patches" { game.showPatches() }
+    }
+
+    func windowScene(_ windowScene: UIWindowScene, performActionFor item: UIApplicationShortcutItem, completionHandler: @escaping (Bool) -> Void) {
+        if item.type == "patches" { game.showPatches() }
+        completionHandler(item.type == "patches")
     }
 
     func sceneDidBecomeActive(_ scene: UIScene) { game.setActive(true) }

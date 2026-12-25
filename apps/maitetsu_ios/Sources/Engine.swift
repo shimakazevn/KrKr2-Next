@@ -15,7 +15,8 @@ final class Engine {
             let path = game.folder.appendingPathComponent(name).path
             engine_add_embedded_file(path, slice.file.path, slice.offset, slice.size)
         }
-        let cache = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].path
+        let kept = Patches.mount()
+        let cache = kept.isEmpty ? FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].path : kept
         let created = game.folder.path.withCString { writable in
             cache.withCString { cache in
                 var desc = engine_create_desc_t()

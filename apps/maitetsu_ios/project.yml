@@ -27,6 +27,10 @@ targets:
         UIRequiresFullScreen: true
         UIStatusBarHidden: true
         UISupportedInterfaceOrientations: [UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
+        # Hold the icon of the app: the patches that lie over the game.
+        UIApplicationShortcutItems:
+          - UIApplicationShortcutItemType: patches
+            UIApplicationShortcutItemTitle: Bản vá
         UIApplicationSceneManifest:
           UIApplicationSupportsMultipleScenes: false
           UISceneConfigurations:

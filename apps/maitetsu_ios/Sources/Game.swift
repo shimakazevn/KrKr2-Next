@@ -20,7 +20,7 @@ struct Game {
     /// or one inside the app itself.
     static func find() -> Game? {
         let files = (try? FileManager.default.contentsOfDirectory(at: documents, includingPropertiesForKeys: nil)) ?? []
-        var candidates = files.filter { $0.pathExtension.lowercased() == "dat" }
+        var candidates = files.filter { $0.pathExtension.lowercased() == "dat" && $0.lastPathComponent.lowercased() != "patch.dat" }
             .sorted { $0.lastPathComponent < $1.lastPathComponent }
         if let packaged = Bundle.main.url(forResource: "MaitetsuLastRun", withExtension: "dat") {
             candidates.append(packaged)

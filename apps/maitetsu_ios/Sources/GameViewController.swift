@@ -121,44 +121,99 @@ final class GameViewController: UIViewController, UIDocumentPickerDelegate, QLPr
         if phase == .running { value ? engine.resume() : engine.pause() }
         link?.isPaused = !value
         lastFrame = 0
-        if value { begin() }
+        if value {
+            lookForPatches()
+            begin()
+        }
     }
 
     // MARK: Start
 
     /// Looks for the data, also again after the player has copied it.
     private func begin() {
+        if wantsPatches { return showPatches() }
         guard phase == .idle, active, view.window != nil, presentedViewController == nil else { return }
         guard let game = Game.find() else { return askForData() }
         phase = .preparing
         Task { @MainActor in
-            await settlePatch(PatchUpdater(game: game))
+            await settlePatches(game)
             open(game)
         }
     }
 
-    private func settlePatch(_ updater: PatchUpdater) async {
-        updater.settle()
-        guard let release = await updater.findUpdate() else { return }
-        let megabytes = (release.size + (1 << 20) - 1) >> 20
+    /// Whatever goes wrong here, the game opens.
+    private func settlePatches(_ game: Game) async {
+        let status = await Task.detached { () -> Patches.Status? in
+            _ = Patches.open(game)
+            Patches.adopt()
+            return Patches.scan()
+        }.value
+        // Patches of the user count only after a yes, because they can hold scripts; each file is asked for once.
+        for layer in status?.layers ?? [] where layer.asks {
+            let yes = await ask(PatchesViewController.question, PatchesViewController.warning(layer), yes: "Dùng", no: "Không dùng")
+            _ = await Task.detached { yes ? Patches.agree(layer) : Patches.turn(layer.kind, on: false) }.value
+        }
+        if let offer = await Patches.check() { await update(offer) }
+        Patches.running = await Task.detached { Patches.scan()?.key ?? "" }.value
+    }
+
+    private enum Answer { case update, later, skip }
+
+    private func update(_ offer: Patches.Offer) async {
+        let megabytes = (offer.size + (1 << 20) - 1) >> 20
+        let more = offer.changelog.isEmpty ? "" : "\n\n" + offer.changelog
         var text = "Tải về khoảng \(megabytes) MB. Tiến trình đã lưu không bị ảnh hưởng."
-        while await ask("Có bản dịch mới", text, yes: "Cập nhật", no: "Để sau") {
+        while true {
+            let answer: Answer = await withCheckedContinuation { given in
+                let alert = UIAlertController(title: "Có bản dịch mới", message: text + more, preferredStyle: .alert)
+                alert.addAction(UIAlertAction(title: "Cập nhật", style: .default) { _ in given.resume(returning: .update) })
+                alert.addAction(UIAlertAction(title: "Bỏ qua bản này", style: .default) { _ in given.resume(returning: .skip) })
+                alert.addAction(UIAlertAction(title: "Để sau", style: .cancel) { _ in given.resume(returning: .later) })
+                present(alert, animated: true)
+            }
+            if answer == .skip { _ = await Task.detached { Patches.skip(offer) }.value }
+            guard answer == .update else { return }
+            let patches = Patches()
             let shown = UIAlertController(title: "Đang tải bản dịch…", message: "0%", preferredStyle: .alert)
-            shown.addAction(UIAlertAction(title: "Để sau", style: .cancel) { _ in updater.stop() })
+            shown.addAction(UIAlertAction(title: "Để sau", style: .cancel) { _ in patches.stop() })
             present(shown, animated: true)
             do {
-                try await updater.download(release) { part in
+                try await patches.download(offer) { part in
                     DispatchQueue.main.async { shown.message = "\(Int(part * 100))%" }
                 }
                 await dismissShown()
                 return
-            } catch PatchUpdater.UpdateError.stopped {
+            } catch Patches.UpdateError.stopped {
                 return
             } catch {
                 Log.write("update failed: \(error)")
                 await dismissShown()
                 text = "Chưa tải xong. Thử lại sẽ tải tiếp từ chỗ dừng (cả file khoảng \(megabytes) MB)."
             }
+        }
+    }
+
+    /// The page of patches, over the game or before it.
+    func showPatches() {
+        guard viewIfLoaded?.window != nil, presentedViewController == nil else { return wantsPatches = true }
+        wantsPatches = false
+        let page = UINavigationController(rootViewController: PatchesViewController { [weak self] in self?.begin() })
+        page.modalPresentationStyle = .fullScreen
+        present(page, animated: true)
+    }
+    private var wantsPatches = false
+
+    /// What lies there now against what the running game has: a new patch counts from the next start.
+    private var toldKey = ""
+    private func lookForPatches() {
+        guard phase == .running else { return }
+        Task { @MainActor in
+            let key = await Task.detached { Patches.scan()?.key ?? "" }.value
+            guard !key.isEmpty, key != Patches.running, key != toldKey, phase == .running, presentedViewController == nil else { return }
+            toldKey = key
+            let alert = UIAlertController(title: nil, message: "Bản vá đã đổi, sẽ áp dụng khi mở lại game.", preferredStyle: .alert)
+            alert.addAction(UIAlertAction(title: "Đóng", style: .default))
+            present(alert, animated: true)
         }
     }
 
