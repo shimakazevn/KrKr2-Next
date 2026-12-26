@@ -66,6 +66,9 @@ jobs:
             exit 1
           fi
           tail -5 build.log
+          # devkitPro makes the NRO out of the ELF in a target of its own
+          ninja -C build-switch-engine -t targets all | grep -E '^[^ ]*(nro|nacp)[^ ]*:' || true
+          cmake --build build-switch-engine --target maitetsu_switch_nro
 
       - name: Compiler cache
         if: always()
@@ -84,9 +87,13 @@ jobs:
       - name: Package
         run: |
           mkdir -p dist
-          find build-switch-engine -name '*.nro' -exec cp {} dist/ \;
-          cd dist && sha256sum *.nro | tee SHA256SUMS && ls -l
+          cp build-switch-engine/platforms/switch/maitetsu_switch.nro dist/
+          cd dist
+          [ "$(dd if=maitetsu_switch.nro bs=1 skip=16 count=4 status=none)" = NRO0 ]
+          sha256sum maitetsu_switch.nro > SHA256SUMS
           echo "$GITHUB_SHA" > COMMIT
+          cat SHA256SUMS; ls -l
+          $DEVKITPRO/devkitA64/bin/aarch64-none-elf-size ../build-switch-engine/platforms/switch/maitetsu_switch.elf
 
       - uses: actions/upload-artifact@v4
         with: { name: maitetsu-switch-nro, path: dist, if-no-files-found: error, retention-days: 14 }
