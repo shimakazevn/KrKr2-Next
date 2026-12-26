@@ -25,7 +25,7 @@
 // Defined in krkr2_android.cpp (C++ linkage)
 ANativeWindow* krkr_AcquireSurface(uint32_t* width, uint32_t* height, uint32_t* generation);
 #endif
-#if !defined(__ANDROID__)
+#if !defined(__ANDROID__) && !defined(KRKR_SWITCH)
 #include <execinfo.h>
 #endif
 #if defined(__APPLE__)
@@ -255,7 +255,7 @@ void CrashSignalHandler(int sig) {
   spdlog::critical("FATAL SIGNAL {} received!", sig);
 
   // Print a mini backtrace (not available on Android)
-#if !defined(__ANDROID__)
+#if !defined(__ANDROID__) && !defined(KRKR_SWITCH)
   void* frames[32];
   int count = backtrace(frames, 32);
   char** symbols = backtrace_symbols(frames, count);
