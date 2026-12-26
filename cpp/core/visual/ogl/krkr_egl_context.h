@@ -183,6 +183,7 @@ public:
      * nothing in it has changed. The same on all platforms.
      */
     void MarkPictureLost() { picture_lost_ = true; }
+    [[nodiscard]] bool IsPictureLost() const { return picture_lost_; }
     bool ConsumePictureLost() {
         const bool lost = picture_lost_;
         picture_lost_ = false;

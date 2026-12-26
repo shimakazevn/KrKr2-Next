@@ -1350,6 +1350,9 @@ static void ApplyDeferredRequests(engine_handle_s* impl) {
         const uint32_t cur_h = egl.GetHeight();
         if (cur_w != w || cur_h != h) {
           egl.Resize(w, h);
+#if defined(KRKR_KEEPS_FLAG)
+          egl.MarkPictureLost();
+#endif
           glViewport(0, 0, static_cast<GLsizei>(w), static_cast<GLsizei>(h));
         }
       }
@@ -1540,6 +1543,12 @@ static engine_result_t EngineTickImpl(engine_handle_s* impl,
           ENGINE_RESULT_INVALID_STATE,
           "failed to make EGL context current before engine_tick");
     }
+#if defined(KRKR_KEEPS_FLAG) || defined(KRKR_SWITCH)
+    // A surface that is new has nothing on it, and a picture that stands is not drawn again by itself: a window that was made larger, a console in its dock
+    if (egl.IsValid() && egl.IsPictureLost() && TVPMainWindow) {
+      if (auto* dd = TVPMainWindow->GetDrawDevice()) dd->Show();
+    }
+#endif
   }
 
 #if defined(KRKR_FRAME_STATISTICS)
@@ -2186,6 +2195,9 @@ engine_result_t engine_set_surface_size(engine_handle_t handle,
         const uint32_t cur_h = egl.GetHeight();
         if (cur_w != width || cur_h != height) {
           egl.Resize(width, height);
+#if defined(KRKR_KEEPS_FLAG)
+          egl.MarkPictureLost();
+#endif
           glViewport(0, 0, static_cast<GLsizei>(width),
                      static_cast<GLsizei>(height));
         }
@@ -2578,6 +2590,7 @@ engine_result_t engine_set_render_target_iosurface(engine_handle_t handle,
           "failed to attach IOSurface as render target");
     }
     impl->render.iosurface_attached = true;
+    egl.MarkPictureLost();
     spdlog::info("engine_set_render_target_iosurface: attached id={} {}x{}",
                  iosurface_id, width, height);
 
