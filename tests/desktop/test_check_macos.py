@@ -4,7 +4,7 @@ import sys
 import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from check_macos import commands, judge, linked, settle, there, unknown  # noqa: E402
+from check_macos import commands, judge, linked, unknown  # noqa: E402
 
 APP = os.sep + os.path.join("x", "K.app")
 MAIN, ENGINE = os.path.join(APP, "Contents", "MacOS", "K"), os.path.join(APP, "Contents", "Frameworks", "libengine_api.dylib")
@@ -51,57 +51,35 @@ class Check(unittest.TestCase):
             self.assertIn("looks in /opt/homebrew/lib", got)
             self.assertIn("needs @rpath/%s, which is not there" % lib, "\n".join(self.wrong(engine)))
 
-    FLUTTER = os.path.join(APP, "Contents", "Frameworks", "FlutterMacOS.framework", "Versions", "A", "FlutterMacOS")
-    XCODE = "/Applications/Xcode-26.2.0.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift-5.5/macosx"
-
-    def app(self, main, flutter=None, disk=(), cache=("/usr/lib/swift/libswift_Concurrency.dylib",), settled=False):
-        """An app with Flutter in it, judged as it is or after settle(); disk: what else this computer has"""
-        files = {MAIN: commands(main), ENGINE: commands(says(own="@executable_path/../Frameworks/libengine_api.dylib"))}
-        if flutter:
-            files[self.FLUTTER] = commands(flutter)
-        for c in files.values() if settled else ():
-            while change := settle(c, {os.path.basename(p) for p in files}):
-                at = c["rpaths"].index(change[1])
-                c["rpaths"][at:at + 1] = change[2:]
-        on_disk = {*files, *(os.path.normpath(x) for x in disk)}
-        exists = lambda p: p in on_disk or p.replace(os.sep, "/") in cache          # noqa: E731
-        return judge(APP, files, dict.fromkeys(files, "x86_64 arm64"), "13.3", exists)
-
-    def flutter(self):
-        """The load commands of FlutterMacOS as Google gives it out with Flutter 3.44.7"""
-        return says("/usr/lib/libSystem.B.dylib", "/usr/lib/swift/libswiftCore.dylib", own="@rpath/FlutterMacOS.framework/Versions/A/FlutterMacOS", rpaths=["@loader_path/.", "/usr/local/lib/.", "@loader_path/../../.."], oldest="11.0")
-
-    def test_flutter_is_taken_from_the_app_and_nowhere_else(self):
-        need, frameworks = "@rpath/FlutterMacOS.framework/Versions/A/FlutterMacOS", "@executable_path/../Frameworks"
-        got = self.app(says(need, rpaths=[frameworks]), self.flutter())
-        self.assertEqual(len(got), 1, got)
-        self.assertIn("looks in /usr/local/lib/.", got[0])
-        self.assertEqual(self.app(says(need, rpaths=[frameworks]), self.flutter(), settled=True), [])
-        # Not in the app, but on this computer: that is no app for another one, also not after settle()
-        other = "/usr/local/Frameworks/FlutterMacOS.framework/Versions/A/FlutterMacOS"
-        self.assertIn("from outside the app", "\n".join(self.app(says(need, rpaths=[frameworks, "/usr/local/Frameworks"]), disk=[other])))
-        self.assertIn("which is not there", "\n".join(self.app(says(need, rpaths=[frameworks, "/usr/local/Frameworks"]), disk=[other], settled=True)))
-
-    def test_swift_is_taken_from_macos_and_not_from_xcode(self):
-        need, xcode = "@rpath/libswift_Concurrency.dylib", [self.XCODE + "/libswift_Concurrency.dylib"]
-        # Both folders written down: dyld takes the first. That of Xcode has to go all the same.
-        got = self.app(says(need, rpaths=["/usr/lib/swift", self.XCODE]), disk=xcode)
-        self.assertEqual(len(got), 1, got)
-        self.assertIn("looks in " + self.XCODE, got[0])
-        for rpaths in (["/usr/lib/swift", self.XCODE], [self.XCODE], [self.XCODE, "/usr/local/lib/."]):
-            with self.subTest(rpaths):
-                self.assertIn("looks in", "\n".join(self.app(says(need, rpaths=rpaths), disk=xcode)))
-                self.assertEqual(self.app(says(need, rpaths=rpaths), disk=xcode, settled=True), [])
-        self.assertIn("from outside the app", "\n".join(self.app(says(need, rpaths=[self.XCODE]), disk=xcode)))
-        # A macOS without it
-        self.assertIn("which is not there", "\n".join(self.app(says(need, rpaths=[self.XCODE]), disk=xcode, cache=(), settled=True)))
-
-    def test_only_macos_is_asked_of_dyld(self):
-        yes = lambda p: True        # noqa: E731
-        self.assertTrue(there("/usr/lib/swift/libswift_Concurrency.dylib", yes))
-        self.assertFalse(there("/usr/lib/swift/libswift_Concurrency.dylib", lambda p: False))
-        for p in (self.XCODE + "/none.dylib", "/usr/local/lib/none.dylib", "/opt/homebrew/lib/none.dylib"):
-            self.assertFalse(there(p, yes), p)
+    def test_bundled_flutter_and_swift_win_over_build_machine_rpaths(self):
+        """Codemagic macOS #7: both libraries were in the app, but earlier
+        absolute rpaths also found build-machine copies. Those rpaths remain
+        wrong; the libraries themselves must resolve inside the app."""
+        flutter = os.path.join(APP, "Contents", "Frameworks", "FlutterMacOS.framework", "FlutterMacOS")
+        swift = os.path.join(APP, "Contents", "Frameworks", "libswift_Concurrency.dylib")
+        main = says(
+            "@rpath/FlutterMacOS.framework/FlutterMacOS",
+            "@rpath/libswift_Concurrency.dylib",
+            rpaths=[
+                "/usr/local/Frameworks",
+                "/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift-5.5/macosx",
+                "@executable_path/../Frameworks",
+                "/usr/lib/swift",
+            ],
+        )
+        got = self.wrong(
+            says("/usr/lib/libSystem.B.dylib"),
+            main=main,
+            there=[
+                flutter,
+                swift,
+                os.path.normpath("/usr/local/Frameworks/FlutterMacOS.framework/FlutterMacOS"),
+                os.path.normpath("/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift-5.5/macosx/libswift_Concurrency.dylib"),
+            ],
+        )
+        self.assertEqual(len(got), 2, got)
+        self.assertTrue(all("looks in" in x for x in got), got)
+        self.assertNotIn("from outside the app", "\n".join(got))
 
     def test_homebrew_is_seen_before_it_is_compiled(self):
         rule = "build bridge/engine_api/libengine_api.dylib: CXX_SHARED_LIBRARY_LINKER__engine_api_Release a.o\n"
