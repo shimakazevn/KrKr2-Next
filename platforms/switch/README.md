@@ -20,7 +20,11 @@ Target decided by Hieu on 2026-12-26:
   - `sdmc:/Maitetsu/MaitetsuLastRun.dat`
   - `sdmc:/Maitetsu/save/`
   - `sdmc:/Maitetsu/cache/`
-  - `sdmc:/Maitetsu/switch.log`
+  - `sdmc:/Maitetsu/switch.log`, and `switch.previous.log` of the time before
+  - patches beside the data file: `patch.xp3`, `patch.dat`, `patch3.xp3`, in this order. What lies there counts, for nobody is
+    asked on a console; the 4K patch does not
+- Data that is missing or damaged, a card that cannot be written to, too little memory (started from the album) and a game that
+  stops are told in the error box of the system, and in the log.
 
 ## Current milestone
 
@@ -36,11 +40,9 @@ Target decided by Hieu on 2026-12-26:
 - SD save/cache/log paths.
 - Async engine startup and startup-log draining.
 
-It does not yet prove boot/render. The next engine-side task is a
-`KRKR_SWITCH` EGL backend that adopts the shell's current SDL/EGL context and
-default framebuffer. Existing render-target paths are Android
-`ANativeWindow`, iOS `CALayer`/IOSurface, macOS IOSurface, or ANGLE pbuffer;
-none of those should be reused blindly on Switch.
+The engine draws into the context of the shell and shows the window itself, only when there is a new picture. The game is opened on
+the thread of the window. None of this has run on a console yet: it compiles, links with every plugin (`tests/check_plugins.py`), and
+the rules for folders, patches and the clock are tested on a computer (`tests/desktop/test_layers.py`, `Console`).
 
 ## Shell-test result
 
