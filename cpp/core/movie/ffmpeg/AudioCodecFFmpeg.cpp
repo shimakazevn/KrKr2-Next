@@ -18,6 +18,7 @@ extern "C" {
 #include "Clock.h"
 #include "AEUtil.h"
 #include "AEAudioFormat.h"
+#include "FFmpegCompat.h"
 
 NS_KRMOVIE_BEGIN
 CDVDAudioCodecFFmpeg::CDVDAudioCodecFFmpeg(CProcessInfo &processInfo) :
@@ -36,7 +37,7 @@ CDVDAudioCodecFFmpeg::~CDVDAudioCodecFFmpeg() { Dispose(); }
 
 bool CDVDAudioCodecFFmpeg::Open(CDVDStreamInfo &hints,
                                 CDVDCodecOptions &options) {
-    AVCodec *pCodec = nullptr;
+    KRKR_CONST_AV AVCodec *pCodec = nullptr;
     bool allowdtshddecode = true;
 
     // set any special options
@@ -60,7 +61,9 @@ bool CDVDAudioCodecFFmpeg::Open(CDVDStreamInfo &hints,
     if(!m_pCodecContext)
         return false;
 
+#if !KRKR_FFMPEG_NEW
     m_pCodecContext->debug_mv = 0;
+#endif
     m_pCodecContext->debug = 0;
     m_pCodecContext->workaround_bugs = 1;
 
@@ -69,7 +72,7 @@ bool CDVDAudioCodecFFmpeg::Open(CDVDStreamInfo &hints,
 
     m_matrixEncoding = AV_MATRIX_ENCODING_NONE;
     m_channels = 0;
-    m_pCodecContext->channels = hints.channels;
+    KRKR_CHANNELS(m_pCodecContext) = hints.channels;
     m_pCodecContext->sample_rate = hints.samplerate;
     m_pCodecContext->block_align = hints.blockalign;
     m_pCodecContext->bit_rate = hints.bitrate;
@@ -136,9 +139,12 @@ int CDVDAudioCodecFFmpeg::Decode(uint8_t *pData, int iSize, double dts,
         avcodec_decode_audio4(m_pCodecContext, m_pFrame1, &m_gotFrame, &avpkt);
     if(iBytesUsed < 0 || !m_gotFrame) {
         return iBytesUsed;
-    } else if(m_pFrame1->channels == 0) { // fix channels issue
+    }
+#if !KRKR_FFMPEG_NEW
+    else if(m_pFrame1->channels == 0) { // fix channels issue
         m_pFrame1->channels = av_frame_get_channels(m_pFrame1);
     }
+#endif
 
     /* some codecs will attempt to consume more data than what we gave
      */
@@ -205,12 +211,12 @@ void CDVDAudioCodecFFmpeg::GetData(DVDAudioFrame &frame) {
 int CDVDAudioCodecFFmpeg::GetData(uint8_t **dst) {
     if(m_gotFrame) {
         int planes = av_sample_fmt_is_planar(m_pCodecContext->sample_fmt)
-            ? m_pFrame1->channels
+            ? KRKR_CHANNELS(m_pFrame1)
             : 1;
         for(int i = 0; i < planes; i++)
             dst[i] = m_pFrame1->extended_data[i];
         m_gotFrame = 0;
-        return m_pFrame1->nb_samples * m_pFrame1->channels *
+        return m_pFrame1->nb_samples * KRKR_CHANNELS(m_pFrame1) *
             av_get_bytes_per_sample(m_pCodecContext->sample_fmt);
     }
 
@@ -223,7 +229,7 @@ void CDVDAudioCodecFFmpeg::Reset() {
     m_gotFrame = 0;
 }
 
-int CDVDAudioCodecFFmpeg::GetChannels() { return m_pCodecContext->channels; }
+int CDVDAudioCodecFFmpeg::GetChannels() { return KRKR_CHANNELS(m_pCodecContext); }
 
 int CDVDAudioCodecFFmpeg::GetSampleRate() {
     if(m_pCodecContext)
@@ -292,23 +298,23 @@ static unsigned count_bits(int64_t value) {
 }
 
 void CDVDAudioCodecFFmpeg::BuildChannelMap() {
-    if(m_channels == m_pCodecContext->channels &&
-       m_layout == m_pCodecContext->channel_layout)
+    if(m_channels == KRKR_CHANNELS(m_pCodecContext) &&
+       m_layout == KRKR_CHANNEL_MASK(m_pCodecContext))
         return; // nothing to do here
 
-    m_channels = m_pCodecContext->channels;
-    m_layout = m_pCodecContext->channel_layout;
+    m_channels = KRKR_CHANNELS(m_pCodecContext);
+    m_layout = KRKR_CHANNEL_MASK(m_pCodecContext);
 
     int64_t layout;
 
-    int bits = count_bits(m_pCodecContext->channel_layout);
-    if(bits == m_pCodecContext->channels)
-        layout = m_pCodecContext->channel_layout;
+    int bits = count_bits(KRKR_CHANNEL_MASK(m_pCodecContext));
+    if(bits == KRKR_CHANNELS(m_pCodecContext))
+        layout = KRKR_CHANNEL_MASK(m_pCodecContext);
     else {
         //    CLog::Log(LOGINFO, "CDVDAudioCodecFFmpeg::GetChannelMap
         //    - FFmpeg reported %d channels, but the layout contains
         //    %d ignoring", m_pCodecContext->channels, bits);
-        layout = av_get_default_channel_layout(m_pCodecContext->channels);
+        layout = av_get_default_channel_layout(KRKR_CHANNELS(m_pCodecContext));
     }
 
     m_channelLayout.Reset();
@@ -350,7 +356,7 @@ void CDVDAudioCodecFFmpeg::BuildChannelMap() {
     if(layout & AV_CH_TOP_BACK_RIGHT)
         m_channelLayout += AE_CH_BR;
 
-    m_channels = m_pCodecContext->channels;
+    m_channels = KRKR_CHANNELS(m_pCodecContext);
 }
 
 CAEChannelInfo CDVDAudioCodecFFmpeg::GetChannelMap() {

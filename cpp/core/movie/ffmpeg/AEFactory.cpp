@@ -6,6 +6,7 @@
 extern "C" {
 #include <libswresample/swresample.h>
 }
+#include "FFmpegCompat.h"
 
 #include "Timer.h"
 #include <algorithm>

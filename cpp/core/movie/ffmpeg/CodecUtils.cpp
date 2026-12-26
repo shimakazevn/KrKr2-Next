@@ -3,6 +3,7 @@
 extern "C" {
 #include "libswscale/swscale.h"
 }
+#include "FFmpegCompat.h"
 
 #include "VideoCodec.h"
 #include "Clock.h"
