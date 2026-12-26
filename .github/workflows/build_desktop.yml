@@ -1,0 +1,171 @@
+name: Build desktop (Linux)
+
+# Build proof of the Flutter shell with the engine on Linux. No game data is involved.
+# macOS is the workflow macos-release in codemagic.yaml.
+on:
+  push:
+    branches: [ desktop-build ]
+    paths-ignore: [ '**.md', 'docs/**', 'codemagic.yaml', 'build/build_macos.sh' ]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: desktop-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  VCPKG_COMMIT: d535fa1cc472c533f1d9a70bc3fd91868c03e773
+  VCPKG_BINARY_SOURCES: clear;files,${{ github.workspace }}/vcpkg-cache,readwrite
+  FLUTTER_VERSION: 3.44.7
+  JOBS: 4
+  CCACHE_DIR: ${{ github.workspace }}/ccache
+  CCACHE_MAXSIZE: 600M
+  CCACHE_COMPILERCHECK: content
+  CCACHE_SLOPPINESS: include_file_mtime,include_file_ctime
+
+jobs:
+  engine:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install build tools
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -yq ninja-build ccache nasm autoconf automake autoconf-archive libtool libltdl-dev \
+            bison flex gperf gettext python3-venv python3-jinja2 pkg-config \
+            libx11-dev libxft-dev libxext-dev libxi-dev libxtst-dev libxrandr-dev libxcursor-dev \
+            libxinerama-dev libxdamage-dev libxcomposite-dev libxfixes-dev libxkbcommon-dev libxcb1-dev \
+            libx11-xcb-dev libgl1-mesa-dev libegl1-mesa-dev libwayland-dev wayland-protocols \
+            libasound2-dev libpulse-dev libdbus-1-dev libudev-dev libibus-1.0-dev libpci-dev
+
+      - name: Set up vcpkg
+        run: |
+          git clone -q https://github.com/microsoft/vcpkg.git .devtools/vcpkg
+          git -C .devtools/vcpkg checkout -q "$VCPKG_COMMIT"
+          .devtools/vcpkg/bootstrap-vcpkg.sh -disableMetrics
+          # the debug half of every library is never used here
+          printf '\nset(VCPKG_BUILD_TYPE release)\n' >> .devtools/vcpkg/triplets/x64-linux.cmake
+          mkdir -p vcpkg-cache ccache
+
+      # The same names as in build_apps.yml, so that the branches share them once one is
+      # merged. GitHub keeps the caches of branches apart: the first run here starts empty.
+      - uses: actions/cache/restore@v4
+        with:
+          path: vcpkg-cache
+          key: vcpkg-linux-${{ github.run_id }}
+          restore-keys: vcpkg-linux-
+
+      - uses: actions/cache/restore@v4
+        with:
+          path: ccache
+          key: ccache-linux-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: ccache-linux-
+
+      - name: Note which libraries are there
+        run: |
+          (cd vcpkg-cache && find . -type f | sort) > "$RUNNER_TEMP/libraries.txt"
+          wc -l < "$RUNNER_TEMP/libraries.txt"; ccache --zero-stats
+
+      - name: Build the engine
+        run: |
+          export VCPKG_ROOT="$PWD/.devtools/vcpkg"
+          # the assembler parts of FFmpeg only fit into a shared library this way
+          cmake --preset "Linux Release Config" -DENABLE_TESTS=OFF -DBUILD_TOOLS=OFF \
+            -DCMAKE_SHARED_LINKER_FLAGS="-Wl,-Bsymbolic"
+          # the standalone program still wants the removed cocos2d shell
+          cmake --build --preset "Linux Release Build" --target engine_api -- -k 0 -j "$JOBS"
+
+      - name: Look for new libraries
+        id: libraries
+        if: always()
+        run: |
+          ccache --show-stats || true
+          (cd vcpkg-cache && find . -type f | sort) | cmp -s - "$RUNNER_TEMP/libraries.txt" || echo "new=yes" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/cache/save@v4
+        if: always()
+        with:
+          path: ccache
+          key: ccache-linux-${{ github.run_id }}-${{ github.run_attempt }}
+
+      - uses: actions/cache/save@v4
+        if: always() && steps.libraries.outputs.new == 'yes'
+        with:
+          path: vcpkg-cache
+          key: vcpkg-linux-${{ github.run_id }}
+
+      # A shared library links on Linux even when a function is missing; it only shows
+      # when the library is opened.
+      - name: Open the engine library
+        run: |
+          so=out/linux/release/bridge/engine_api/libengine_api.so
+          readelf -d "$so" | grep -E 'NEEDED|RUNPATH|RPATH|TEXTREL' || true
+          python3 - "$so" <<'PY'
+          import ctypes, os, sys
+          lib = ctypes.CDLL(os.path.abspath(sys.argv[1]), mode=os.RTLD_NOW)
+          version = ctypes.c_uint32()
+          result = lib.engine_get_runtime_api_version(ctypes.byref(version))
+          print("engine_get_runtime_api_version:", result, hex(version.value))
+          sys.exit(result != 0)
+          PY
+
+      - uses: actions/upload-artifact@v4
+        with: { name: engine-linux, path: out/linux/release/bridge/engine_api/libengine_api.so, if-no-files-found: error, retention-days: 5 }
+
+      - name: Collect library build logs
+        if: failure()
+        run: |
+          mkdir -p logs
+          find .devtools/vcpkg/buildtrees -maxdepth 2 -name '*.log' -newer vcpkg.json -size -2M -exec cp {} logs/ \; || true
+
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with: { name: logs-linux, path: logs, if-no-files-found: ignore, retention-days: 5 }
+
+  # On its own: it needs nothing of the engine, which is only opened when a game starts.
+  flutter:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build the Flutter app
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -yq ninja-build pkg-config clang lld llvm libgtk-3-dev
+          git clone -q --depth 1 -b "$FLUTTER_VERSION" https://github.com/flutter/flutter.git .devtools/flutter
+          export PATH="$PWD/.devtools/flutter/bin:$PATH"
+          flutter config --no-analytics --enable-linux-desktop
+          cd apps/flutter_app
+          flutter pub get
+          flutter build linux --release
+          tar -C build/linux/x64/release -czf "$RUNNER_TEMP/shell.tar.gz" bundle
+
+      - uses: actions/upload-artifact@v4
+        with: { name: shell-linux, path: '${{ runner.temp }}/shell.tar.gz', if-no-files-found: error, retention-days: 5 }
+
+  bundle:
+    needs: [ engine, flutter ]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { path: parts, merge-multiple: true }
+
+      - name: Package
+        run: |
+          name=krkr2next-linux-x64
+          mkdir -p dist
+          tar -xzf parts/shell.tar.gz && mv bundle "$name"
+          install -m 755 parts/libengine_api.so "$name/lib/"
+          echo "$GITHUB_SHA" > "$name/COMMIT"
+          readelf -d "$name/flutter_app" "$name/lib/libflutter_linux_gtk.so" | grep -E 'File|RUNPATH|RPATH' || true
+          tar -czf "dist/$name.tar.gz" "$name"
+          (cd dist && sha256sum "$name.tar.gz" | tee "$name.tar.gz.sha256")
+          ls -l dist
+
+      - uses: actions/upload-artifact@v4
+        with: { name: krkr2next-linux-x64, path: dist, if-no-files-found: error, retention-days: 14 }

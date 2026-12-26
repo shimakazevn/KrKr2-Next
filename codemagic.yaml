@@ -75,3 +75,89 @@ workflows:
     artifacts:
       - dist/*.ipa
       - dist/vcpkg-logs/*
+
+  # Build proof of the Flutter shell with the engine on macOS (branch desktop-build).
+  # Started by hand; ios-release above does not depend on it.
+  macos-release:
+    name: Build macOS (Flutter app, ad-hoc signed)
+    max_build_duration: 120
+    instance_type: mac_mini_m2
+    environment:
+      xcode: 16.4
+      flutter: 3.44.7
+      cocoapods: default
+      vars:
+        VCPKG_COMMIT: d535fa1cc472c533f1d9a70bc3fd91868c03e773
+        JOBS: "4"
+        HOMEBREW_NO_AUTO_UPDATE: "1"
+        HOMEBREW_NO_INSTALL_CLEANUP: "1"
+        HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK: "1"
+    cache:
+      cache_paths:
+        - $CM_BUILD_DIR/vcpkg-cache
+        - $CM_BUILD_DIR/ccache
+    scripts:
+      - name: Install build tools
+        script: |
+          missing=""
+          for f in ninja autoconf automake autoconf-archive libtool bison nasm ccache; do
+            brew list --versions "$f" >/dev/null 2>&1 || missing="$missing $f"
+          done
+          echo "to install:$missing"
+          [ -z "$missing" ] || brew install --formula $missing
+          echo "PATH=$(brew --prefix bison)/bin:$PATH" >> $CM_ENV
+          xcodebuild -version
+          flutter --version
+      - name: Set up vcpkg
+        script: |
+          echo "VCPKG_BINARY_SOURCES=clear;files,$CM_BUILD_DIR/vcpkg-cache,readwrite" >> $CM_ENV
+          echo "CCACHE_DIR=$CM_BUILD_DIR/ccache" >> $CM_ENV
+          echo "CCACHE_MAXSIZE=600M" >> $CM_ENV
+          echo "CCACHE_COMPILERCHECK=content" >> $CM_ENV
+          echo "CCACHE_SLOPPINESS=include_file_mtime,include_file_ctime" >> $CM_ENV
+          git clone -q https://github.com/microsoft/vcpkg.git .devtools/vcpkg
+          git -C .devtools/vcpkg checkout -q "$VCPKG_COMMIT"
+          .devtools/vcpkg/bootstrap-vcpkg.sh -disableMetrics
+          printf '\nset(VCPKG_BUILD_TYPE release)\n' >> .devtools/vcpkg/triplets/arm64-osx.cmake
+          mkdir -p vcpkg-cache ccache
+      - name: Build macOS app
+        script: |
+          unset SDKROOT
+          if ! bash build/build_macos.sh release; then
+            echo "=== vcpkg failure logs ==="
+            mkdir -p dist/vcpkg-logs
+            for f in .devtools/vcpkg/buildtrees/*/install-*-out.log .devtools/vcpkg/buildtrees/*/config-*-err.log .devtools/vcpkg/buildtrees/*/config-*-config.log .devtools/vcpkg/buildtrees/*/make-*-err.log out/macos/release/vcpkg-manifest-install.log; do
+              [ -f "$f" ] && cp "$f" "dist/vcpkg-logs/$(echo $f | tr / _)" && echo "--- $f ---" && tail -n 60 "$f"
+            done
+            exit 1
+          fi
+      - name: Package and check the app
+        script: |
+          set -e
+          app="apps/flutter_app/build/macos/Build/Products/Release/KrKr2 Next.app"
+          lib="$app/Contents/Frameworks/libengine_api.dylib"
+          mkdir -p dist
+          ditto -c -k --keepParent "$app" dist/krkr2next-macos-arm64.zip
+          (cd dist && shasum -a 256 krkr2next-macos-arm64.zip | tee krkr2next-macos-arm64.zip.sha256)
+          git rev-parse HEAD
+          ls -l dist
+          lipo -archs "$app/Contents/MacOS/KrKr2 Next"
+          lipo -archs "$lib"
+          vtool -show-build "$lib"
+          otool -L "$lib"
+          codesign --verify --deep --strict --verbose=2 "$app"
+          printf '%s\n' '#include <dlfcn.h>' '#include <stdint.h>' '#include <stdio.h>' \
+            'int main(int c, char **v) {' \
+            '  void *l = dlopen(v[1], RTLD_NOW);' \
+            '  if (!l) { puts(dlerror()); return 1; }' \
+            '  int (*f)(uint32_t *) = (int (*)(uint32_t *))dlsym(l, "engine_get_runtime_api_version");' \
+            '  uint32_t n = 0;' \
+            '  int r = f ? f(&n) : -1;' \
+            '  printf("engine_get_runtime_api_version: %d 0x%x\n", r, n);' \
+            '  return r != 0;' '}' > /tmp/open.c
+          clang -o /tmp/open /tmp/open.c
+          /tmp/open "$PWD/$lib"
+    artifacts:
+      - dist/*.zip
+      - dist/*.sha256
+      - dist/vcpkg-logs/*

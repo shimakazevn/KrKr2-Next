@@ -142,7 +142,7 @@ export VCPKG_ROOT
 # Configure (only if needed)
 if [[ ! -f "$CMAKE_BUILD_DIR/build.ninja" ]]; then
     log_info "Running CMake configure..."
-    cmake --preset "$CMAKE_CONFIG_PRESET"
+    cmake --preset "$CMAKE_CONFIG_PRESET" -DENABLE_TESTS=OFF -DBUILD_TOOLS=OFF
 else
     log_info "Build directory already configured, skipping configure."
 fi
