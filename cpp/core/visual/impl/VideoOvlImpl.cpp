@@ -82,9 +82,15 @@ static tTVPAtExit TVPShutdownVideoOverlayAtExit(TVP_ATEXIT_PRI_PREPARE,
                                                 TVPShutdownVideoOverlay);
 //---------------------------------------------------------------------------
 
+static std::vector<tTJSNI_VideoOverlay *> &Overlays() { // all there are; TVPVideoOverlayVector is never filled
+    static auto *list = new std::vector<tTJSNI_VideoOverlay *>; // some go after the end of main()
+    return *list;
+}
+static void Forget(tTJSNI_VideoOverlay *o) { Overlays().erase(std::remove(Overlays().begin(), Overlays().end(), o), Overlays().end()); }
 //---------------------------------------------------------------------------
 // tTJSNI_VideoOverlay
 //---------------------------------------------------------------------------
+tTJSNI_VideoOverlay::~tTJSNI_VideoOverlay() { Forget(this); }
 tTJSNI_VideoOverlay::tTJSNI_VideoOverlay() :
     EventQueue(this, &tTJSNI_VideoOverlay::WndProc) {
     VideoOverlay = nullptr;
@@ -110,6 +116,7 @@ tTJSNI_VideoOverlay::tTJSNI_VideoOverlay() :
 
     Bitmap[0] = Bitmap[1] = nullptr;
     BmpBits[0] = BmpBits[1] = nullptr;
+    Overlays().push_back(this);
 }
 //---------------------------------------------------------------------------
 tjs_error tTJSNI_VideoOverlay::Construct(tjs_int numparams, tTJSVariant **param,
@@ -122,6 +129,7 @@ tjs_error tTJSNI_VideoOverlay::Construct(tjs_int numparams, tTJSVariant **param,
 }
 //---------------------------------------------------------------------------
 void tTJSNI_VideoOverlay::Invalidate() {
+    Forget(this);
     inherited::Invalidate();
 
     Close();
@@ -132,10 +140,6 @@ void tTJSNI_VideoOverlay::Invalidate() {
     EventQueue.Deallocate();
 }
 //---------------------------------------------------------------------------
-static std::vector<tTJSNI_VideoOverlay *> &Overlays() { // those with a layer
-    static std::vector<tTJSNI_VideoOverlay *> list;
-    return list;
-}
 void tTJSNI_VideoOverlay::EndNow() {
     NativeEvent ev(WM_GRAPHNOTIFY);
     ev.WParam = EC_COMPLETE;
@@ -143,10 +147,10 @@ void tTJSNI_VideoOverlay::EndNow() {
     PostEvent(ev);
 }
 bool TVPFilmIsOn() {
-    return std::any_of(TVPVideoOverlayVector.begin(), TVPVideoOverlayVector.end(), [](const auto *o) { return o->IsOn(); });
+    return std::any_of(Overlays().begin(), Overlays().end(), [](const auto *o) { return o->IsOn(); });
 }
 void TVPEndFilms() {
-    for(auto *o : TVPVideoOverlayVector) if(o->IsOn()) o->EndNow();
+    for(auto *o : Overlays()) if(o->IsOn()) o->EndNow();
 }
 bool tTJSNI_VideoOverlay::FillsScreen(tTJSNI_BaseLayer *layer) const {
     if(!layer || IsPrepare || SegLoopEndFrame > 0 || !layer->GetNodeVisible()) return false;
@@ -214,7 +218,6 @@ void tTJSNI_VideoOverlay::EnsureOverlayLayer(long videoW, long videoH) {
     UpdateOverlayLayerGeometry();
     OverlayLayer->SetVisible(Visible);
     TVPFilmLayers().push_back(OverlayLayer);
-    Overlays().push_back(this);
 }
 //---------------------------------------------------------------------------
 void tTJSNI_VideoOverlay::UpdateOverlayLayerGeometry() {
@@ -233,7 +236,6 @@ void tTJSNI_VideoOverlay::UpdateOverlayLayerGeometry() {
 //---------------------------------------------------------------------------
 void tTJSNI_VideoOverlay::DestroyOverlayLayer() {
     TVPForgetFilmLayer(OverlayLayer);
-    Overlays().erase(std::remove(Overlays().begin(), Overlays().end(), this), Overlays().end());
     if(OverlayLayerObj) {
         if(OverlayLayerObj->IsValid(0, nullptr, nullptr, OverlayLayerObj) == TJS_S_TRUE) {
             try {

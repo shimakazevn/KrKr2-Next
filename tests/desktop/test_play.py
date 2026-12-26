@@ -142,9 +142,19 @@ class Work(unittest.TestCase):
             self.assertLess(got[1][1].get("getdents64", 0), got[0][1]["getdents64"] / 2)
 
     def test_there_is_a_font(self):
-        a = play('var n = 0, M = new TestLayer(win, base); M.setImageSize(200, 60); M.type = ltAlpha; M.fillRect(0, 0, 200, 60, 0); M.font.height = 40; M.drawText(4, 4, "Ag", 0xFFFFFF, 255, true); for (var y = 0; y < 60; y++) for (var x = 0; x < 200; x++) n += M.getMaskPixel(x, y) > 128; lines.add(n); done();')
+        a = play(r"""
+var M = new TestLayer(win, base); M.setImageSize(200, 60); M.type = ltAlpha;
+function mask(l) { var n = 0; for (var y = 0; y < 60; y++) for (var x = 0; x < 200; x++) n += l.getMaskPixel(x, y) > 128; return n; }
+function light(l) { var n = 0; for (var y = 0; y < 60; y++) for (var x = 0; x < 200; x++) n += (l.getMainPixel(x, y) & 255) > 128; return n; }
+M.fillRect(0, 0, 200, 60, 0); lines.add("empty " + mask(M)); M.fillRect(0, 0, 100, 60, 0xFFFFFFFF); lines.add("half " + mask(M));
+M.fillRect(0, 0, 200, 60, 0); M.font.height = 40; lines.add("face " + M.font.face); lines.add("wide " + M.font.getTextWidth("Ag") + " high " + M.font.getTextHeight("Ag"));
+M.drawText(4, 4, "Ag", 0xFFFFFF, 255, true); lines.add("mask " + mask(M)); lines.add("light " + light(M));
+M.fillRect(0, 0, 200, 60, 0xFF000000); M.face = dfOpaque; M.drawText(4, 4, "Ag", 0xFFFFFF, 255, true); lines.add("opaque " + light(M));
+base.fillRect(0, 0, 200, 60, 0xFF000000); base.font.height = 40; base.drawText(4, 4, "Ag", 0xFFFFFF, 255, true); lines.add("base " + light(base)); done();""")
+        print("FONT", a["lines"], file=sys.stderr)
         self.assertNotIn("Could not found any font", a["log"])
-        self.assertGreater(int(a["lines"][0]), 100)
+        got = dict(x.split(" ", 1) for x in a["lines"])
+        self.assertGreater(int(got["mask"]), 100)
 
 
 if __name__ == "__main__":
