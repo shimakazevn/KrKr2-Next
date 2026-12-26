@@ -133,6 +133,11 @@ krkr_switch_imported(tinyxml2::tinyxml2 tinyxml2)
 krkr_switch_imported(Vorbis::vorbis vorbis)
 krkr_switch_imported(Vorbis::vorbisfile vorbisfile)
 krkr_switch_imported(Vorbis::vorbisenc vorbisenc)
+krkr_switch_imported(krkr_switch_ogg ogg)
+# static libraries: what each of them needs comes after it
+set_property(TARGET Vorbis::vorbis PROPERTY INTERFACE_LINK_LIBRARIES "krkr_switch_ogg;m")
+set_property(TARGET Vorbis::vorbisfile PROPERTY INTERFACE_LINK_LIBRARIES "Vorbis::vorbis;krkr_switch_ogg")
+set_property(TARGET Vorbis::vorbisenc PROPERTY INTERFACE_LINK_LIBRARIES "Vorbis::vorbis")
 krkr_switch_imported(Opus::opus opus)
 set_target_properties(Opus::opus PROPERTIES
     INTERFACE_INCLUDE_DIRECTORIES "${KRKR_SWITCH_PORTLIBS}/include/opus;${KRKR_SWITCH_PORTLIBS}/include"
@@ -140,7 +145,7 @@ set_target_properties(Opus::opus PROPERTIES
 krkr_switch_imported(OpusFile::opusfile opusfile)
 set_target_properties(OpusFile::opusfile PROPERTIES
     INTERFACE_INCLUDE_DIRECTORIES "${KRKR_SWITCH_PORTLIBS}/include/opus;${KRKR_SWITCH_PORTLIBS}/include"
-    INTERFACE_LINK_LIBRARIES "Opus::opus"
+    INTERFACE_LINK_LIBRARIES "Opus::opus;krkr_switch_ogg"
 )
 krkr_switch_imported(oniguruma::onig onig)
 krkr_switch_imported(WebP::webp webp)
