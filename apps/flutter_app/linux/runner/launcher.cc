@@ -102,7 +102,11 @@ int main(int argc, char** argv) {
   static Text missing, debian, fedora, arch, all;
 
   int major = 0, minor = 0;
-  sscanf(gnu_get_libc_version(), "%d.%d", &major, &minor);
+  // By hand: compiled on a new system, sscanf and strtol are functions that an old one does not have, and this has to run there. check_linux.py looks at it.
+  const char* c = gnu_get_libc_version();
+  for (; *c >= '0' && *c <= '9'; ++c) major = major * 10 + (*c - '0');
+  if (*c == '.') ++c;
+  for (; *c >= '0' && *c <= '9'; ++c) minor = minor * 10 + (*c - '0');
   if (major == 2 && minor < kGlibc) {
     char line[256];
     snprintf(line, sizeof(line), "KrKr2 Next cannot start: this system has version 2.%d of the C library (glibc), and 2.%d or newer is needed.\n", minor, kGlibc);

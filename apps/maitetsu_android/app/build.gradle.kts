@@ -30,8 +30,10 @@ android {
         applicationId = "org.krkr2.maitetsu"
         minSdk = 24
         targetSdk = 36
-        versionCode = 1
-        versionName = "1.0.0"
+        // One file for every platform: the name, and a number that only ever goes up (year, month, day, build of the day). tests/test_release.py
+        val version = file("$engineRoot/VERSION").readLines()
+        versionCode = version[1].trim().toInt()
+        versionName = version[0].trim()
         // -PpatchUrl=http://.../ to test the update of the translation with a server of one's own.
         val testServer = project.findProperty("patchUrl") as String?
         // The address of the manifest is in cpp/core/environ/PatchConfig.h, for iOS alike; here only that of a test.

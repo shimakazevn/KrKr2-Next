@@ -207,6 +207,12 @@ mkdir -p "$FRAMEWORKS_DIR"
 cp -f "$ENGINE_DYLIB" "$FRAMEWORKS_DIR/libengine_api.dylib"
 log_info "Copied libengine_api.dylib -> $FRAMEWORKS_DIR/"
 
+# The licences go into the app before it is signed
+RESOURCES_DIR="$APP_BUNDLE/Contents/Resources"
+cp "$PROJECT_ROOT/LICENSE" "$PROJECT_ROOT/VERSION" "$RESOURCES_DIR/"
+python3 "$PROJECT_ROOT/tools/notices.py" "$CMAKE_BUILD_DIR/vcpkg_installed/arm64-osx/share" "$RESOURCES_DIR/THIRD_PARTY_NOTICES.txt"
+echo "Source of this build: https://github.com/shimakazevn/KrKr2-Next/tree/$(git -C "$PROJECT_ROOT" rev-parse HEAD)" > "$RESOURCES_DIR/SOURCE.txt"
+
 # Fix the dylib's install name so the app can find it at runtime
 install_name_tool -id "@executable_path/../Frameworks/libengine_api.dylib" \
     "$FRAMEWORKS_DIR/libengine_api.dylib" 2>/dev/null || true

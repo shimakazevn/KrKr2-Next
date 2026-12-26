@@ -21,6 +21,7 @@ OPTIONAL = {
     "libOpenCL.so.1": "FFmpeg, not used", "libOpenCL.so": "FFmpeg, not used", "libcuda.so.1": "films on NVIDIA", "libnvcuvid.so.1": "films on NVIDIA", "libnvidia-encode.so.1": "FFmpeg, not used",
     "libX11.so.6": "window", "libX11-xcb.so.1": "window", "libxcb.so.1": "window",
 }
+LAUNCHER = 34   # what the launcher may need: it has to run on an older system to say that it is too old
 NEWEST = 38     # of glibc: Ubuntu 24.04. The launcher says so on an older system (kGlibc).
 
 
@@ -48,7 +49,7 @@ def main(folder):
                 continue        # names in the Dart code, which looks for them by itself
             wrong.append("%s loads %s, which is in no list" % (name, x))
         wrong += ["%s looks in %s, a folder of the computer it was built on" % (name, p) for p in paths if not p.startswith("$ORIGIN")]
-        if glibc > NEWEST:
+        if glibc > (LAUNCHER if name == "flutter_app" else NEWEST):
             wrong.append("%s needs glibc 2.%d" % (name, glibc))
     if not launcher:
         wrong.append("there is no launcher")

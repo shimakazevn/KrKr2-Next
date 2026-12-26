@@ -141,6 +141,13 @@ class Work(unittest.TestCase):
         if got[0][1]:
             self.assertLess(got[1][1].get("getdents64", 0), got[0][1]["getdents64"] / 2)
 
+    def test_it_is_quiet_unless_asked(self):
+        for on in (0, 1):
+            a = play('Debug.message("a line of the script"); done();', switches={"log": on})
+            said = [x for x in a["log"].splitlines() if "[debug]" in x]
+            print("LOG", on, len(a["log"].splitlines()), "lines,", len(said), "for debugging", file=sys.stderr)
+            self.assertEqual(bool(said), bool(on))
+
     def test_there_is_a_font(self):
         a = play(r"""
 var M = new TestLayer(win, base); M.setImageSize(200, 60); M.type = ltAlpha;

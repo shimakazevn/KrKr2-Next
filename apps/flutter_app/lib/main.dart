@@ -15,7 +15,7 @@ void main() {
   }
   FirstOpenAnalytics.reportIfNeeded(
     baseUrl: statsBaseUrl,
-    version: '1.0.0',
+    version: '1.1.0',
   );
   runApp(const Krkr2App());
 }

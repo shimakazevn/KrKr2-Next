@@ -1,0 +1,126 @@
+name: Build Android candidate
+
+# The app of the game (apps/maitetsu_android), without any data of it. Signed with a key that is made for this one run: whoever gives it on signs it with
+# their own. The first run builds every library and takes long; later ones find them in the cache.
+on:
+  push:
+    branches: [ all-platforms ]
+    paths-ignore: [ '**.md', 'docs/**', 'codemagic.yaml', 'build/build_macos.sh', 'apps/flutter_app/**', 'platforms/switch/**', 'tests/desktop/**' ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# One that has begun goes on to its end, so that the libraries get into the cache
+concurrency:
+  group: android-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  VCPKG_COMMIT: d535fa1cc472c533f1d9a70bc3fd91868c03e773
+  VCPKG_BINARY_SOURCES: clear;files,${{ github.workspace }}/vcpkg-cache,readwrite
+  CCACHE_DIR: ${{ github.workspace }}/ccache
+  CCACHE_MAXSIZE: 600M
+  CCACHE_COMPILERCHECK: content
+  CCACHE_SLOPPINESS: include_file_mtime,include_file_ctime
+  NDK: 29.0.14206865
+
+jobs:
+  android:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install build tools
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -yq ninja-build ccache nasm autoconf automake autoconf-archive libtool libltdl-dev \
+            bison flex gperf gettext python3-venv python3-jinja2 pkg-config
+          echo "JAVA_HOME=$JAVA_HOME_17_X64" >> "$GITHUB_ENV"
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;$NDK" "platforms;android-36" "build-tools;36.0.0" > /dev/null || true
+          test -f "$ANDROID_HOME/ndk/$NDK/build/cmake/android.toolchain.cmake"
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/$NDK" >> "$GITHUB_ENV"
+          echo "VCPKG_ROOT=$PWD/.devtools/vcpkg" >> "$GITHUB_ENV"
+
+      - name: Set up vcpkg
+        run: |
+          git clone -q https://github.com/microsoft/vcpkg.git .devtools/vcpkg
+          git -C .devtools/vcpkg checkout -q "$VCPKG_COMMIT"
+          .devtools/vcpkg/bootstrap-vcpkg.sh -disableMetrics
+          printf '\nset(VCPKG_BUILD_TYPE release)\n' | tee -a vcpkg/triplets/arm64-android.cmake >> .devtools/vcpkg/triplets/x64-linux.cmake
+          mkdir -p vcpkg-cache ccache
+
+      - uses: actions/cache/restore@v4
+        with:
+          path: vcpkg-cache
+          key: vcpkg-android-${{ github.run_id }}
+          restore-keys: vcpkg-android-
+
+      - uses: actions/cache/restore@v4
+        with:
+          path: ccache
+          key: ccache-android-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: ccache-android-
+
+      - name: Build
+        run: |
+          (cd vcpkg-cache && find . -type f | sort) > "$RUNNER_TEMP/libraries.txt"
+          ccache --zero-stats
+          cd apps/maitetsu_android
+          ./gradlew --no-daemon --console=plain assembleRelease
+
+      - name: Look for new libraries
+        id: libraries
+        if: always()
+        run: |
+          ccache --show-stats || true
+          (cd vcpkg-cache && find . -type f | sort) | cmp -s - "$RUNNER_TEMP/libraries.txt" || echo "new=yes" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/cache/save@v4
+        if: always()
+        with:
+          path: ccache
+          key: ccache-android-${{ github.run_id }}-${{ github.run_attempt }}
+
+      - uses: actions/cache/save@v4
+        if: always() && steps.libraries.outputs.new == 'yes'
+        with:
+          path: vcpkg-cache
+          key: vcpkg-android-${{ github.run_id }}
+
+      - name: Check and package
+        run: |
+          set -o pipefail
+          tools="$ANDROID_HOME/build-tools/36.0.0"
+          name=Maitetsu-Android-$(sed -n 1p VERSION)-$(sed -n 2p VERSION)-$(git rev-parse --short=7 HEAD)-ci
+          mkdir -p dist "$RUNNER_TEMP/apk"
+          cp apps/maitetsu_android/app/build/outputs/apk/release/app-release.apk "dist/$name.apk"
+          "$tools/aapt2" dump badging "dist/$name.apk" | grep -E '^(package|minSdk|sdkVersion|targetSdk|native-code|application-debuggable)' | tee dist/badging.txt
+          grep -q "versionCode='$(sed -n 2p VERSION)' versionName='$(sed -n 1p VERSION)'" dist/badging.txt
+          ! grep -q debuggable dist/badging.txt
+          "$tools/zipalign" -c -P 16 4 "dist/$name.apk"
+          "$tools/apksigner" verify --print-certs "dist/$name.apk"
+          unzip -q "dist/$name.apk" -d "$RUNNER_TEMP/apk"
+          ls -l "$RUNNER_TEMP"/apk/lib/arm64-v8a
+          [ ! -e "$RUNNER_TEMP/apk/assets/game" ]
+          engine=$(grep -l engine_get_runtime_api_version "$RUNNER_TEMP"/apk/lib/arm64-v8a/*.so | head -1)
+          python3 tests/check_plugins.py "$engine"
+          share=$(find apps/maitetsu_android/app/.cxx .devtools/vcpkg/installed -type d -path '*arm64-android/share' 2>/dev/null | head -1)
+          python3 tools/notices.py "$share" dist/THIRD_PARTY_NOTICES.txt
+          cp LICENSE VERSION dist/; git rev-parse HEAD > dist/COMMIT
+          echo "Source of this build: https://github.com/$GITHUB_REPOSITORY/tree/$GITHUB_SHA" > dist/SOURCE.txt
+          (cd dist && sha256sum "$name.apk" | tee SHA256SUMS && stat -c '%n %s bytes' "$name.apk")
+
+      - uses: actions/upload-artifact@v4
+        with: { name: maitetsu-android-candidate, path: dist, if-no-files-found: error, retention-days: 14 }
+
+      - name: Collect library build logs
+        if: failure()
+        run: |
+          mkdir -p logs
+          find .devtools/vcpkg/buildtrees -maxdepth 2 -name '*.log' -newer vcpkg.json -size -2M -exec cp {} logs/ \; || true
+
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with: { name: logs-android, path: logs, if-no-files-found: ignore, retention-days: 5 }

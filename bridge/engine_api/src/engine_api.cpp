@@ -292,7 +292,8 @@ void EnsureRuntimeLoggersInitialized() {
 #if defined(KRKR_SWITCH)
     spdlog::set_level(spdlog::level::info); // goes to a file on the SD card, line by line
 #else
-    spdlog::set_level(spdlog::level::debug);
+    // Quiet unless somebody looks for a fault: KRKR2_log=1, on Android setprop debug.krkr2.log 1. Errors, warnings and crashes are always told.
+    spdlog::set_level(PERF_SWITCH("log", 0) ? spdlog::level::debug : spdlog::level::info);
 #endif
     // Flush every log message so crash logs are never lost
     spdlog::flush_on(spdlog::level::debug);

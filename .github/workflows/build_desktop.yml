@@ -112,8 +112,14 @@ jobs:
           sys.exit(result != 0)
           PY
 
+      - name: Licences of what is linked in
+        run: |
+          mkdir -p engine
+          cp out/linux/release/bridge/engine_api/libengine_api.so engine/
+          python3 tools/notices.py out/linux/release/vcpkg_installed/x64-linux/share engine/THIRD_PARTY_NOTICES.txt
+
       - uses: actions/upload-artifact@v4
-        with: { name: engine-linux, path: out/linux/release/bridge/engine_api/libengine_api.so, if-no-files-found: error, retention-days: 5 }
+        with: { name: engine-linux, path: engine, if-no-files-found: error, retention-days: 5 }
 
       - name: Collect library build logs
         if: failure()
@@ -157,6 +163,8 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with: { name: engine-linux, path: parts }
+      - name: Versions, keys and secrets of a release
+        run: python3 tests/test_release.py
       - name: Every plugin is in the engine
         run: python3 tests/check_plugins.py parts/libengine_api.so
       - name: Patch layers and folders, and the rules of the check of the Mac app
@@ -187,6 +195,8 @@ jobs:
           tar -xzf parts/shell.tar.gz && mv bundle "$name"
           install -m 755 parts/libengine_api.so "$name/lib/"
           echo "$GITHUB_SHA" > "$name/COMMIT"
+          cp LICENSE VERSION parts/THIRD_PARTY_NOTICES.txt "$name/"
+          echo "Source of this build: https://github.com/$GITHUB_REPOSITORY/tree/$GITHUB_SHA" > "$name/SOURCE.txt"
           python3 tests/desktop/check_linux.py "$name" | tee dist/dependencies.txt; test "${PIPESTATUS[0]}" = 0
           tar -czf "dist/$name.tar.gz" "$name"
           (cd dist && sha256sum "$name.tar.gz" | tee "$name.tar.gz.sha256" && stat -c '%s bytes' "$name.tar.gz")

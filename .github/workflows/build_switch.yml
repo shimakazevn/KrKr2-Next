@@ -89,6 +89,9 @@ jobs:
           mkdir -p dist
           cp build-switch-engine/platforms/switch/maitetsu_switch.nro dist/
           python3 tests/check_plugins.py dist/maitetsu_switch.nro
+          cp LICENSE VERSION dist/
+          echo "Source of this build: https://github.com/$GITHUB_REPOSITORY/tree/$GITHUB_SHA" > dist/SOURCE.txt
+          python3 tools/notices.py $DEVKITPRO/portlibs/switch/licenses dist/THIRD_PARTY_NOTICES.txt
           cd dist
           [ "$(dd if=maitetsu_switch.nro bs=1 skip=16 count=4 status=none)" = NRO0 ]
           sha256sum maitetsu_switch.nro > SHA256SUMS

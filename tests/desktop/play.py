@@ -95,7 +95,7 @@ def play(script, files=None, touches=(), seconds=20, switches=None, beside=None,
         write(d + "/game/data.xp3", archive({"startup.tjs": (BEFORE + script).encode(), **(files or {})}))
         for n, b in (beside or {}).items():
             write(d + "/game/" + n, b)
-        env = {**os.environ, "HOME": d, "XDG_DATA_HOME": d + "/share", **{"KRKR2_" + k: str(v) for k, v in (switches or {}).items()}}
+        env = {**os.environ, "HOME": d, "XDG_DATA_HOME": d + "/share", **{"KRKR2_" + k: str(v) for k, v in {"log": 1, **(switches or {})}.items()}}
         r = subprocess.run([*under, sys.executable, os.path.abspath(__file__), d + "/game", d + "/app", json.dumps({"touches": list(touches), "seconds": seconds, **plan})],
                            capture_output=True, text=True, errors="replace", timeout=seconds + 60, env=env, cwd=d)
         line = [x for x in r.stdout.splitlines() if x.startswith("ANSWER")]

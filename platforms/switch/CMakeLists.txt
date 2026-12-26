@@ -81,7 +81,7 @@ if(COMMAND nx_generate_nacp AND COMMAND nx_create_nro)
         set(MAITETSU_SWITCH_VERSION "0.1.0-shelltest")
     else()
         set(MAITETSU_SWITCH_NAME "Maitetsu")
-        set(MAITETSU_SWITCH_VERSION "0.1.0")
+        file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/../../VERSION" MAITETSU_SWITCH_VERSION LIMIT_COUNT 1)
     endif()
     nx_generate_nacp(maitetsu_switch.nacp
         NAME "${MAITETSU_SWITCH_NAME}"
