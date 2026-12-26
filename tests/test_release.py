@@ -33,7 +33,7 @@ class Release(unittest.TestCase):
         for part in re.findall(r"\{ \"([\w-]+)\"", re.sub(r"#ifdef MAITETSU_TEST_KEYS.*?#endif", "", config, flags=re.S)):
             self.assertEqual(part, "maitetsu-2026")
         self.assertIn('MAITETSU_TEST_KEYS=${if (engineTest) "ON" else "OFF"}', read("apps/maitetsu_android/app/build.gradle.kts"))
-        for f in ("codemagic.yaml", ".github/workflows/build_desktop.yml", ".github/workflows/build_switch.yml", ".github/workflows/build_android.yml", "build/build_ios.sh", "build/build_macos.sh"):
+        for f in (".github/workflows/build_apple.yml", ".github/workflows/build_desktop.yml", ".github/workflows/build_switch.yml", ".github/workflows/build_android.yml", "build/build_ios.sh", "build/build_macos.sh"):
             self.assertNotIn("TEST_KEYS", read(f), f)
 
     def test_diagnostics_are_off(self):
