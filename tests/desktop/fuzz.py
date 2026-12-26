@@ -32,6 +32,7 @@ from play import LIB  # noqa: E402
 
 U32, U64 = lambda x: struct.pack("<I", x & 0xFFFFFFFF), lambda x: struct.pack("<Q", x & 0xFFFFFFFFFFFFFFFF)
 FILES = {"a.txt": b"text of a\r\n" * 40, "sub/b.txt": b"b" * 3000, "c.bin": bytes(range(256)) * 20}
+KSD_ARRAY1 = b"\x91"       # an array with one thing in it, in saves
 MARK = b"XP3\r\n \n\x1a\x8b\x67\x01"
 
 
@@ -147,6 +148,7 @@ def seeds(kind):
         "tlg": lambda: SAVED.get("tlg5", []) + SAVED.get("tlg6", []),
         "psb": lambda: [psb_tree(), psb_tree(2), psb_tree(1), mdf(psb_tree()), psb_tree(4)],
         "txt": lambda: [text2("text\r\nof lines".encode("utf-16-le")), b"\xfe\xfe\x00\xff\xfe" + "ab\r\nc".encode("utf-16-le"), b"\xfe\xfe\x01\xff\xfe" + "ab\r\nc".encode("utf-16-le"), "\ufeffä\r\nö".encode()],
+        "ksd": lambda: SAVED.get("ksd", []),
         "wav": lambda: tool(".wav", *sound, "OUT"),
         "ogg": lambda: tool(".ogg", *sound, "-c:a", "libvorbis", "OUT"),
         "opus": lambda: tool(".opus", *sound, "-c:a", "libopus", "-ar", "48000", "OUT"),
@@ -154,7 +156,7 @@ def seeds(kind):
     }[kind]()
 
 
-KINDS = ["xp3", "zip", "tar", "7z", "png", "bmp", "jpg", "webp", "avif", "pvr", "amv", "tlg", "psb", "txt", "wav", "ogg", "opus", "mp4"]
+KINDS = ["ksd", "xp3", "zip", "tar", "7z", "png", "bmp", "jpg", "webp", "avif", "pvr", "amv", "tlg", "psb", "txt", "wav", "ogg", "opus", "mp4"]
 SAVED = {}      # pictures that the engine itself has written
 
 
@@ -242,6 +244,12 @@ def known():
     yield "txt: packed text that says 2^40", "txt", text2(b"ab" * 9, plain=1 << 40)
     yield "txt: packed text of an odd size", "txt", text2(b"abc")
     yield "txt: only the mark", "txt", b"\xfe\xfe"
+    k = b"KBAD100\0"
+    yield "ksd: arrays in arrays", "ksd", k + KSD_ARRAY1 * 300000
+    yield "ksd: nothing", "ksd", k
+    for code in range(256):         # every kind of value, and then nothing or only ones
+        yield "ksd: kind %d" % code, "ksd", k + bytes([code])
+        yield "ksd: kind %d and ones" % code, "ksd", k + bytes([code]) + b"\xff" * 9
     w = b"RIFF" + U32(36) + b"WAVEfmt "
     yield "wav: no channels, no rate", "wav", w + U32(16) + struct.pack("<HHIIHH", 1, 0, 0, 0, 0, 0) + b"data" + U32(0)
     yield "wav: 65535 channels of 65535 bits", "wav", w + U32(16) + struct.pack("<HHIIHH", 1, 65535, 44100, 0xFFFFFFFF, 65535, 65535) + b"data" + U32(0xFFFFFFF0) + bytes(99)
@@ -283,6 +291,7 @@ var good = 0; function one(n) { good = 0; var name = System.exePath + "cases/" +
   if (kind == "xp3" || kind == "zip" || kind == "tar" || kind == "7z") {
     for (var i = 0; i < names.count; i++) { var f = name + ">" + names[i]; try { Storages.isExistentStorage(f); } catch(e) {} try { var a = []; a.load(f); good = a.count > 0; } catch(e) {} try { img.loadImages(f); } catch(e) {} } }
   else if (kind == "psb") { seen = 0; try { var p = new PSBFile(); if (p.load(name)) { good = 1; look(p.root, 0); } } catch(e) {} try { var q = new PSBFile(name); look(q.root, 0); } catch(e) {} }
+  else if (kind == "ksd") { try { var x = Scripts.evalStorage(name); good = typeof x == "Object"; } catch(e) {} try { (Dictionary.loadStruct incontextof %[])(name); } catch(e) {} try { [].loadStruct(name); } catch(e) {} }
   else if (kind == "txt") { try { var a = []; a.load(name); good = a.count > 0; } catch(e) {} }
   else if (kind == "wav" || kind == "ogg" || kind == "opus") { var s; try { s = new WaveSoundBuffer(win); s.open(name); good = 1; s.play(); s.stop(); } catch(e) {} if (s !== void) invalidate s; }
   else if (kind == "mp4") { var v; try { v = new VideoOverlay(win); v.mode = vomLayer; v.layer1 = img; v.open(name); good = 1; v.play(); v.stop(); v.close(); } catch(e) {} if (v !== void) invalidate v; }
@@ -375,8 +384,9 @@ def run(cases, good, patience=25):
 def saved_pictures():
     """TLG files that the engine writes itself"""
     from play import play
-    a = play('var m = %[]; base.fillRect(0, 0, 640, 720, 0x80FF2010); base.setImageSize(60, 44); base.saveLayerImage(System.dataPath + "x5.tlg", "tlg5"); base.saveLayerImage(System.dataPath + "x6.tlg", "tlg6"); done();', keep=["x5.tlg", "x6.tlg"])
-    return {"tlg5": [a["kept"][n] for n in ("x5.tlg",) if n in a["kept"]], "tlg6": [a["kept"][n] for n in ("x6.tlg",) if n in a["kept"]]}
+    a = play('var m = %[]; base.fillRect(0, 0, 640, 720, 0x80FF2010); base.setImageSize(60, 44); base.saveLayerImage(System.dataPath + "x5.tlg", "tlg5"); base.saveLayerImage(System.dataPath + "x6.tlg", "tlg6");'
+             '(Dictionary.saveStruct incontextof %[a: 1, b: "text", c: [1, 2, [3, 4.5, void, null], %[d: -70000, e: "x"]], f: 1 << 40])(System.dataPath + "x.ksd", "b"); done();', keep=["x5.tlg", "x6.tlg", "x.ksd"])
+    return {"tlg5": [a["kept"][n] for n in ("x5.tlg",) if n in a["kept"]], "tlg6": [a["kept"][n] for n in ("x6.tlg",) if n in a["kept"]], "ksd": [a["kept"][n] for n in ("x.ksd",) if n in a["kept"]]}
 
 
 def main():
@@ -388,7 +398,7 @@ def main():
     q.add_argument("--part", default="0/1", help="which of how many parts, to run several at a time")
     o = q.parse_args()
     kinds = [k for k in KINDS if not o.only or k in o.only.split(",")]
-    if "tlg" in kinds:
+    if "tlg" in kinds or "ksd" in kinds:
         try:
             SAVED.update(saved_pictures())
         except Exception as e:  # noqa: BLE001

@@ -7,6 +7,7 @@
 */
 //---------------------------------------------------------------------------
 #include "tjsCommHead.h"
+#include <vector>
 
 #include "tjs.h"
 #include "tjsBinarySerializer.h"
@@ -147,8 +148,16 @@ namespace TJS {
     tTJSVariant *tTJSBinarySerializer::ReadBasicType(const tjs_uint8 *buff,
                                                      const tjs_uint size,
                                                      tjs_uint &index) {
-        if(index > size)
-            return nullptr;
+        if(index >= size)
+            TJS_eTJSError(TJSReadError);
+        // Arrays in arrays take one byte each: a small file can hold more of them than the stack does
+        struct Deeper {
+            int &depth;
+            explicit Deeper(int &d) : depth(d) { ++depth; }
+            ~Deeper() { --depth; }
+        } const deeper(Depth);
+        if(Depth > 512)
+            TJS_eTJSError(TJSReadError);
         tjs_uint8 type = buff[index];
         index++;
         switch(type) {
@@ -251,7 +260,7 @@ namespace TJS {
                 if((index + sizeof(tjs_uint16)) > size)
                     TJS_eTJSError(TJSReadError);
                 tjs_uint16 len = Read16(buff, index);
-                if((index + len) > size)
+                if(len > size - index)
                     TJS_eTJSError(TJSReadError);
                 return ReadOctetVarint(buff, len, index);
             }
@@ -259,7 +268,7 @@ namespace TJS {
                 if((index + sizeof(tjs_uint32)) > size)
                     TJS_eTJSError(TJSReadError);
                 tjs_uint32 len = Read32(buff, index);
-                if((index + len) > size)
+                if(len > size - index)
                     TJS_eTJSError(TJSReadError);
                 return ReadOctetVarint(buff, len, index);
             }
@@ -328,8 +337,8 @@ namespace TJS {
                                                  const tjs_uint size,
                                                  const tjs_uint count,
                                                  tjs_uint &index) {
-        if(index > size)
-            return nullptr;
+        if(index > size || count > size - index) // each takes a byte at least
+            TJS_eTJSError(TJSReadError);
 
         tTJSArrayObject *array = CreateArray(count);
         for(tjs_uint i = 0; i < count; i++) {
@@ -346,11 +355,13 @@ namespace TJS {
                                                       const tjs_uint size,
                                                       const tjs_uint count,
                                                       tjs_uint &index) {
-        if(index > size)
-            return nullptr;
+        if(index > size || count > (size - index) / 2) // a name and a value
+            TJS_eTJSError(TJSReadError);
 
         tTJSDictionaryObject *dic = CreateDictionary(count);
         for(tjs_uint i = 0; i < count; i++) {
+            if(index >= size)
+                TJS_eTJSError(TJSReadError);
             tjs_uint8 type = buff[index];
             index++;
             // 最初に文字を読む
@@ -411,14 +422,12 @@ namespace TJS {
     tTJSVariant *tTJSBinarySerializer::Read(tTJSBinaryStream *stream) {
         tjs_uint64 pos = stream->GetPosition();
         auto size = (tjs_uint)(stream->GetSize() - pos);
-        auto *buffstart = new tjs_uint8[size];
-        if(size != stream->Read(buffstart, size)) {
+        std::vector<tjs_uint8> buff(size);
+        if(size == 0 || size != stream->Read(buff.data(), size)) {
             TJS_eTJSError(TJSReadError);
         }
         tjs_uint index = 0;
-        tTJSVariant *ret = ReadBasicType(buffstart, size, index);
-        delete[] buffstart;
-        return ret;
+        return ReadBasicType(buff.data(), size, index);
     }
 
 } // namespace TJS

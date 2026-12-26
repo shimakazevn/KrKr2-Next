@@ -493,6 +493,7 @@ namespace TJS {
         class tTJSDictionaryObject *RootDictionary;
 
         class tTJSArrayObject *RootArray;
+        int Depth = 0; // arrays and dictionaries around the value that is read
 
         class tTJSDictionaryObject *CreateDictionary(tjs_uint count);
 

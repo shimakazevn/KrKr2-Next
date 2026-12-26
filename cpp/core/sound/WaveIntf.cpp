@@ -662,6 +662,9 @@ tTVPWaveDecoder *tTVPWDC_RIFFWave::Create(const ttstr &storagename,
                 return nullptr;
         }
 
+        if(format.Channels == 0 || format.SamplesPerSec == 0)
+            return nullptr; // both are divided by
+
         if((tjs_int)block_align !=
            (tjs_int)(format.BytesPerSample * format.Channels))
             return nullptr; // invalid align
