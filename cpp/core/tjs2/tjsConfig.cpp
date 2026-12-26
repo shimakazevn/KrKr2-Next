@@ -251,9 +251,8 @@ namespace TJS {
     //---------------------------------------------------------------------------
     void TJS_strcpy_maxlen(tjs_char *d, const tjs_char *s, size_t len) {
         tjs_char ch;
-        len++;
-        while((ch = *s) != 0 && --len)
-            *(d++) = ch, s++;
+        while(len && (ch = *s) != 0) // the length first: nothing need lie behind it
+            *(d++) = ch, s++, len--;
         *d = 0;
     }
 

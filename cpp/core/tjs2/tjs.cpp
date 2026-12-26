@@ -9,6 +9,7 @@
 // "tTJS" script language API class implementation
 //---------------------------------------------------------------------------
 
+#include <algorithm>
 #include "tjsCommHead.h"
 
 #include <map>
@@ -522,7 +523,6 @@ namespace TJS {
     bool tTJS::LoadByteCode(class tTJSBinaryStream *stream, tTJSVariant *result,
                             iTJSDispatch2 *context, const tjs_char *name) {
         bool ret = false;
-        tjs_uint8 *buff = nullptr;
         try {
             tjs_uint64 streamlen = stream->GetSize();
             if(streamlen >= tTJSScriptBlock::BYTECODE_FILE_TAG_SIZE) {
@@ -530,9 +530,8 @@ namespace TJS {
                 stream->Read(header, tTJSScriptBlock::BYTECODE_FILE_TAG_SIZE);
                 if(tTJSByteCodeLoader::IsTJS2ByteCode(header)) {
                     stream->Seek(0, TJS_BS_SEEK_SET);
-                    buff = new tjs_uint8[static_cast<unsigned int>(streamlen)];
-                    stream->Read(buff, static_cast<tjs_uint>(streamlen));
-                    LoadByteCode(buff, static_cast<size_t>(streamlen), result,
+                    const auto buff = stream->ReadAll(streamlen);
+                    LoadByteCode(buff.data(), buff.size(), result,
                                  context, name);
                     ret = true;
                 } else {
@@ -551,10 +550,8 @@ namespace TJS {
                 }
             }
         } catch(...) {
-            delete[] buff;
             throw;
         }
-        delete[] buff;
         return ret;
     }
 
@@ -676,6 +673,18 @@ namespace TJS {
         if(Read(buffer, read_size) != read_size) {
             TJS_eTJSError(TVPGetMessageByLocale("err_read_error"));
         }
+    }
+
+    //---------------------------------------------------------------------------
+    std::vector<tjs_uint8> tTJSBinaryStream::ReadAll(tjs_uint64 size) {
+        std::vector<tjs_uint8> all;
+        while(all.size() < size) {
+            const size_t have = all.size();
+            const auto more = static_cast<tjs_uint>(std::min<tjs_uint64>(size - have, std::min<tjs_uint64>(std::max<tjs_uint64>(have, 4 << 20), 256 << 20)));
+            all.resize(have + more);
+            ReadBuffer(all.data() + have, more);
+        }
+        return all;
     }
 
     //---------------------------------------------------------------------------

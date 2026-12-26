@@ -13,11 +13,7 @@ namespace PSB {
             return false;
         }
 
-        auto fdId = objects->find("id");
-        if(fdId == objects->end())
-            return false;
-        std::string id =
-            std::dynamic_pointer_cast<PSBString>(fdId->second)->value;
+        const std::string id = textOf(*objects, "id");
 
         return id == "archive" ||
             (id == "scenario" && objects->find("file_info") != objects->end());

@@ -1048,6 +1048,14 @@ namespace PSB {
         readResource(res, stream, extraChunkOffsets, extraChunkLengths, _header.offsetExtraChunkData);
     }
 
+    std::string textOf(const PSBDictionary &dictionary, const std::string &key) {
+        const auto found = dictionary.find(key);
+        if(found == dictionary.end())
+            return {};
+        const auto text = std::dynamic_pointer_cast<PSBString>(found->second);
+        return text ? text->value : std::string();
+    }
+
     void PSBFile::afterLoad() {
         constexpr auto intMax = static_cast<std::uint32_t>(INT_MAX);
         std::sort(strings.begin(), strings.end(),

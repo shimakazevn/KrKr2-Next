@@ -53,7 +53,7 @@ namespace PSB {
                     int layerId = 0;
                     if(auto sLayerId = dynamic_cast<PSBString *>(
                            (*dic)["layer_id"].get())) {
-                        layerId = std::stoi(sLayerId->value);
+                        layerId = static_cast<int>(std::strtol(sLayerId->value.c_str(), nullptr, 10)); // no error for what is no number
                     } else if(auto nLayerId = dynamic_cast<PSBNumber *>(
                                   (*dic)["layer_id"].get())) {
                         layerId = static_cast<int>(*nLayerId);

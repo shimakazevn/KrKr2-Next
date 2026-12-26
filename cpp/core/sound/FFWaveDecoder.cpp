@@ -1,3 +1,4 @@
+#include <algorithm>
 #include "FFWaveDecoder.h"
 #include "WaveIntf.h"
 #include "StorageIntf.h"
@@ -92,7 +93,11 @@ public:
 
 static int AVReadFunc(void *opaque, uint8_t *buf, int buf_size) {
     TJS::tTJSBinaryStream *stream = (TJS::tTJSBinaryStream *)opaque;
-    return stream->Read(buf, buf_size);
+    try {
+        return stream->Read(buf, buf_size);
+    } catch(...) { // no exception through a library in C
+        return AVERROR(EIO);
+    }
 }
 
 static int64_t AVSeekFunc(void *opaque, int64_t offset, int whence) {
@@ -180,6 +185,9 @@ bool FFWaveDecoder::Render(void *buf, tjs_uint bufsamplelen,
             if(decoded_samples < 0) {
                 break;
             }
+            // Room was made for the format of the beginning; a file may go on in another one
+            if(KRKR_CHANNELS(frame) != Format.Channels || frame->format != AVFmt)
+                break;
             audio_buf_samples = decoded_samples;
             audio_buf_index = 0;
         }
@@ -228,6 +236,7 @@ bool FFWaveDecoder::SetPosition(tjs_uint64 samplepos) {
         }
     }
     int64_t seek_temp = seek_target - Packet.duration;
+    int64_t step = std::max<int64_t>(Packet.duration, 1);
     for(;;) {
         if(seek_temp < 0)
             seek_temp = 0;
@@ -242,8 +251,9 @@ bool FFWaveDecoder::SetPosition(tjs_uint64 samplepos) {
             av_free_packet(&Packet);
         if(!ReadPacket())
             return false;
-        if(seek_target < Packet.dts) {
-            seek_temp -= Packet.duration;
+        if(seek_target < Packet.dts && seek_temp > 0) { // there is nothing before the beginning
+            seek_temp -= step;
+            step *= 2;
             continue;
         }
         pkt_temp = Packet;
@@ -438,6 +448,10 @@ int FFWaveDecoder::audio_decode_frame() {
             if(len1 < 0) {
                 /* if error, we skip the frame */
                 pkt_temp.size = 0;
+                break;
+            }
+            if(len1 == 0 && !got_frame) { // it would say the same again
+                pkt_temp.stream_index = -1;
                 break;
             }
             pkt_temp.dts = pkt_temp.pts = AV_NOPTS_VALUE;

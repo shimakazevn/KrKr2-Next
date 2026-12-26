@@ -292,6 +292,9 @@ namespace TJS {
 
         void ReadBuffer(void *buffer, tjs_uint read_size);
 
+        // That many bytes from here on. The size is often only what a file says of itself, so memory is taken as the bytes come.
+        std::vector<tjs_uint8> ReadAll(tjs_uint64 size);
+
         void WriteBuffer(const void *buffer, tjs_uint write_size);
 
         tjs_uint64 ReadI64LE();

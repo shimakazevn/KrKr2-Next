@@ -85,7 +85,11 @@ private:
         VorbisWaveDecoder *decoder = (VorbisWaveDecoder *)datasource;
         if(!decoder->InputStream)
             return 0;
-        return decoder->InputStream->Read(ptr, size * nmemb) / size;
+        try {
+            return size ? decoder->InputStream->Read(ptr, size * nmemb) / size : 0;
+        } catch(...) { // no exception through a library in C
+            return 0;
+        }
     }
 
     int static seek_func(void *datasource, ogg_int64_t offset, int whence) {
@@ -161,13 +165,15 @@ bool VorbisWaveDecoder::Render(void *buf, tjs_uint bufsamplelen,
                 int current_section;
                 samples =
                     ov_read_float(&InputFile, &pcm, remain, &current_section);
+                if(samples > 0 && ov_info(&InputFile, -1)->channels != static_cast<int>(Format.Channels))
+                    samples = 0; // it goes on with other channels than room was made for
                 for(int j = 0; j < samples; j++)
                     for(int i = 0; i < Format.Channels; i++) {
                         *p++ = pcm[i][j];
                     }
-            } while(samples < 0); // ov_read would return a negative number
+            } while(samples == OV_HOLE); // a piece is missing: on with the next. Other errors come again and again.
             // if the decoding is not ready
-            if(samples == 0)
+            if(samples <= 0)
                 break;
             pos += samples;
             remain -= samples;
@@ -181,9 +187,9 @@ bool VorbisWaveDecoder::Render(void *buf, tjs_uint bufsamplelen,
                 res = ov_read(&InputFile, ((char *)buf + pos), remain, 0,
                               pcmsize, 1,
                               &CurrentSection); // decode via ov_read
-            } while(res < 0); // ov_read would return a negative number
+            } while(res == OV_HOLE);
             // if the decoding is not ready
-            if(res == 0)
+            if(res <= 0)
                 break;
             pos += res;
             remain -= res;
@@ -326,7 +332,11 @@ private:
         OpusWaveDecoder *decoder = (OpusWaveDecoder *)datasource;
         if(!decoder->InputStream)
             return -1;
-        return decoder->InputStream->Read(ptr, size);
+        try {
+            return decoder->InputStream->Read(ptr, size);
+        } catch(...) { // no exception through a library in C
+            return -1;
+        }
     }
 
     int static seek_func(void *datasource, opus_int64 offset, int whence) {
@@ -371,7 +381,16 @@ private:
 
 public:
     OpusWaveDecoder() :
-        InputFile(nullptr), InputStream(nullptr), Buffer(nullptr) {}
+        InputFile(nullptr), InputStream(nullptr), Buffer(nullptr), pBuffer(nullptr), BufferRemain(0) {}
+
+    // Samples of the next piece; not above 0 at the end, after an error, and where the file goes on with other channels than room was made for
+    int Decode(opus_int16 *to, int values) {
+        int res;
+        do
+            res = op_read(InputFile, to, values, nullptr);
+        while(res == OP_HOLE); // a piece is missing: on with the next
+        return res > 0 && op_channel_count(InputFile, -1) != static_cast<int>(Format.Channels) ? 0 : res;
+    }
 
     ~OpusWaveDecoder() override {
         if(InputFile) {
@@ -414,18 +433,16 @@ public:
             if(pBuffer) {
                 res = BufferRead(buf, remain);
             } else if(remain >= 5760) {
-                res = op_read(InputFile, buf, remain * Format.Channels,
-                              nullptr); // decode via ov_read
+                res = Decode(buf, remain * Format.Channels);
             } else {
-                res =
-                    op_read(InputFile, Buffer, 5760 * Format.Channels, nullptr);
+                res = Decode(Buffer, 5760 * Format.Channels);
                 if(res > remain) {
                     memcpy(buf, Buffer,
                            remain * Format.Channels * sizeof(opus_int16));
                     BufferRemain = res - remain;
                     pBuffer = Buffer + remain * Format.Channels;
                     res = remain;
-                } else {
+                } else if(res > 0) {
                     memcpy(buf, Buffer,
                            res * Format.Channels * sizeof(opus_int16));
                 }

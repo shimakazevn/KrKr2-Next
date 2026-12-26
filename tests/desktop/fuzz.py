@@ -7,6 +7,7 @@ a file, the engine has to refuse it or show something: no crash, no memory that 
 library that was built with AddressSanitizer (job sanitize in .github/workflows/build_desktop.yml) reads and writes past the end are seen, too. A case that ends
 the engine is told with the place, and the rest goes on in a new one."""
 import argparse
+import base64
 import json
 import lzma  # noqa: F401  python has to have it for some of the archives
 import os
@@ -244,6 +245,8 @@ def known():
     yield "txt: packed text that says 2^40", "txt", text2(b"ab" * 9, plain=1 << 40)
     yield "txt: packed text of an odd size", "txt", text2(b"abc")
     yield "txt: only the mark", "txt", b"\xfe\xfe"
+    with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "opus_that_hung.txt")) as f:
+        yield "opus: one that hung", "opus", base64.b85decode(f.read().replace("\n", ""))     # a tone, one byte of it changed
     k = b"KBAD100\0"
     yield "ksd: arrays in arrays", "ksd", k + KSD_ARRAY1 * 300000
     yield "ksd: nothing", "ksd", k
@@ -289,7 +292,7 @@ function look(v, deep) { if (seen++ > 400 || deep > 12 || typeof v != "Object") 
   var k = ["layers", "width", "text", "name", "list", "left", "data"]; for (var i = 0; i < k.count; i++) { try { look(v[k[i]], deep + 1); } catch(e) {} } }
 var good = 0; function one(n) { good = 0; var name = System.exePath + "cases/" + n, kind = n.substr(6);
   if (kind == "xp3" || kind == "zip" || kind == "tar" || kind == "7z") {
-    for (var i = 0; i < names.count; i++) { var f = name + ">" + names[i]; try { Storages.isExistentStorage(f); } catch(e) {} try { var a = []; a.load(f); good = a.count > 0; } catch(e) {} try { img.loadImages(f); } catch(e) {} } }
+    for (var i = 0; i < names.count; i++) { var f = name + ">" + names[i]; try { Storages.isExistentStorage(f); } catch(e) {} try { var a = []; a.load(f); if (a.count > 0) good = 1; } catch(e) {} try { img.loadImages(f); } catch(e) {} } }
   else if (kind == "psb") { seen = 0; try { var p = new PSBFile(); if (p.load(name)) { good = 1; look(p.root, 0); } } catch(e) {} try { var q = new PSBFile(name); look(q.root, 0); } catch(e) {} }
   else if (kind == "ksd") { try { var x = Scripts.evalStorage(name); good = typeof x == "Object"; } catch(e) {} try { (Dictionary.loadStruct incontextof %%[])(name); } catch(e) {} try { [].loadStruct(name); } catch(e) {} }
   else if (kind == "txt") { try { var a = []; a.load(name); good = a.count > 0; } catch(e) {} }
@@ -365,6 +368,8 @@ def run(cases, good, patience=25):
                 time.sleep(0.05)
                 if time.monotonic() - moved[0] > (patience if last[0] >= start else 90):
                     kept = True
+                    who = subprocess.run("%s gdb -p %d -batch -ex 'thread apply all bt 16'" % ("sudo -n" if shutil.which("sudo") else "", p.pid), shell=True, capture_output=True, text=True, errors="replace").stdout if shutil.which("gdb") else ""
+                    tail += [x for x in who.splitlines() if x.startswith(("#", "Thread"))]
                     break
             p.kill()
             p.wait()
@@ -376,8 +381,12 @@ def run(cases, good, patience=25):
             text = "\n".join(tail)
             if "xception in" in text and "AddressSanitizer" not in text:
                 raise AssertionError("the script of this test is wrong\n" + text[-2500:])
+            if kept:            # where it was
+                bad.append((last[0], "does not come back in %d s: %s" % (patience, " < ".join(re.findall(r"in (\w+Decoder::\w+|TJS::\w+::\w+|av\w+|op_\w+|ov_\w+)", text)[:4])), text[-9000:]))
+                start = last[0] + 1
+                continue
             head = next((i for i, x in enumerate(tail) if "AddressSanitizer" in x or "terminate called" in x or "FATAL SIGNAL" in x), max(0, len(tail) - 60))
-            bad.append((last[0], "does not come back in %d s" % patience if kept else place(text), "\n".join(tail[max(0, head - 8):head + 70])))
+            bad.append((last[0], place(text), "\n".join(tail[max(0, head - 8):head + 70])))
             start = last[0] + 1
     return bad
 

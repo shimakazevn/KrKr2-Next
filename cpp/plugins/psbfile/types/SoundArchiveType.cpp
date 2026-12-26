@@ -15,10 +15,7 @@ namespace PSB {
             return false;
         }
 
-        auto fdId = objects->find("id");
-        auto str = std::dynamic_pointer_cast<PSBString>(fdId->second);
-        return fdId != objects->end() && str != nullptr &&
-            str->value == "sound_archive";
+        return textOf(*objects, "id") == "sound_archive";
     }
 
     std::vector<std::unique_ptr<IResourceMetadata>>

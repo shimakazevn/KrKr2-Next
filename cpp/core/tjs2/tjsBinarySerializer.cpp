@@ -421,11 +421,10 @@ namespace TJS {
 
     tTJSVariant *tTJSBinarySerializer::Read(tTJSBinaryStream *stream) {
         tjs_uint64 pos = stream->GetPosition();
-        auto size = (tjs_uint)(stream->GetSize() - pos);
-        std::vector<tjs_uint8> buff(size);
-        if(size == 0 || size != stream->Read(buff.data(), size)) {
+        const std::vector<tjs_uint8> buff = stream->ReadAll(stream->GetSize() - pos);
+        if(buff.empty() || buff.size() > 0x7FFFFFFF)
             TJS_eTJSError(TJSReadError);
-        }
+        const auto size = static_cast<tjs_uint>(buff.size());
         tjs_uint index = 0;
         return ReadBasicType(buff.data(), size, index);
     }

@@ -144,8 +144,7 @@ public:
         _stream->SetPosition(ofs);
 
         size_t size = total - ofs;
-        std::vector<std::uint8_t> raw(size);
-        _stream->ReadBuffer(raw.data(), size);
+        std::vector<std::uint8_t> raw = _stream->ReadAll(size);
 
         // ---------- 检查是否加密/压缩 ----------
         if(size >= 3 && raw[0] == 0xFE && raw[1] == 0xFE) {

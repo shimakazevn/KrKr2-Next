@@ -467,7 +467,8 @@ namespace TJS {
             index += len;
             auto *var = new tTJSVariant();
             *var = oct;
-            oct->Release();
+            if(oct) // there is none for no bytes
+                oct->Release();
             return var;
         }
 

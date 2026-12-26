@@ -370,6 +370,10 @@ namespace PSB {
         virtual void fill(PSBList &list, std::uint32_t pos) = 0;
     };
 
+    class PSBDictionary;
+    // The text that a dictionary has under that name; empty if it has none, or something else
+    std::string textOf(const PSBDictionary &dictionary, const std::string &key);
+
     class PSBDictionary : public IPSBCollection {
         using Map = std::unordered_map<K, V>;
 
