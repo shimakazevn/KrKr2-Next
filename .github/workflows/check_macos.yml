@@ -1,0 +1,73 @@
+name: Check macOS
+
+# The steps of macos-release in codemagic.yaml, word for word, on a Mac whose log can be read here. It runs only when this file or what decides over
+# the libraries of the Mac app changes: free Mac runners are few. Homebrew gets what an open configure would pick up, so that it shows.
+on:
+  push:
+    branches: [ all-platforms ]
+    paths: [ '.github/workflows/check_macos.yml', 'build/build_macos.sh', 'tests/desktop/check_macos.py', 'vcpkg/ports/**', 'vcpkg.json', 'codemagic.yaml' ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: macos-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  VCPKG_COMMIT: d535fa1cc472c533f1d9a70bc3fd91868c03e773
+  FLUTTER_VERSION: 3.44.7
+  JOBS: 4
+  HOMEBREW_NO_AUTO_UPDATE: 1
+  HOMEBREW_NO_INSTALL_CLEANUP: 1
+  HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK: 1
+
+jobs:
+  macos:
+    runs-on: macos-15
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+      - name: Prepare
+        run: |
+          sudo xcode-select -s /Applications/Xcode_16.4.app
+          brew install --formula libxcb sdl2 libb2
+          git clone -q --depth 1 -b "$FLUTTER_VERSION" https://github.com/flutter/flutter.git "$RUNNER_TEMP/flutter"
+          echo "$RUNNER_TEMP/flutter/bin" >> "$GITHUB_PATH"
+          echo "CM_BUILD_DIR=$GITHUB_WORKSPACE" >> "$GITHUB_ENV"
+          python3 -m venv "$RUNNER_TEMP/py" && "$RUNNER_TEMP/py/bin/pip" -q install pyyaml
+          "$RUNNER_TEMP/py/bin/python" - <<'PY'
+          import os, yaml
+          for s in yaml.safe_load(open("codemagic.yaml"))["workflows"]["macos-release"]["scripts"]:
+              with open(os.path.join(os.environ["RUNNER_TEMP"], s["name"].replace(" ", "_") + ".sh"), "w") as f:
+                  f.write(s["script"])
+              print(s["name"])
+          PY
+      - uses: actions/cache/restore@v4
+        with: { path: "vcpkg-cache\nccache", key: "macos-${{ github.run_id }}", restore-keys: macos- }
+      - name: Install build tools
+        run: CM_ENV="$GITHUB_ENV" bash -e "$RUNNER_TEMP/Install_build_tools.sh"
+      - name: Set up vcpkg
+        run: CM_ENV="$GITHUB_ENV" bash -e "$RUNNER_TEMP/Set_up_vcpkg.sh"
+      - name: Build macOS app
+        run: bash -e "$RUNNER_TEMP/Build_macOS_app.sh" > build.log 2>&1 || { grep -nE 'error|WRONG|FAILED|BUILD_FAILED' build.log | tail -40; tail -60 build.log; exit 1; }
+      - uses: actions/cache/save@v4
+        if: always()
+        with: { path: "vcpkg-cache\nccache", key: "macos-${{ github.run_id }}" }
+      - name: Package and check the app
+        run: bash -e "$RUNNER_TEMP/Package_and_check_the_app.sh"
+      - name: Check what the app loads
+        run: bash -e "$RUNNER_TEMP/Check_what_the_app_loads.sh"
+      - name: Where XCB is named
+        if: always()
+        run: |
+          grep -rlE 'xcb|/opt/homebrew/(lib|opt|Cellar)' out/macos/release/build.ninja out/macos/release/vcpkg_installed/arm64-osx --include=build.ninja --include='*.pc' --include='*.cmake' | head -40 || true
+          grep -nE '^#define CONFIG_(LIBXCB|LIBXCB_SHM|SDL2|XLIB|LZMA) ' .devtools/vcpkg/buildtrees/ffmpeg/*/config.h || true
+          for f in $(find "apps/flutter_app/build/macos/Build/Products/Release/KrKr2 Next.app" -type f -perm +111 -print0 | tr ' ' '?' | tr '\0' ' '); do otool -l $f 2>/dev/null | grep -E 'xcb|homebrew' | sed "s|^|$f: |"; done || true
+      - name: Start the app and play
+        if: success() || failure()
+        run: bash -e "$RUNNER_TEMP/Start_the_app_and_play.sh"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: macos-check, path: "dist\nbuild.log", if-no-files-found: ignore, retention-days: 14 }
