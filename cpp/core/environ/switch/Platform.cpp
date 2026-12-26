@@ -19,6 +19,7 @@
 #include "StorageImpl.h"
 #include "EventIntf.h"
 #include "SysInitImpl.h"
+#include "DataFolder.h"
 #include "GapClock.h"
 #include "krkr_egl_context.h"
 #include <spdlog/spdlog.h>
@@ -85,6 +86,10 @@ void TVPExitApplication(int code) {
     if(TVPHostSuppressProcessExit)
         return;
     std::exit(code);
+}
+
+std::vector<std::string> TVPGetAppStoragePath() {
+    return { DataFolder::active() ? DataFolder::data() : "/Maitetsu" };
 }
 
 bool TVPDeleteFile(const std::string &filename) {
