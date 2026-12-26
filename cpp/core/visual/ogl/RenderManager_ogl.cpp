@@ -1,4 +1,7 @@
 #include "../PerfSwitch.h"
+#if defined(__APPLE__)
+#include <TargetConditionals.h>
+#endif
 #include "krkr_texture2d.h"
 #include "krkr_gl.h"
 #include "ogl_common.h"
@@ -105,6 +108,9 @@ static bool GL_CHECK_unpack_subimage;
 static bool GL_CHECK_shader_framebuffer_fetch;
 static bool TVPFramebufferFetchESSL3 = false;
 static bool TVPTestFramebufferFetchESSL3();
+#if !defined(__ANDROID__) && !(defined(__APPLE__) && TARGET_OS_IPHONE)
+static bool TVPTestFramebufferFetchDraws();
+#endif
 
 bool TVPCheckGLExtension(const std::string &extname) {
     return sTVPGLExtensions.find(extname) != sTVPGLExtensions.end();
@@ -228,6 +234,10 @@ static void TVPInitGLExtensionFunc() {
     if(GL_CHECK_shader_framebuffer_fetch && TVPFramebufferFetchESSL3 &&
        !TVPTestFramebufferFetchESSL3())
         GL_CHECK_shader_framebuffer_fetch = false;
+#if !defined(__ANDROID__) && !(defined(__APPLE__) && TARGET_OS_IPHONE)
+    if(GL_CHECK_shader_framebuffer_fetch && !(PERF_SWITCH("fetch", 1) && TVPTestFramebufferFetchDraws()))
+        GL_CHECK_shader_framebuffer_fetch = false;
+#endif
     spdlog::info("framebuffer fetch: {}{}", GL_CHECK_shader_framebuffer_fetch,
                  TVPFramebufferFetchESSL3 ? " (ESSL 3.00)" : "");
 
@@ -2295,6 +2305,87 @@ public:
 };
 std::vector<GLenum> tTVPOGLRenderMethod_Script::m_cachedSahder;
 
+static const char *const FramebufferFetchPrefix =
+    "#if defined(GL_ARM_shader_framebuffer_fetch)"
+    "\n"
+    "#extension GL_ARM_shader_framebuffer_fetch : require"
+    "\n"
+    "#define gl_LastFragColor gl_LastFragColorARM"
+    "\n"
+    "#elif defined(GL_EXT_shader_framebuffer_fetch)"
+    "\n"
+    "#extension GL_EXT_shader_framebuffer_fetch : require"
+    "\n"
+    "#define gl_LastFragColor gl_LastFragData[0]"
+    "\n"
+    "#elif defined(GL_NV_shader_framebuffer_fetch)"
+    "\n"
+    "#extension GL_NV_shader_framebuffer_fetch : require"
+    "\n"
+    "#else"
+    "\n"
+    "#error noy any framebuffer fetch extension available"
+    "\n"
+    "#endif"
+    "\n";
+
+#if !defined(__ANDROID__) && !(defined(__APPLE__) && TARGET_OS_IPHONE)
+// Some drivers of computers say that they know framebuffer fetch and then draw nothing with it: Mesa below ANGLE does. So it is tried, two draws one upon the other.
+static bool TVPTestFramebufferFetchDraws() {
+    GLint before = 0, view[4] = {};
+    glGetIntegerv(GL_FRAMEBUFFER_BINDING, &before);
+    glGetIntegerv(GL_VIEWPORT, view);
+    GLuint textures[2] = {}, fbo = 0;
+    unsigned char got[4] = {};
+    bool right = false;
+    try {
+        tTVPOGLRenderMethod_Script method;
+        method.init("void main() {\n"
+                    "    vec4 s = texture2D(tex0, v_texCoord0);\n"
+                    "    vec4 d = gl_LastFragColor;\n"
+                    "    gl_FragColor = vec4(d.gbr, d.a) * 0.5 + s * 0.25;\n"
+                    "}",
+                    1, FramebufferFetchPrefix);
+        const std::vector<unsigned char> white(16 * 16 * 4, 255);
+        glGenTextures(2, textures);
+        for(GLuint t : textures) {
+            krkr::gl::BindTexture2D(t);
+            glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+            glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 16, 16, 0, GL_RGBA, GL_UNSIGNED_BYTE, white.data());
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        }
+        glGenFramebuffers(1, &fbo);
+        glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, textures[1], 0);
+        glViewport(0, 0, 16, 16);
+        glClearColor(0.2f, 0.4f, 0.6f, 0.8f);
+        glClear(GL_COLOR_BUFFER_BIT);
+        static const GLfloat corners[12] = { -1, -1, 1, -1, -1, 1, 1, -1, -1, 1, 1, 1 };
+        method.Apply();
+        krkr::gl::BindTexture2D(textures[0]);
+        krkr::gl::EnableVertexAttribs(1 << method.GetPosAttr() | 1 << method.GetTexCoordAttr(0));
+        glVertexAttribPointer(method.GetPosAttr(), 2, GL_FLOAT, GL_FALSE, 0, corners);
+        glVertexAttribPointer(method.GetTexCoordAttr(0), 2, GL_FLOAT, GL_FALSE, 0, corners);
+        for(int i = 0; i < 2; ++i) glDrawArrays(GL_TRIANGLES, 0, 6);
+        glPixelStorei(GL_PACK_ALIGNMENT, 4);
+        glReadPixels(8, 8, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, got);
+        const int want[4] = { 134, 108, 121, 147 }; // (0.2, 0.4, 0.6, 0.8), twice through the shader
+        right = glGetError() == GL_NO_ERROR;
+        for(int i = 0; i < 4; ++i) right = right && std::abs(got[i] - want[i]) <= 3;
+    } catch(eTJSError &e) {
+        spdlog::warn("framebuffer fetch: {}", e.GetMessage().AsStdString());
+    }
+    if(!right) spdlog::warn("this driver offers framebuffer fetch, but draws {},{},{},{} with it and not 134,108,121,147: the target is copied instead", got[0], got[1], got[2], got[3]);
+    glBindFramebuffer(GL_FRAMEBUFFER, before);
+    glViewport(view[0], view[1], view[2], view[3]);
+    glDeleteFramebuffers(1, &fbo);
+    for(GLuint t : textures) krkr::gl::DeleteTexture(t);
+    while(glGetError() != GL_NO_ERROR) {}
+    return right;
+}
+#endif
+
 // Without fetch the engine copies the target instead, which is slower but works.
 static bool TVPTestFramebufferFetchESSL3() {
     try {
@@ -2676,29 +2767,7 @@ static const char *_glExtensions = nullptr;
 // static bool _duplicateTargetTexture = true;
 class TVPRenderManager_OpenGL : public iTVPRenderManager {
 protected:
-    const char *const common_shader_framebuffer_fetch_prefix =
-        "#if defined(GL_ARM_shader_framebuffer_fetch)"
-        "\n"
-        "#extension GL_ARM_shader_framebuffer_fetch : require"
-        "\n"
-        "#define gl_LastFragColor gl_LastFragColorARM"
-        "\n"
-        "#elif defined(GL_EXT_shader_framebuffer_fetch)"
-        "\n"
-        "#extension GL_EXT_shader_framebuffer_fetch : require"
-        "\n"
-        "#define gl_LastFragColor gl_LastFragData[0]"
-        "\n"
-        "#elif defined(GL_NV_shader_framebuffer_fetch)"
-        "\n"
-        "#extension GL_NV_shader_framebuffer_fetch : require"
-        "\n"
-        "#else"
-        "\n"
-        "#error noy any framebuffer fetch extension available"
-        "\n"
-        "#endif"
-        "\n";
+    const char *const common_shader_framebuffer_fetch_prefix = FramebufferFetchPrefix;
 
     // A script that reads the target as its last texture, at the place that it draws to: where the graphics card can tell what lies there, nothing has to be
     // copied for it. Each copy took two passes more. nullptr: not here, or the script reads it in another way.
