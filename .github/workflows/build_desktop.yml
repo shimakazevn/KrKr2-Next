@@ -282,7 +282,7 @@ jobs:
           key: asan-linux-${{ github.run_id }}-${{ github.run_attempt }}
       - name: Damaged files
         run: |
-          export KRKR_ENGINE_LIB="$PWD/out/linux/release/bridge/engine_api/libengine_api.so" KRKR_ASAN="$(gcc -print-file-name=libasan.so)"
+          export KRKR_ENGINE_LIB="$PWD/out/linux/release/bridge/engine_api/libengine_api.so" KRKR_ASAN="$(gcc -print-file-name=libasan.so) $(g++ -print-file-name=libstdc++.so.6)"   # without the second it finds no way to throw
           mkdir -p fuzz; failed=0
           for part in 0 1 2 3; do
             xvfb-run -a python3 tests/desktop/fuzz.py --count 160 --seed "${{ github.run_number }}" --part $part/4 --out fuzz > fuzz/part$part.txt 2>&1 &
@@ -293,7 +293,7 @@ jobs:
       - name: Rough handling
         if: always()
         run: |
-          export KRKR_ENGINE_LIB="$PWD/out/linux/release/bridge/engine_api/libengine_api.so" KRKR_ASAN="$(gcc -print-file-name=libasan.so)"
+          export KRKR_ENGINE_LIB="$PWD/out/linux/release/bridge/engine_api/libengine_api.so" KRKR_ASAN="$(gcc -print-file-name=libasan.so) $(g++ -print-file-name=libstdc++.so.6)"   # without the second it finds no way to throw
           xvfb-run -a python3 tests/desktop/test_play.py Rough Text Work.test_a_save_that_fails_is_told_and_leaves_the_old_one Work.test_a_script_makes_no_file_and_no_folder_elsewhere
       - uses: actions/upload-artifact@v4
         if: always()

@@ -376,7 +376,8 @@ def run(cases, good, patience=25):
             text = "\n".join(tail)
             if "xception in" in text and "AddressSanitizer" not in text:
                 raise AssertionError("the script of this test is wrong\n" + text[-2500:])
-            bad.append((last[0], "does not come back in %d s" % patience if kept else place(text), text[-6000:]))
+            head = next((i for i, x in enumerate(tail) if "AddressSanitizer" in x or "terminate called" in x or "FATAL SIGNAL" in x), max(0, len(tail) - 60))
+            bad.append((last[0], "does not come back in %d s" % patience if kept else place(text), "\n".join(tail[max(0, head - 8):head + 70])))
             start = last[0] + 1
     return bad
 
@@ -414,6 +415,9 @@ def main():
     a, b = map(int, o.part.split("/"))
     cases = cases[a::b]
     began = time.monotonic()
+    from play import play
+    a = play('var got = 0; try { throw new Exception("one"); } catch(e) { got++; } try { base.loadImages("none.png"); } catch(e) { got++; } lines.add("caught " + got); done();')
+    assert "caught 2" in a["lines"], "an error that a script catches ends this build: nothing below would mean anything"
     good = set()
     bad = run(cases, good)
     whole = [i for i, c in enumerate(cases) if c[0].startswith("whole ")]
