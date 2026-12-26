@@ -118,7 +118,7 @@ workflows:
           git clone -q https://github.com/microsoft/vcpkg.git .devtools/vcpkg
           git -C .devtools/vcpkg checkout -q "$VCPKG_COMMIT"
           .devtools/vcpkg/bootstrap-vcpkg.sh -disableMetrics
-          printf '\nset(VCPKG_BUILD_TYPE release)\n' >> .devtools/vcpkg/triplets/arm64-osx.cmake
+          printf '\nset(VCPKG_BUILD_TYPE release)\nset(VCPKG_OSX_DEPLOYMENT_TARGET 13.3)\n' >> .devtools/vcpkg/triplets/arm64-osx.cmake
           mkdir -p vcpkg-cache ccache
       - name: Build macOS app
         script: |
@@ -157,7 +157,24 @@ workflows:
             '  return r != 0;' '}' > /tmp/open.c
           clang -o /tmp/open /tmp/open.c
           /tmp/open "$PWD/$lib"
+          python3 tests/check_plugins.py "$lib"
+      - name: Check what the app loads
+        script: |
+          set -e -o pipefail
+          python3 tests/desktop/test_check_macos.py
+          rm -rf /tmp/package && mkdir -p /tmp/package dist/smoke
+          ditto -x -k dist/krkr2next-macos-arm64.zip /tmp/package
+          python3 tests/desktop/check_macos.py "/tmp/package/KrKr2 Next.app" 2>&1 | tee dist/smoke/dependencies.txt
+      # The app out of the zip, as a user gets it, with small games that the test makes. No file of a real game.
+      - name: Start the app and play
+        script: |
+          set -e -o pipefail
+          unset DYLD_LIBRARY_PATH DYLD_FALLBACK_LIBRARY_PATH DYLD_INSERT_LIBRARIES DYLD_FRAMEWORK_PATH
+          sw_vers
+          codesign -d --entitlements - "/tmp/package/KrKr2 Next.app" 2>&1 | grep -A1 app-sandbox
+          python3 tests/desktop/smoke.py "/tmp/package/KrKr2 Next.app" dist/smoke 2>&1 | tee dist/smoke/smoke.log
     artifacts:
       - dist/*.zip
       - dist/*.sha256
+      - dist/smoke/*
       - dist/vcpkg-logs/*

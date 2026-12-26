@@ -42,3 +42,5 @@ tools/scripts/
 
 # Switch local builds
 build-switch-*/
+
+__pycache__/

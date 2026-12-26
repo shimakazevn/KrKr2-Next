@@ -140,6 +140,7 @@
   "exitGame": "Exit Game",
   "selectGameDirectory": "Select Game Directory",
   "selectGameArchive": "Select XP3 Archive",
+  "noFileDialog": "No program to choose files was found. Install zenity or kdialog, for example: sudo apt install zenity",
   "addArchive": "Add XP3",
 
   "justNow": "just now",

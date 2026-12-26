@@ -131,6 +131,10 @@ set_target_properties(engine_api PROPERTIES
 if(UNIX AND NOT APPLE AND NOT ANDROID AND NOT KRKR_SWITCH)
     target_link_options(engine_api PRIVATE -Wl,--no-undefined)
 endif()
+if(UNIX AND NOT ANDROID AND NOT IOS AND NOT KRKR_SWITCH)
+    # All that is not of the system is linked in: no folder of the computer it is built on is of use to anybody.
+    set_target_properties(engine_api PROPERTIES SKIP_BUILD_RPATH ON)
+endif()
 
 # On Android, link Android system EGL/GLES3 and system libs
 if(ANDROID)

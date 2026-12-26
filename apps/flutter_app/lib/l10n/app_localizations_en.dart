@@ -335,6 +335,10 @@ class AppLocalizationsEn extends AppLocalizations {
   String get selectGameArchive => 'Select XP3 Archive';
 
   @override
+  String get noFileDialog =>
+      'No program to choose files was found. Install zenity or kdialog, for example: sudo apt install zenity';
+
+  @override
   String get addArchive => 'Add XP3';
 
   @override

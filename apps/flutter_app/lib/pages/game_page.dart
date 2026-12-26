@@ -28,6 +28,8 @@ class GamePage extends StatefulWidget {
     this.engineBridgeBuilder = createEngineBridge,
     this.forceLandscape = true,
     this.gameManager,
+    this.desktopFolder,
+    this.onLog,
   });
 
   final String gamePath;
@@ -37,6 +39,12 @@ class GamePage extends StatefulWidget {
 
   /// If set, play duration is recorded when leaving this page.
   final GameManager? gameManager;
+
+  /// Where saves, logs and what the user has agreed to go on a desktop; null for the folder of the app. Another one for tests.
+  final String? desktopFolder;
+
+  /// Hears every line of the log
+  final void Function(String)? onLog;
 
   @override
   State<GamePage> createState() => _GamePageState();
@@ -485,11 +493,13 @@ class _GamePageState extends State<GamePage> with WidgetsBindingObserver {
   /// The path to open, null when it cannot be (that has been told then).
   Future<String?> _prepareDesktop(String path, SharedPreferences prefs) async {
     try {
-      final Directory folder = await getApplicationSupportDirectory();
+      final String folder =
+          widget.desktopFolder ??
+          '${(await getApplicationSupportDirectory()).path}/desktop';
       final DesktopGame game = await DesktopGame.prepare(
         _bridge,
         base: path,
-        appFolder: '${folder.path}/desktop',
+        appFolder: folder,
         large: prefs.getBool(PrefsKeys.largePictures) ?? true,
         agree: _askForPatch,
       );
@@ -885,6 +895,7 @@ class _GamePageState extends State<GamePage> with WidgetsBindingObserver {
   // --- Logging ---
 
   void _log(String message) {
+    widget.onLog?.call(message);
     final now = DateTime.now();
     final time =
         '${now.hour.toString().padLeft(2, '0')}:${now.minute.toString().padLeft(2, '0')}:${now.second.toString().padLeft(2, '0')}';

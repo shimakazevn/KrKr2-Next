@@ -119,6 +119,7 @@
   "exitGame": "退出游戏",
   "selectGameDirectory": "选择游戏目录",
   "selectGameArchive": "选择 XP3 文件",
+  "noFileDialog": "找不到文件选择程序。请安装 zenity 或 kdialog,例如:sudo apt install zenity",
   "addArchive": "添加 XP3",
 
   "justNow": "刚刚",

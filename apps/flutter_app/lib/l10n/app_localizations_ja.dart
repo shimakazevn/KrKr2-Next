@@ -326,6 +326,10 @@ class AppLocalizationsJa extends AppLocalizations {
   String get selectGameArchive => 'XP3 ファイルを選択';
 
   @override
+  String get noFileDialog =>
+      'ファイル選択ダイアログのプログラムが見つかりません。zenity または kdialog をインストールしてください(例: sudo apt install zenity)';
+
+  @override
   String get addArchive => 'XP3 追加';
 
   @override

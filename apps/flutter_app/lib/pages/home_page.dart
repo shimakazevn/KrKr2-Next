@@ -24,6 +24,9 @@ enum EngineMode { builtIn, custom }
 class HomePage extends StatefulWidget {
   const HomePage({super.key});
 
+  /// The engine that comes with the app, null when it is not there
+  static String? builtInEngine() => _HomePageState._resolveBuiltInDylibPath();
+
   @override
   State<HomePage> createState() => _HomePageState();
 }
@@ -45,7 +48,7 @@ class _HomePageState extends State<HomePage> {
   String _angleBackend = PrefsKeys.angleBackendGles;
   bool _forceLandscape = true;
 
-  String? _resolveBuiltInDylibPath() {
+  static String? _resolveBuiltInDylibPath() {
     if (Platform.isIOS) {
       return '__static_linked__';
     }
@@ -223,11 +226,31 @@ class _HomePageState extends State<HomePage> {
     }
   }
 
+  /// On Linux a program of the desktop shows the dialog. When there is none, that is said instead of nothing happening at all.
+  Future<T?> _orTell<T>(Future<T?> Function() pick) async {
+    try {
+      return await pick();
+    } catch (e) {
+      if (!Platform.isLinux) rethrow;
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(AppLocalizations.of(context)!.noFileDialog),
+            duration: const Duration(seconds: 12),
+            behavior: SnackBarBehavior.floating,
+          ),
+        );
+      }
+      return null;
+    }
+  }
+
   Future<void> _addGameDirectory() async {
     final l10n = AppLocalizations.of(context)!;
-    final String? selectedDirectory =
-        await FilePicker.platform.getDirectoryPath(
-      dialogTitle: l10n.selectGameDirectory,
+    final String? selectedDirectory = await _orTell(
+      () => FilePicker.platform.getDirectoryPath(
+        dialogTitle: l10n.selectGameDirectory,
+      ),
     );
     if (selectedDirectory == null || !mounted) return;
 
@@ -350,11 +373,13 @@ class _HomePageState extends State<HomePage> {
       return;
     }
 
-    final result = await FilePicker.platform.pickFiles(
-      dialogTitle: l10n.selectGameArchive,
-      type: FileType.custom,
-      allowedExtensions: ['xp3', 'XP3', 'dat', 'DAT'],
-      allowMultiple: true,
+    final result = await _orTell(
+      () => FilePicker.platform.pickFiles(
+        dialogTitle: l10n.selectGameArchive,
+        type: FileType.custom,
+        allowedExtensions: ['xp3', 'XP3', 'dat', 'DAT'],
+        allowMultiple: true,
+      ),
     );
     if (result == null || result.files.isEmpty || !mounted) return;
 

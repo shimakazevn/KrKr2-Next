@@ -141,7 +141,7 @@ jobs:
           flutter config --no-analytics --enable-linux-desktop
           cd apps/flutter_app
           flutter pub get
-          flutter test test/desktop_game_test.dart test/engine_surface_test.dart test/app_presence_test.dart
+          flutter test test/desktop_smoke_test.dart test/desktop_game_test.dart test/engine_surface_test.dart test/app_presence_test.dart
           flutter build linux --release
           tar -C build/linux/x64/release -czf "$RUNNER_TEMP/shell.tar.gz" bundle
 
@@ -159,8 +159,10 @@ jobs:
         with: { name: engine-linux, path: parts }
       - name: Every plugin is in the engine
         run: python3 tests/check_plugins.py parts/libengine_api.so
-      - name: Patch layers and folders
-        run: python3 tests/desktop/test_layers.py -v
+      - name: Patch layers and folders, and the rules of the check of the Mac app
+        run: |
+          python3 tests/desktop/test_layers.py -v
+          python3 tests/desktop/test_check_macos.py
       - name: The engine from a Windows folder and from a data file
         run: |
           sudo apt-get update -q
@@ -174,6 +176,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
+      - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with: { path: parts, merge-multiple: true }
 
@@ -184,10 +187,38 @@ jobs:
           tar -xzf parts/shell.tar.gz && mv bundle "$name"
           install -m 755 parts/libengine_api.so "$name/lib/"
           echo "$GITHUB_SHA" > "$name/COMMIT"
-          readelf -d "$name/flutter_app" "$name/lib/libflutter_linux_gtk.so" | grep -E 'File|RUNPATH|RPATH' || true
+          python3 tests/desktop/check_linux.py "$name" | tee dist/dependencies.txt; test "${PIPESTATUS[0]}" = 0
           tar -czf "dist/$name.tar.gz" "$name"
-          (cd dist && sha256sum "$name.tar.gz" | tee "$name.tar.gz.sha256")
+          (cd dist && sha256sum "$name.tar.gz" | tee "$name.tar.gz.sha256" && stat -c '%s bytes' "$name.tar.gz")
           ls -l dist
 
       - uses: actions/upload-artifact@v4
         with: { name: krkr2next-linux-x64, path: dist, if-no-files-found: error, retention-days: 14 }
+
+  # The package itself on a system that has nothing: a container with neither the libraries nor the files of the computer that built it.
+  smoke:
+    needs: bundle
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        # Debian 12 is too old for the engine: there the package has to say so
+        system: [ 'ubuntu:24.04', 'debian:13', 'debian:12' ]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: krkr2next-linux-x64, path: package }
+      - name: Start the package on a clean system
+        run: |
+          (cd package && sha256sum -c krkr2next-linux-x64.tar.gz.sha256)
+          mkdir -p smoke && chmod 777 smoke
+          docker run --rm -v "$PWD/package:/package:ro" -v "$PWD/tests/desktop:/tests:ro" -v "$PWD/smoke:/smoke" '${{ matrix.system }}' bash /tests/clean.sh 2>&1 | tee smoke/smoke.log
+          test "${PIPESTATUS[0]}" = 0
+      - name: Name of the logs
+        if: always()
+        id: name
+        run: echo "name=smoke-linux-$(echo '${{ matrix.system }}' | tr ':.' '--')" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: '${{ steps.name.outputs.name }}', path: smoke, if-no-files-found: error, retention-days: 14 }

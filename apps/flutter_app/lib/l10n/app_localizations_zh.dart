@@ -323,6 +323,10 @@ class AppLocalizationsZh extends AppLocalizations {
   String get selectGameArchive => '选择 XP3 文件';
 
   @override
+  String get noFileDialog =>
+      '找不到文件选择程序。请安装 zenity 或 kdialog,例如:sudo apt install zenity';
+
+  @override
   String get addArchive => '添加 XP3';
 
   @override

@@ -24,3 +24,11 @@ target_link_libraries(${BINARY_NAME} PRIVATE flutter)
 target_link_libraries(${BINARY_NAME} PRIVATE PkgConfig::GTK)
 
 target_include_directories(${BINARY_NAME} PRIVATE "${CMAKE_SOURCE_DIR}")
+
+# What the user starts is the launcher; it looks for the libraries of the system first. The app itself lies beside it, for it looks for its data there.
+set_target_properties(${BINARY_NAME} PROPERTIES OUTPUT_NAME "${BINARY_NAME}.bin")
+add_executable(launcher "launcher.cc")
+apply_standard_settings(launcher)
+set_target_properties(launcher PROPERTIES OUTPUT_NAME "${BINARY_NAME}" RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/intermediates_do_not_run" SKIP_BUILD_RPATH ON INSTALL_RPATH "")
+target_link_libraries(launcher PRIVATE ${CMAKE_DL_LIBS})
+target_link_options(launcher PRIVATE -static-libgcc -static-libstdc++ -Wl,--as-needed)

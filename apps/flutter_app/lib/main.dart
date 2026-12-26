@@ -5,9 +5,14 @@ import 'config/stats_base_url.dart' if (dart.library.io) 'config/stats_base_url_
 import 'l10n/app_localizations.dart';
 import 'pages/home_page.dart';
 import 'services/first_open_analytics.dart';
+import 'smoke/desktop_smoke.dart';
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
+  if (DesktopSmoke.wanted) {
+    DesktopSmoke().run(const Krkr2App());
+    return;
+  }
   FirstOpenAnalytics.reportIfNeeded(
     baseUrl: statsBaseUrl,
     version: '1.0.0',

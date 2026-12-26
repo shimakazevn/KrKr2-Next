@@ -142,7 +142,8 @@ export VCPKG_ROOT
 # Configure (only if needed)
 if [[ ! -f "$CMAKE_BUILD_DIR/build.ninja" ]]; then
     log_info "Running CMake configure..."
-    cmake --preset "$CMAKE_CONFIG_PRESET" -DENABLE_TESTS=OFF -DBUILD_TOOLS=OFF
+    # The oldest macOS it runs on: the same number is in Runner.xcodeproj, and tests/desktop/check_macos.py compares them.
+    cmake --preset "$CMAKE_CONFIG_PRESET" -DENABLE_TESTS=OFF -DBUILD_TOOLS=OFF -DCMAKE_OSX_DEPLOYMENT_TARGET=13.3
 else
     log_info "Build directory already configured, skipping configure."
 fi
