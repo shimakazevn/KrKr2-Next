@@ -32,6 +32,7 @@ list(APPEND CMAKE_FIND_ROOT_PATH
 include_directories(
     "${KRKR_SWITCH_COMPAT}/include"
     "${KRKR_SWITCH_PORTLIBS}/include"
+    "${KRKR_SWITCH_PORTLIBS}/include/freetype2"
     "${KRKR_SWITCH_LIBNX}/include"
 )
 link_directories(
