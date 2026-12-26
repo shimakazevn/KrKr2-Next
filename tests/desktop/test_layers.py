@@ -16,20 +16,21 @@ CORE = os.path.join(HERE, "..", "..", "cpp")
 ORDER = ["download", "xp3", "dat", "patch3", "emote4k", "base"]
 
 
-def build(folder):
-    exe = os.path.join(folder, "layers.exe")
+def build(folder, define=""):
+    """define: KRKR_TEST_NO_REPLACE for a card that gives no name twice, as that of the Switch"""
+    exe = os.path.join(folder, "layers%s.exe" % define)
     crypto = os.path.join(CORE, "external", "monocypher")
     sources = [os.path.join(HERE, "layers.cpp"), os.path.join(crypto, "monocypher.c"), os.path.join(crypto, "monocypher-ed25519.c")]
     if os.name == "nt":
         vc = os.environ.get("VCVARS", r"C:\Program Files\Microsoft Visual Studio\2022\Community\VC\Auxiliary\Build\vcvars64.bat")
         with open(os.path.join(folder, "b.bat"), "w") as f:
-            f.write('@call "%s" >nul 2>&1\n@cl /nologo /utf-8 /std:c++17 /EHsc /O2 /DNOMINMAX /D_CRT_SECURE_NO_WARNINGS /I "%s" /I "%s" %s /Fe"%s"\n'
-                    % (vc, os.path.join(CORE, "core", "environ"), crypto, " ".join('"%s"' % s for s in sources), exe))
+            f.write('@call "%s" >nul 2>&1\n@cl /nologo /utf-8 /std:c++17 /EHsc /O2 /DNOMINMAX /D_CRT_SECURE_NO_WARNINGS %s /I "%s" /I "%s" /I "%s" %s /Fe"%s"\n'
+                    % (vc, "/D" + define if define else "", os.path.join(CORE, "core", "environ"), os.path.join(CORE, "core", "utils"), crypto, " ".join('"%s"' % s for s in sources), exe))
         r = subprocess.run(["cmd", "/c", os.path.join(folder, "b.bat")], cwd=folder, capture_output=True, text=True, errors="replace", creationflags=0x08000000)
     else:
         for s in sources[1:]:
             subprocess.run(["cc", "-O1", "-c", s, "-o", os.path.join(folder, os.path.basename(s) + ".o")], check=True)
-        r = subprocess.run(["c++", "-std=c++17", "-O1", "-Wall", "-I", os.path.join(CORE, "core", "environ"), "-I", crypto, sources[0], *(os.path.join(folder, os.path.basename(s) + ".o") for s in sources[1:]), "-o", exe], capture_output=True, text=True)
+        r = subprocess.run(["c++", "-std=c++17", "-O1", "-Wall", *(["-D" + define] if define else []), "-I", os.path.join(CORE, "core", "environ"), "-I", os.path.join(CORE, "core", "utils"), "-I", crypto, sources[0], *(os.path.join(folder, os.path.basename(s) + ".o") for s in sources[1:]), "-o", exe], capture_output=True, text=True)
     if r.returncode:
         raise AssertionError((r.stdout + r.stderr)[-3000:])
     return exe
@@ -44,6 +45,7 @@ class Case(unittest.TestCase):
             built = tempfile.mkdtemp(prefix="desktop_built_")
             unittest.addModuleCleanup(shutil.rmtree, built, True)
             Case.exe = build(built)
+            Case.card = build(built, "KRKR_TEST_NO_REPLACE")
 
     def setUp(self):
         self.dir = os.path.realpath(tempfile.mkdtemp(prefix="desktop_")).replace("\\", "/")
@@ -243,6 +245,69 @@ class Folder(Case):
         out = self.ask(self.path("gone"), ["write", g + "/a"], ["open folder", g, d], *(["write", k] for k in yes + no))
         self.assertEqual(out[1], True)
         self.assertEqual(out[3:], [True] * len(yes) + [False] * len(no))
+
+
+class Console(Case):
+    """The Switch: MaitetsuLastRun.dat and the patches in one folder of the card, saves and cache below it"""
+
+    def start(self, *commands, file="card/MaitetsuLastRun.dat", root="card"):
+        first = ["console", self.path(file), self.path(root), 1]
+        lines = "".join("\x1f".join(map(str, c if isinstance(c, (list, tuple)) else [c])) + "\n" for c in [first, *commands])
+        r = subprocess.run([self.card], input=lines.encode(), capture_output=True, creationflags=0x08000000 if os.name == "nt" else 0)
+        self.assertEqual(r.returncode, 0, r.stderr[-500:])
+        return [json.loads(x) for x in r.stdout.decode().splitlines()]
+
+    def test_data_that_is_missing_or_damaged_is_told(self):
+        os.mkdir(self.path("card"))
+        self.assertEqual(self.start()[0]["error"], "missing")
+        self.assertTrue(os.path.isdir(self.path("card/save")))      # the log and the saves have their place all the same
+        whole = data_file(self.archives)
+        for b, error in ((whole[:-1], "damaged"), (b"", "damaged"), (data_file({"other.xp3": archive({"a": b"1"})}), "not a game"), (whole, "")):
+            write(self.path("card/MaitetsuLastRun.dat"), b)
+            self.assertEqual(self.start()[0]["error"], error)
+        write(self.path("no folder"), b"a file")
+        self.assertEqual(self.start(root="no folder")[0]["error"], "folder")
+
+    def test_folders_and_patches(self):
+        write(self.path("card/MaitetsuLastRun.dat"), data_file({**self.archives, "patch3.xp3": archive({"text.ks": b"packed vn"})}))
+        s = self.start()[0]
+        self.assertEqual((s["open"], s["data"], self.active(s)), (self.path("card/game/data.xp3"), self.path("card"), ["base"]))
+        self.assertFalse(os.path.exists(self.path("card/game")))
+        for n, b in (("patch.xp3", archive({"text.ks": b"x"})), ("patch.dat", data_file({"One.xp3": archive({"text.ks": b"d"})})), ("patch3.xp3", archive({"text.ks": b"vn"})), ("patch_emote4k.xp3", archive({"text.ks": b"4k"}))):
+            write(self.path("card/" + n), b)
+        before = {k: v for k, v in seen(self.path("card")).items() if k.startswith(("patch", "Mai"))}
+        s, plan, archives = self.start("plan", "archives")
+        # nobody can be asked on a console, so what lies there counts; the 4K patch does not
+        self.assertEqual(self.active(s), ["xp3", "dat", "patch3", "base"])
+        self.assertEqual([os.path.basename(m[0]) for m in plan], ["patch3.xp3", "patch3.xp3", "one.xp3", "patch.xp3"])
+        self.assertEqual(archives, ["data.xp3", "voice.xp3"])
+        write(self.path("card/patch.xp3"), b"XP3 damaged")
+        self.assertEqual(self.active(self.start()[0]), ["dat", "patch3", "base"])
+        write(self.path("card/patch.xp3"), archive({"text.ks": b"x"}))
+        self.assertEqual({k: v[2] for k, v in seen(self.path("card")).items() if k in before}, {k: v[2] for k, v in before.items()})
+
+    def test_what_is_chosen_is_kept_on_a_card_that_gives_no_name_twice(self):
+        write(self.path("card/MaitetsuLastRun.dat"), data_file(self.archives))
+        write(self.path("card/patch3.xp3"), archive({"text.ks": b"vn"}))
+        for command, active in ((["off", "patch3"], ["base"]), (["on", "patch3"], ["patch3", "base"]), (["off", "patch3"], ["base"])):
+            self.assertEqual(self.active(self.start(command)[1]), active)
+            self.assertEqual(self.active(self.start()[0]), active)      # and after the next start
+        state = self.path("card/cache/patches/state.txt")
+        os.rename(state, state + ".new")        # switched off between the two steps
+        self.assertEqual(self.active(self.start()[0]), ["base"])
+
+    def test_saves_and_the_folder_of_the_game(self):
+        c = self.path("card")
+        out = self.start(["open folder", c + "/game", c], ["place", c + "/game/savedata/a.bmp"], ["write", c + "/game/x"], ["write", c + "/save/a"])
+        self.assertEqual(out[2:], [c + "/savedata/a.bmp", False, True])
+
+    def test_time_in_sleep_is_left_out(self):
+        def sees(*at):
+            return self.start(["gap", " ".join(map(str, at))])[1]
+        self.assertEqual(sees(1000, 1016, 1032, 1500), [1000, 1016, 1032, 1500])       # every millisecond is there, not only whole seconds
+        self.assertEqual(sees(1000, 1016, 3601016, 3601032), [1000, 1016, 1032, 1048])  # an hour asleep
+        self.assertEqual(sees(100, 2100, 4100, 4090, 4120), [100, 2100, 4100, 4100, 4120])      # a long picture counts; nothing goes back
+        self.assertEqual(sees(5, 90005, 180005, 180021), [5, 21, 37, 53])
 
 
 if __name__ == "__main__":
