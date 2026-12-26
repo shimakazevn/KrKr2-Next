@@ -65,8 +65,11 @@ bool TVP_utime(const char *name, time_t modtime) {
 }
 
 #ifdef LINUX
+#include <climits>
 #include <filesystem>
+#ifdef KRKR_LINUX_GTK
 #include <gtk/gtk.h>
+#endif
 #include <fstream>
 #include <Defer.h>
 #include <sys/stat.h>
@@ -139,6 +142,7 @@ std::string TVPGetCurrentLanguage() {
 
 int TVPShowSimpleMessageBox(const ttstr &text, const ttstr &caption,
                             const std::vector<ttstr> &vecButtons) {
+#ifdef KRKR_LINUX_GTK
     GtkWidget *dialog = nullptr;
     DEFER({
         if(dialog) {
@@ -179,6 +183,12 @@ int TVPShowSimpleMessageBox(const ttstr &text, const ttstr &caption,
             }
             break;
     }
+#else
+    // engine_api does not link GTK: the libraries of vcpkg bring a GLib of their own.
+    // -1 is no button at all, so nobody takes it for a yes.
+    spdlog::warn("message box not shown: [{}] {}", caption.AsStdString(),
+                 text.AsStdString());
+#endif
     return -1;
 }
 

@@ -48,6 +48,10 @@ set(ENVIRON_HEADERS_DIR
 )
 
 add_library(${PROJECT_NAME} STATIC ${ENVIRON_SOURCE_FILES})
+if(LINUX AND NOT ANDROID)
+    # Most of this file is only for the desktop; Android has the same functions elsewhere.
+    set_source_files_properties(${ENVIRON_PATH}/linux/Platform.cpp PROPERTIES COMPILE_DEFINITIONS LINUX)
+endif()
 target_include_directories(${PROJECT_NAME} PUBLIC ${ENVIRON_HEADERS_DIR})
 target_link_libraries(${PROJECT_NAME} PUBLIC tjs2 PRIVATE core_base_module core_visual_module core_sound_module core_plugin_module core_movie_module core_utils_module)
 
