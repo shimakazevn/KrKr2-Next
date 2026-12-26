@@ -2,6 +2,7 @@
 import os
 import re
 import subprocess
+import tempfile
 import unittest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -39,6 +40,18 @@ class Release(unittest.TestCase):
         self.assertIn('PERF_SWITCH("log", 0)', read("bridge/engine_api/src/engine_api.cpp"))
         self.assertIn('PERF_SWITCH("effectlog", 0)', read("cpp/core/visual/D3DTrace.h"))
         self.assertIn('PERF_SWITCH("glcheck", 0)', read("cpp/core/visual/ogl/RenderManager_ogl.cpp"))
+
+    @unittest.skipIf(os.name == "nt", "needs a shell")
+    def test_a_source_that_is_not_the_right_one_is_not_put_in_place(self):
+        name = "freetype-freetype-VER-2-13-3.tar.gz"
+        for curl in ('while [ "$1" != -o ]; do shift; done; echo other > "$2"', "exit 22"):       # another file, and none
+            with self.subTest(curl=curl), tempfile.TemporaryDirectory() as d:
+                with open(d + "/curl", "w") as f:
+                    f.write("#!/bin/sh\n" + curl + "\n")
+                os.chmod(d + "/curl", 0o755)
+                r = subprocess.run(["bash", os.path.join(ROOT, "build/fetch_sources.sh"), d + "/downloads"], env={**os.environ, "PATH": d + ":" + os.environ["PATH"]}, capture_output=True, text=True)
+                self.assertEqual((r.returncode, os.listdir(d + "/downloads")), (0, []), r.stderr)       # vcpkg then says itself what it misses
+                self.assertIn(name + " could not be had", r.stdout)
 
     def test_no_folder_of_somebodys_computer_is_in_the_sources(self):
         looks = re.compile(rb"[A-Za-z]:(?:\\\\|\\|/)(?:Users|MaitetsuProject)|/Users/[a-z][a-z0-9_]+/", re.I)
