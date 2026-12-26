@@ -104,6 +104,7 @@ struct engine_handle_s {
   std::mutex error_mutex;  // guards last_error (tick worker writes it
                            // without holding `mutex`)
   std::string last_error;
+  std::string worker_error;  // of the frame that failed on the tick worker
   std::atomic<int> state{0};  // the tick worker reads it, too
   std::thread::id owner_thread;
   bool runtime_owner = false;
@@ -1742,6 +1743,12 @@ static void TickWorkerLoop(engine_handle_t handle) {
 
     try {
       const engine_result_t r = EngineTickImpl(impl, delta_ms);
+#if !defined(__ANDROID__)
+      if (r != ENGINE_RESULT_OK) {  // other calls clear last_error before the host asks what it was
+        std::lock_guard<std::mutex> guard(impl->error_mutex);
+        impl->worker_error = impl->last_error;
+      }
+#endif
       impl->worker_last_result.store(static_cast<uint32_t>(r));
     } catch (...) {
       // Never let exceptions escape the worker thread; record and keep
@@ -1821,6 +1828,10 @@ engine_result_t engine_tick(engine_handle_t handle, uint32_t delta_ms) {
     const uint32_t last = impl->worker_last_result.load();
     if (last != 0 &&
         last != static_cast<uint32_t>(ENGINE_RESULT_OK)) {
+#if !defined(__ANDROID__)
+      std::lock_guard<std::mutex> guard(impl->error_mutex);
+      impl->last_error = impl->worker_error;
+#endif
       return static_cast<engine_result_t>(last);
     }
     if (impl->tick_stop.load() ||

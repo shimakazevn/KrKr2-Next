@@ -150,6 +150,13 @@ class Work(unittest.TestCase):
         if got[0][1]:
             self.assertLess(got[1][1].get("getdents64", 0), got[0][1]["getdents64"] / 2)
 
+    def test_a_game_that_ends_itself_is_told(self):
+        for thread in (0, 1):
+            a = play('var n = 0; function tick(t) { if (++n == 20) System.terminate(); } System.addContinuousHandler(tick);', switches={"tickthread": thread}, seconds=8)
+            said = [x for x in a["log"].splitlines() if x.startswith("TICK")]
+            print("END thread", thread, said, file=sys.stderr)
+            self.assertTrue(said and "terminat" in said[0], a["log"][-2000:])
+
     def test_it_is_quiet_unless_asked(self):
         for on in (0, 1):
             a = play('Debug.message("a line of the script"); done();', switches={"log": on})
