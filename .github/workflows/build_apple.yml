@@ -1,0 +1,171 @@
+name: Build Apple (iOS and macOS)
+
+# GitHub is the only build service. One macOS job builds both Apple targets
+# sequentially so they share the scarce Mac runner, vcpkg cache and ccache.
+on:
+  push:
+    branches: [ all-platforms, mobile-app ]
+    paths-ignore: [ '**.md', 'docs/**' ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: apple-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  VCPKG_COMMIT: d535fa1cc472c533f1d9a70bc3fd91868c03e773
+  VCPKG_BINARY_SOURCES: clear;files,${{ github.workspace }}/vcpkg-cache,readwrite
+  FLUTTER_VERSION: 3.44.7
+  JOBS: 4
+  IOS_APP: maitetsu
+  CCACHE_DIR: ${{ github.workspace }}/ccache
+  CCACHE_MAXSIZE: 600M
+  CCACHE_COMPILERCHECK: content
+  CCACHE_SLOPPINESS: include_file_mtime,include_file_ctime
+  HOMEBREW_NO_AUTO_UPDATE: 1
+  HOMEBREW_NO_INSTALL_CLEANUP: 1
+  HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK: 1
+
+jobs:
+  apple:
+    runs-on: macos-15
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install build tools
+        timeout-minutes: 30
+        run: |
+          sudo xcode-select -s /Applications/Xcode_16.4.app
+          missing=""
+          for f in ninja autoconf automake autoconf-archive libtool bison nasm ccache; do
+            brew list --versions "$f" >/dev/null 2>&1 || missing="$missing $f"
+          done
+          echo "to install:$missing"
+          [ -z "$missing" ] || brew install --formula $missing
+          if ! command -v xcodegen >/dev/null; then
+            curl -fsSL -o "$RUNNER_TEMP/xcodegen.zip" https://github.com/yonaskolb/XcodeGen/releases/download/2.49.1/xcodegen.zip
+            unzip -q "$RUNNER_TEMP/xcodegen.zip" -d "$RUNNER_TEMP/xcodegen"
+            mkdir -p "$HOME/.local/bin"
+            cp "$RUNNER_TEMP/xcodegen/xcodegen/bin/xcodegen" "$HOME/.local/bin/"
+            cp -R "$RUNNER_TEMP/xcodegen/xcodegen/share" "$HOME/.local/" 2>/dev/null || true
+            echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          fi
+          echo "$(brew --prefix bison)/bin" >> "$GITHUB_PATH"
+          git clone -q --depth 1 -b "$FLUTTER_VERSION" https://github.com/flutter/flutter.git "$RUNNER_TEMP/flutter"
+          echo "$RUNNER_TEMP/flutter/bin" >> "$GITHUB_PATH"
+          xcodebuild -version
+          "$RUNNER_TEMP/flutter/bin/flutter" --version
+
+      - name: Set up vcpkg
+        run: |
+          git clone -q https://github.com/microsoft/vcpkg.git .devtools/vcpkg
+          git -C .devtools/vcpkg checkout -q "$VCPKG_COMMIT"
+          .devtools/vcpkg/bootstrap-vcpkg.sh -disableMetrics
+          printf '\nset(VCPKG_BUILD_TYPE release)\n' >> vcpkg/triplets/arm64-ios.cmake
+          printf '\nset(VCPKG_BUILD_TYPE release)\nset(VCPKG_OSX_DEPLOYMENT_TARGET 13.3)\n' >> .devtools/vcpkg/triplets/arm64-osx.cmake
+          mkdir -p vcpkg-cache ccache dist
+
+      - uses: actions/cache/restore@v4
+        with:
+          path: |
+            vcpkg-cache
+            ccache
+          key: apple-${{ github.run_id }}
+          restore-keys: |
+            apple-
+            macos-
+            vcpkg-ios-
+            ccache-ios-
+
+      - name: Build iOS app
+        run: |
+          unset SDKROOT
+          if ! bash build/build_ios.sh release; then
+            mkdir -p dist/vcpkg-logs
+            for f in .devtools/vcpkg/buildtrees/*/install-*-out.log .devtools/vcpkg/buildtrees/*/config-*-err.log .devtools/vcpkg/buildtrees/*/config-*-config.log .devtools/vcpkg/buildtrees/*/make-*-err.log out/ios/release/vcpkg-manifest-install.log; do
+              [ -f "$f" ] && cp "$f" "dist/vcpkg-logs/$(echo $f | tr / _)" && echo "--- $f ---" && tail -n 60 "$f"
+            done
+            exit 1
+          fi
+
+      - name: Package unsigned IPA
+        run: |
+          mkdir -p dist/Payload
+          cp -R apps/maitetsu_ios/build/Build/Products/Release-iphoneos/Maitetsu.app dist/Payload/
+          (cd dist && zip -qry Maitetsu-unsigned.ipa Payload && shasum -a 256 Maitetsu-unsigned.ipa | tee Maitetsu-unsigned.ipa.sha256)
+          rm -rf dist/Payload
+          ls -la dist
+
+      - name: Build macOS app
+        run: |
+          unset SDKROOT
+          if ! bash build/build_macos.sh release; then
+            mkdir -p dist/vcpkg-logs
+            for f in .devtools/vcpkg/buildtrees/*/install-*-out.log .devtools/vcpkg/buildtrees/*/config-*-err.log .devtools/vcpkg/buildtrees/*/config-*-config.log .devtools/vcpkg/buildtrees/*/make-*-err.log out/macos/release/vcpkg-manifest-install.log; do
+              [ -f "$f" ] && cp "$f" "dist/vcpkg-logs/$(echo $f | tr / _)" && echo "--- $f ---" && tail -n 60 "$f"
+            done
+            exit 1
+          fi
+
+      - uses: actions/cache/save@v4
+        if: always()
+        with:
+          path: |
+            vcpkg-cache
+            ccache
+          key: apple-${{ github.run_id }}
+
+      - name: Package and check the macOS app
+        run: |
+          set -e
+          app="apps/flutter_app/build/macos/Build/Products/Release/KrKr2 Next.app"
+          lib="$app/Contents/Frameworks/libengine_api.dylib"
+          ditto -c -k --keepParent "$app" dist/krkr2next-macos-arm64.zip
+          (cd dist && shasum -a 256 krkr2next-macos-arm64.zip | tee krkr2next-macos-arm64.zip.sha256)
+          git rev-parse HEAD
+          ls -l dist
+          lipo -archs "$app/Contents/MacOS/KrKr2 Next"
+          lipo -archs "$lib"
+          vtool -show-build "$lib"
+          otool -L "$lib"
+          codesign --verify --deep --strict --verbose=2 "$app"
+          printf '%s\n' '#include <dlfcn.h>' '#include <stdint.h>' '#include <stdio.h>' \
+            'int main(int c, char **v) {' \
+            '  void *l = dlopen(v[1], RTLD_NOW);' \
+            '  if (!l) { puts(dlerror()); return 1; }' \
+            '  int (*f)(uint32_t *) = (int (*)(uint32_t *))dlsym(l, "engine_get_runtime_api_version");' \
+            '  uint32_t n = 0;' \
+            '  int r = f ? f(&n) : -1;' \
+            '  printf("engine_get_runtime_api_version: %d 0x%x\n", r, n);' \
+            '  return r != 0;' '}' > "$RUNNER_TEMP/open.c"
+          clang -o "$RUNNER_TEMP/open" "$RUNNER_TEMP/open.c"
+          "$RUNNER_TEMP/open" "$PWD/$lib"
+          python3 tests/check_plugins.py "$lib"
+
+      - name: Check what the macOS app loads
+        run: |
+          set -e -o pipefail
+          python3 tests/desktop/test_check_macos.py
+          rm -rf "$RUNNER_TEMP/package" && mkdir -p "$RUNNER_TEMP/package" dist/smoke
+          ditto -x -k dist/krkr2next-macos-arm64.zip "$RUNNER_TEMP/package"
+          python3 tests/desktop/check_macos.py "$RUNNER_TEMP/package/KrKr2 Next.app" 2>&1 | tee dist/smoke/dependencies.txt
+
+      - name: Start the macOS app and play
+        run: |
+          set -e -o pipefail
+          unset DYLD_LIBRARY_PATH DYLD_FALLBACK_LIBRARY_PATH DYLD_INSERT_LIBRARIES DYLD_FRAMEWORK_PATH
+          sw_vers
+          codesign -d --entitlements - "$RUNNER_TEMP/package/KrKr2 Next.app" 2>&1 | grep -A1 app-sandbox || true
+          python3 tests/desktop/smoke.py "$RUNNER_TEMP/package/KrKr2 Next.app" dist/smoke 2>&1 | tee dist/smoke/smoke.log
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: krkr2next-apple
+          path: dist
+          if-no-files-found: error
+          retention-days: 14
