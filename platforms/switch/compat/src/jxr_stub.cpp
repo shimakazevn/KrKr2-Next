@@ -1,5 +1,7 @@
 // JPEG XR loader stub for Switch: Maitetsu DAT does not need JXR for title
 // boot; failing loudly here is better than silently returning a wrong image.
+#include "tjsCommHead.h"
+
 #include "GraphicsLoaderIntf.h"
 #include "MsgIntf.h"
 
