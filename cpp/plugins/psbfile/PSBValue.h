@@ -3,10 +3,14 @@
 //
 #pragma once
 
+#include <cassert>
 #include <functional>
+#include <memory>
 #include <optional>
+#include <string>
 #include <utility>
 #include <unordered_map>
+#include <vector>
 
 #include <fmt/format.h>
 
