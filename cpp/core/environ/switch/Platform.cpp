@@ -17,6 +17,8 @@
 
 #include "Platform.h"
 #include "StorageImpl.h"
+#include "EventIntf.h"
+#include "SysInitImpl.h"
 
 namespace {
 uint64_t switch_info(InfoType type) {
@@ -70,6 +72,25 @@ bool TVP_utime(const char *name, time_t modtime) {
     (void)name;
     (void)modtime;
     return true;
+}
+
+void TVPExitApplication(int code) {
+    TVPDeliverCompactEvent(TVP_COMPACT_LEVEL_MAX);
+    TVPTerminated = true;
+    TVPTerminateCode = code;
+    // engine_api sets this: the shell ends the program, not the engine.
+    if(TVPHostSuppressProcessExit)
+        return;
+    std::exit(code);
+}
+
+bool TVPWriteDataToFile(const ttstr &filepath, const void *data,
+                        unsigned int len) {
+    FILE *handle = std::fopen(filepath.AsStdString().c_str(), "wb");
+    if(!handle)
+        return false;
+    const bool written = std::fwrite(data, 1, len, handle) == len;
+    return std::fclose(handle) == 0 && written;
 }
 
 std::string TVPGetPackageVersionString() { return "switch"; }
