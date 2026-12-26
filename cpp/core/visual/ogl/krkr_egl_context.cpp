@@ -139,14 +139,16 @@ bool EGLContextManager::Initialize(uint32_t width, uint32_t height,
 
     angle_backend_ = backend;
     display_ = AcquireAngleDisplay(angle_backend_);
+#if !defined(__linux__) || defined(__ANDROID__)
     if (display_ == EGL_NO_DISPLAY) {
         EGL_LOGE("eglGetDisplay failed: 0x%x", eglGetError());
         spdlog::error("eglGetDisplay failed: 0x{:x}", eglGetError());
         return false;
     }
+#endif
 
     EGLint majorVersion, minorVersion;
-    bool initialized = eglInitialize(display_, &majorVersion, &minorVersion) == EGL_TRUE;
+    bool initialized = display_ != EGL_NO_DISPLAY && eglInitialize(display_, &majorVersion, &minorVersion) == EGL_TRUE;
 #if defined(__linux__) && !defined(__ANDROID__)
     // Which way to the graphics card works differs from desktop to desktop. Nothing is shown with this context, so any of them will do.
     if (!initialized) {
