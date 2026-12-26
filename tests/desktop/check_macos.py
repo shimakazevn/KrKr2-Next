@@ -1,7 +1,9 @@
 """What the Mac app loads, and from where: python3 check_macos.py "KrKr2 Next.app"
 
 Looks at every program and library in it with otool: each one it needs has to be in the app or in macOS itself, never in Homebrew or in a folder of the computer it
-was built on; it has to be for Apple Silicon; and it must not need a newer macOS than the app says it runs on."""
+was built on; it has to be for Apple Silicon; and it must not need a newer macOS than the app says it runs on.
+
+python3 check_macos.py --linked build.ninja tells the same before anything is compiled: whether the engine would be linked to a library of Homebrew."""
 import os
 import plistlib
 import re
@@ -81,6 +83,13 @@ def unknown(files):
     return sorted({x for p, c in files.items() if p.endswith("libengine_api.dylib") for x in c.get("by name", []) if x not in inside and x not in OPTIONAL})
 
 
+def linked(ninja):
+    """Libraries of Homebrew, MacPorts or /usr/local in the link lines of a build.ninja: what the engine would need on every Mac"""
+    lines = re.sub(r"\$\n\s*", "", ninja).splitlines()
+    return sorted({x for line in lines if re.match(r"\s*(LINK_LIBRARIES|LINK_FLAGS|LINK_PATH) =", line) for x in re.findall(r"(?:-L)?(?:/opt/homebrew|/opt/local|/usr/local)/[^\s\"']*", line)
+                   if x.startswith("-L") or x.endswith(".dylib")})
+
+
 def run(*args):
     return subprocess.run(args, capture_output=True, text=True, check=True).stdout
 
@@ -116,4 +125,10 @@ def main(app):
 
 
 if __name__ == "__main__":
+    if sys.argv[1] == "--linked":
+        with open(sys.argv[2], encoding="utf-8") as f:
+            found = linked(f.read())
+        for x in found:
+            print("WRONG: the engine would be linked to %s" % x)
+        sys.exit(1 if found else 0)
     sys.exit(main(sys.argv[1]))

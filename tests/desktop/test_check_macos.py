@@ -4,7 +4,7 @@ import sys
 import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from check_macos import commands, judge, unknown  # noqa: E402
+from check_macos import commands, judge, linked, unknown  # noqa: E402
 
 APP = os.sep + os.path.join("x", "K.app")
 MAIN, ENGINE = os.path.join(APP, "Contents", "MacOS", "K"), os.path.join(APP, "Contents", "Frameworks", "libengine_api.dylib")
@@ -41,6 +41,31 @@ class Check(unittest.TestCase):
                 got = self.wrong(engine, **more)
                 self.assertEqual(len(got), 1, got)
                 self.assertIn(want, got[0])
+
+    def test_homebrew_through_a_search_path(self):
+        """How FFmpeg brought in the XCB of Homebrew: by @rpath, once found there and once not"""
+        for lib in ("libxcb-shm.0.dylib", "libxcb.1.dylib"):
+            engine = says("@rpath/" + lib, rpaths=["/opt/homebrew/lib"])
+            got = "\n".join(self.wrong(engine, there=[os.path.normpath("/opt/homebrew/lib/" + lib)]))
+            self.assertIn("takes @rpath/%s from outside the app" % lib, got)
+            self.assertIn("looks in /opt/homebrew/lib", got)
+            self.assertIn("needs @rpath/%s, which is not there" % lib, "\n".join(self.wrong(engine)))
+
+    def test_homebrew_is_seen_before_it_is_compiled(self):
+        rule = "build bridge/engine_api/libengine_api.dylib: CXX_SHARED_LIBRARY_LINKER__engine_api_Release a.o\n"
+        good = "  LINK_LIBRARIES = vcpkg_installed/arm64-osx/lib/libavutil.a  -framework Metal  /usr/lib/libz.tbd\n"
+        self.assertEqual(linked(rule + good + "  COMMAND = /opt/homebrew/bin/ccache clang\n"), [])
+        self.assertEqual(linked(rule + "  LINK_LIBRARIES = a.a  /opt/homebrew/lib/libxcb-shm.dylib $\n    /opt/homebrew/lib/libxcb.dylib  /usr/local/lib/libb2.dylib\n"),
+                         ["/opt/homebrew/lib/libxcb-shm.dylib", "/opt/homebrew/lib/libxcb.dylib", "/usr/local/lib/libb2.dylib"])
+        self.assertEqual(linked(rule + "  LINK_FLAGS = -L/opt/homebrew/lib -lxcb\n"), ["-L/opt/homebrew/lib"])
+
+    def test_the_ports_do_not_look_for_what_homebrew_has(self):
+        ports = os.path.join(os.path.dirname(os.path.abspath(__file__)), "../../vcpkg/ports")
+        for port, wanted in (("ffmpeg", ("--disable-libxcb", "--disable-sdl2", "--disable-avdevice")), ("libarchive", ("-DENABLE_LIBB2=OFF",))):
+            with open(os.path.join(ports, port, "portfile.cmake"), encoding="utf-8") as f:
+                said = "\n".join(x for x in f.read().splitlines() if not x.lstrip().startswith("#"))
+            for x in wanted:
+                self.assertIn(x, said, port)
 
     def test_names_that_are_new_are_told(self):
         self.assertEqual(unknown({ENGINE: {"by name": ["libnew.dylib", "libengine_api.dylib", "libpulse.0.dylib"]}, MAIN: {"by name": ["libother.dylib"]}}), ["libnew.dylib"])

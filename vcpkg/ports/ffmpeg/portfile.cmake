@@ -35,6 +35,9 @@ elseif(VCPKG_TARGET_IS_WINDOWS)
     string(APPEND OPTIONS " --target-os=win32 --enable-w32threads --enable-d3d11va --enable-dxva2 --disable-libvpx")
 elseif(VCPKG_TARGET_IS_OSX)
     string(APPEND OPTIONS " --target-os=darwin --enable-audiotoolbox --enable-videotoolbox")
+    # What it finds by itself with pkg-config is that of Homebrew, and FindFFMPEG.cmake then links the engine to it. XCB is for recording an X11
+    # screen, SDL2 for ffplay; neither is built here.
+    string(APPEND OPTIONS " --disable-libxcb --disable-sdl2")
 elseif(VCPKG_TARGET_IS_IOS)
     string(APPEND OPTIONS " --target-os=darwin --enable-videotoolbox")
 elseif(VCPKG_CMAKE_SYSTEM_NAME STREQUAL "Android")

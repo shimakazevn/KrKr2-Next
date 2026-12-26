@@ -149,6 +149,9 @@ else
     log_info "Build directory already configured, skipping configure."
 fi
 
+# The whole app is checked in the end (check_macos.py); this says it before the long part
+python3 "$PROJECT_ROOT/tests/desktop/check_macos.py" --linked "$CMAKE_BUILD_DIR/build.ninja"
+
 # Build
 log_info "Building C++ engine with $PARALLEL_JOBS parallel jobs..."
 cmake --build --preset "$CMAKE_BUILD_PRESET" -- -j"$PARALLEL_JOBS"
