@@ -9,6 +9,9 @@
 #include "EngineBootstrap.h"
 
 #include <spdlog/spdlog.h>
+#if defined(__APPLE__)
+#include <TargetConditionals.h>
+#endif
 #include <thread>
 
 #include "Application.h"
@@ -54,6 +57,10 @@ bool TVPEngineBootstrap::Initialize(uint32_t width, uint32_t height,
     // 2. Create ANGLE EGL context for headless rendering
     InitializeGraphics(width, height, backend);
     spdlog::default_logger()->flush();
+#if !defined(__ANDROID__) && !(defined(__APPLE__) && TARGET_OS_IPHONE)
+    // A phone brings its window later. Here nothing will come: better to say so now than to fail at the first picture.
+    if (!krkr::GetEngineEGLContext().IsValid()) return false;
+#endif
 
     // 2.5. Force-link the OpenGL render manager so it survives static library
     //      dead-stripping.  Must happen after EGL context is ready but before

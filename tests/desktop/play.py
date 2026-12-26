@@ -102,7 +102,7 @@ def play(script, files=None, touches=(), seconds=20, switches=None, beside=None,
         if not line:
             said = r.stdout.splitlines()
             at = next((i for i, x in enumerate(said) if "FATAL SIGNAL" in x), len(said))      # what came before, and the innermost calls
-            raise AssertionError("exit %s\n%s\n%s" % (r.returncode, "\n".join(x[:300] for x in said[max(0, at - 12):at + 16]), r.stderr[-1500:]))
+            raise AssertionError("exit %s\n%s\n%s" % (r.returncode, "\n".join(x[:300] for x in [x for x in said if any(k in x for k in ("EGL", "egl", "GL_", "graphics", "ANGLE"))][:16] + said[max(0, at - 6):at + 12]), r.stderr[-1500:]))
         a = json.loads(line[0][6:])
         a["log"] = r.stdout
         a["err"] = r.stderr

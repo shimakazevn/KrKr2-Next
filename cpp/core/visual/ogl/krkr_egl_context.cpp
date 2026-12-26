@@ -9,6 +9,10 @@
 #include <GLES2/gl2.h>
 #include <GLES3/gl3.h>
 #include <spdlog/spdlog.h>
+#if defined(__linux__) && !defined(__ANDROID__)
+#include <EGL/eglext.h>
+#include <vector>
+#endif
 
 #if defined(__APPLE__)
 #include <TargetConditionals.h>
@@ -142,7 +146,38 @@ bool EGLContextManager::Initialize(uint32_t width, uint32_t height,
     }
 
     EGLint majorVersion, minorVersion;
-    if (!eglInitialize(display_, &majorVersion, &minorVersion)) {
+    bool initialized = eglInitialize(display_, &majorVersion, &minorVersion) == EGL_TRUE;
+#if defined(__linux__) && !defined(__ANDROID__)
+    // Which way to the graphics card works differs from desktop to desktop. Nothing is shown with this context, so any of them will do.
+    if (!initialized) {
+        const char* offered = eglQueryString(EGL_NO_DISPLAY, EGL_EXTENSIONS);
+        spdlog::warn("the usual graphics display does not work: 0x{:x}; ANGLE offers: {}", eglGetError(), offered ? offered : "nothing");
+        struct Way { const char* name; EGLint type, device, native; };
+        // The values of eglext_angle.h and eglext.h
+        constexpr EGLint kVulkan = 0x3450, kGL = 0x320D, kGLES = 0x320E, kHardware = 0x320A, kEGL = 0x348E, kSwift = 0x3487, kHeadless = 0x34A5, kSurfaceless = 0x31DD, kX11 = 0x31D5;
+        constexpr Way ways[] = { { "Vulkan without a window", kVulkan, kHardware, kHeadless }, { "Vulkan, surfaceless", kVulkan, kHardware, kSurfaceless },
+                                 { "Vulkan, X11", kVulkan, kHardware, kX11 }, { "OpenGL ES through EGL, surfaceless", kGLES, kEGL, kSurfaceless },
+                                 { "OpenGL ES through EGL", kGLES, kEGL, 0 }, { "OpenGL through EGL", kGL, kEGL, 0 }, { "OpenGL", kGL, 0, 0 },
+                                 { "Vulkan in software", kVulkan, kSwift, kHeadless } };
+        const auto get = reinterpret_cast<PFNEGLGETPLATFORMDISPLAYEXTPROC>(eglGetProcAddress("eglGetPlatformDisplayEXT"));
+        for (const Way& w : ways) {
+            if (!get) break;
+            std::vector<EGLint> attribs{ 0x3203 /* EGL_PLATFORM_ANGLE_TYPE_ANGLE */, w.type };
+            if (w.device) attribs.insert(attribs.end(), { 0x3209 /* ..._DEVICE_TYPE_ANGLE */, w.device });
+            if (w.native) attribs.insert(attribs.end(), { 0x348F /* ..._NATIVE_PLATFORM_TYPE_ANGLE */, w.native });
+            attribs.push_back(EGL_NONE);
+            const EGLDisplay display = get(0x3202 /* EGL_PLATFORM_ANGLE_ANGLE */, reinterpret_cast<void*>(EGL_DEFAULT_DISPLAY), attribs.data());
+            if (display != EGL_NO_DISPLAY && eglInitialize(display, &majorVersion, &minorVersion)) {
+                spdlog::info("graphics display: {}", w.name);
+                display_ = display;
+                initialized = true;
+                break;
+            }
+            spdlog::warn("graphics display not usable: {} (0x{:x})", w.name, eglGetError());
+        }
+    }
+#endif
+    if (!initialized) {
         EGL_LOGE("eglInitialize failed: 0x%x", eglGetError());
         spdlog::error("eglInitialize failed: 0x{:x}", eglGetError());
         display_ = EGL_NO_DISPLAY;
