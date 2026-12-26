@@ -285,7 +285,7 @@ jobs:
           export KRKR_ENGINE_LIB="$PWD/out/linux/release/bridge/engine_api/libengine_api.so" KRKR_ASAN="$(gcc -print-file-name=libasan.so) $(g++ -print-file-name=libstdc++.so.6)"   # without the second it finds no way to throw
           mkdir -p fuzz; failed=0
           for part in 0 1 2 3; do
-            xvfb-run -a python3 tests/desktop/fuzz.py --count 160 --seed "${{ github.run_number }}" --part $part/4 --out fuzz > fuzz/part$part.txt 2>&1 &
+            xvfb-run -a python3 tests/desktop/fuzz.py --count 2000 --seed "${{ github.run_number }}" --part $part/4 --out fuzz > fuzz/part$part.txt 2>&1 &
             pids="$pids $!"
           done
           for p in $pids; do wait $p || failed=1; done
