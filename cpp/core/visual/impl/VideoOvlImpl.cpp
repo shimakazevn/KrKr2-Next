@@ -143,10 +143,22 @@ void tTJSNI_VideoOverlay::EndNow() {
     PostEvent(ev);
 }
 bool TVPFilmIsOn() {
-    return std::any_of(Overlays().begin(), Overlays().end(), [](const auto *o) { return o->IsOn(); });
+    return std::any_of(TVPVideoOverlayVector.begin(), TVPVideoOverlayVector.end(), [](const auto *o) { return o->IsOn(); });
 }
 void TVPEndFilms() {
-    for(auto *o : Overlays()) if(o->IsOn()) o->EndNow();
+    for(auto *o : TVPVideoOverlayVector) if(o->IsOn()) o->EndNow();
+}
+bool tTJSNI_VideoOverlay::FillsScreen(tTJSNI_BaseLayer *layer) const {
+    if(!layer || IsPrepare || SegLoopEndFrame > 0 || !layer->GetNodeVisible()) return false;
+    tjs_int64 left = 0, top = 0;
+    const tTJSNI_BaseLayer *primary = layer;
+    for(;; primary = primary->GetParent()) {
+        if(primary->GetOpacity() < 128) return false; // hardly to be seen: an effect above a picture
+        if(!primary->GetParent()) break;
+        left += primary->GetLeft(), top += primary->GetTop();
+    }
+    const auto covers = [](tjs_int64 from, tjs_int64 size, tjs_int64 all) { return std::min(from + size, all) - std::max<tjs_int64>(from, 0) >= all * 9 / 10; };
+    return covers(left, layer->GetWidth(), primary->GetWidth()) && covers(top, layer->GetHeight(), primary->GetHeight());
 }
 //---------------------------------------------------------------------------
 void tTJSNI_VideoOverlay::EnsureOverlayLayer(long videoW, long videoH) {

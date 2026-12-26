@@ -57,6 +57,7 @@ ANativeWindow* krkr_AcquireSurface(uint32_t* width, uint32_t* height, uint32_t* 
 #include "visual/ogl/angle_backend.h"
 #include "visual/impl/WindowImpl.h"
 #include "visual/RenderManager.h"
+#include "visual/PerfSwitch.h"
 #include "performance_hint.h"
 #include <atomic>
 #include "psbfile/PSBMedia.h"
@@ -1613,7 +1614,7 @@ static engine_result_t EngineTickImpl(engine_handle_s* impl,
       impl->frame.ready = true;
 #if !defined(__ANDROID__) && !(defined(__APPLE__) && TARGET_OS_IPHONE)
     } else if (!impl->render.iosurface_attached && impl->frame.ready &&
-               !krkr::GetEngineEGLContext().ConsumeFrameDirty()) {
+               !krkr::GetEngineEGLContext().ConsumeFrameDirty() && PERF_SWITCH("skipread", 1)) {
       // Nothing was drawn: what was read last is still right, and nobody has to fetch it again.
       impl->frame.rendered_this_tick = false;
 #endif

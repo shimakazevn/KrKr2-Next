@@ -6,6 +6,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from play import LIB, play  # noqa: E402
@@ -42,10 +43,17 @@ class Film(unittest.TestCase):
         self.assertEqual(sorted(got), ["after", "heard", "over"], a["log"][-3000:])
         return got
 
+    def films(self, *all_):
+        """Several at a time: most of each is waiting"""
+        with ThreadPoolExecutor(3) as pool:
+            return list(pool.map(lambda x: self.film_(*x[0], **x[1]), all_))
+
     def test_two_taps_end_a_film_in_every_way_to_show_one(self):
-        for mode in ("vomOverlay", "vomMixer", "vomLayer"):
+        modes, taps = ("vomOverlay", "vomMixer", "vomLayer"), ([], TAP(1.2), TAP(1.2) + TAP(1.45))
+        got = self.films(*(((m, t), {}) for m in modes for t in taps))
+        for i, mode in enumerate(modes):
             with self.subTest(mode):
-                whole, one, two = (self.film_(mode, t) for t in ([], TAP(1.2), TAP(1.2) + TAP(1.45)))
+                whole, one, two = got[3 * i:3 * i + 3]
                 print("FILM", mode, "alone", whole, "one tap", one, "two taps", two, file=sys.stderr)
                 self.assertGreater(whole["over"], 2500)
                 self.assertGreater(one["over"], 2500)
@@ -53,9 +61,11 @@ class Film(unittest.TestCase):
                 self.assertEqual([one["heard"], two["heard"], two["after"]], [1, 1, 0])
 
     def test_a_film_that_does_not_fill_the_screen_or_never_ends_stays(self):
-        for name, how in (("a small one", dict(size="320x180")), ("a loop", dict(loop="true")), ("a hidden one", dict(place="f.visible = false;"))):
+        ways = (("a small one", dict(size="320x180")), ("a loop", dict(loop="true")), ("a hidden one", dict(place="f.visible = false;")), ("a faint one", dict(place="f.opacity = 90;")),
+                ("one with a part that repeats", dict(place="v.setSegmentLoop(0, 60);")))
+        for (name, _), two in zip(ways, self.films(*((("vomLayer", TAP(1.2) + TAP(1.45)), how) for _, how in ways))):
             with self.subTest(name):
-                two = self.film_("vomLayer", TAP(1.2) + TAP(1.45), **how)
+                print("FILM", name, "two taps", two, file=sys.stderr)
                 self.assertTrue(two["over"] == -1 or two["over"] > 2500, two)
                 self.assertEqual(two["heard"], 2)
 
@@ -86,7 +96,8 @@ class Text(unittest.TestCase):
     def test_letters_that_wait_show_the_same_as_letters_that_do_not(self):
         one, other = (self.text(w) for w in (0, 1))
         self.assertEqual(one["lines"], other["lines"])
-        print("TEXT pictures shown", one["shown"], other["shown"], "the last one", one["sums"][-1:], other["sums"][-1:], file=sys.stderr)
+        print("TEXT pictures shown", one["shown"], other["shown"], "different ones", len(set(one["sums"])), len(set(other["sums"])), "the last one", one["sums"][-1:], other["sums"][-1:],
+              "of the letters", one["lines"][-36:-26], [x[-160:] for x in one["log"].splitlines() if "font" in x.lower() or "xception" in x][:6], file=sys.stderr)
         self.assertGreater(len(set(one["sums"])), 60)       # it does appear bit by bit
         self.assertEqual(one["sums"][-1], other["sums"][-1])
 
@@ -108,9 +119,9 @@ class Text(unittest.TestCase):
 class Work(unittest.TestCase):
     def test_a_picture_that_stands_is_neither_drawn_nor_read_again(self):
         still = 'var n = 0; function tick(t) { if (++n == 20) base.fillRect(100, 100, 50, 50, 0xFFFF0000); if (n == 200) { base.fillRect(300, 100, 50, 50, 0xFF00FF00); } if (n == 320) { System.removeContinuousHandler(tick); done(); } } System.addContinuousHandler(tick);'
-        got = {on: play(still, switches={"skipshow": on}, sums=True, size=[1920, 1080]) for on in (0, 1)}
+        got = {on: play(still, switches={"skipshow": on, "skipread": on}, sums=True, size=[1920, 1080]) for on in (0, 1)}
         for on, a in got.items():
-            print("MEASURE still picture 1920x1080, %s: %.2f ms a frame, %d of %d frames read" % ("after" if on else "before", a["ms"], a["shown"], a["ticks"]), file=sys.stderr)
+            print("MEASURE still picture 1920x1080, %s: %.2f ms a frame, %d of %d frames read" % ("after" if on else "before", a["ms"], a["shown"], a["ticks"]), "pictures", list(dict.fromkeys(a["sums"])), file=sys.stderr)
         order = {on: [s for i, s in enumerate(a["sums"]) if not i or s != a["sums"][i - 1]] for on, a in got.items()}
         self.assertEqual(order[0], order[1])        # the same pictures in the same order
         self.assertLess(got[1]["shown"], 20)
@@ -131,7 +142,7 @@ class Work(unittest.TestCase):
             self.assertLess(got[1][1].get("getdents64", 0), got[0][1]["getdents64"] / 2)
 
     def test_there_is_a_font(self):
-        a = play('var n = 0; M = new TestLayer(win, base); M.setImageSize(200, 60); M.type = ltAlpha; M.fillRect(0, 0, 200, 60, 0); M.font.height = 40; M.drawText(4, 4, "Ag", 0xFFFFFF, 255, true); for (var y = 0; y < 60; y++) for (var x = 0; x < 200; x++) n += M.getMaskPixel(x, y) > 128; lines.add(n); done();')
+        a = play('var n = 0, M = new TestLayer(win, base); M.setImageSize(200, 60); M.type = ltAlpha; M.fillRect(0, 0, 200, 60, 0); M.font.height = 40; M.drawText(4, 4, "Ag", 0xFFFFFF, 255, true); for (var y = 0; y < 60; y++) for (var x = 0; x < 200; x++) n += M.getMaskPixel(x, y) > 128; lines.add(n); done();')
         self.assertNotIn("Could not found any font", a["log"])
         self.assertGreater(int(a["lines"][0]), 100)
 

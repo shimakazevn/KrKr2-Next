@@ -18,7 +18,7 @@ W, H = 1280, 720
 # A window with one layer that fills it. done() ends the test.
 BEFORE = r"""
 class TestWindow extends Window { function TestWindow() { super.Window(); } function finalize() { super.finalize(...); } }
-class TestLayer extends Layer { var heard = ""; function TestLayer(w, p) { super.Layer(w, p); }
+class TestLayer extends Layer { function TestLayer(w, p) { super.Layer(w, p); }
   function onMouseDown(x, y, b, s) { global.told(this, "down", x, y); } function onMouseUp(x, y, b, s) { global.told(this, "up", x, y); } }
 var lines = [], told = function(l, what, x, y) {}, win = new TestWindow(); win.setInnerSize(1280, 720);
 var base = new TestLayer(win, null); base.setImageSize(1280, 720); base.setSizeToImageSize(); base.type = ltOpaque; base.fillRect(0, 0, 1280, 720, 0xFF102030); base.visible = true; win.add(base);

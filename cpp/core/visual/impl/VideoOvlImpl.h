@@ -131,7 +131,9 @@ public:
 
     void SetLoop(bool b);
     [[nodiscard]] bool GetLoop() const { return Loop; }
-    [[nodiscard]] bool IsOn() const { return VideoOverlay && OverlayLayer && Visible && !Loop && Status == ssPlay; }
+    // In a layer of the game (vomLayer) only when it fills the screen, for such films are also parts of a picture
+    [[nodiscard]] bool IsOn() const { return VideoOverlay && !Loop && Status == ssPlay && (Mode == vomLayer ? FillsScreen(Layer1) || FillsScreen(Layer2) : OverlayLayer && Visible); }
+    [[nodiscard]] bool FillsScreen(tTJSNI_BaseLayer *layer) const;
     void EndNow(); // as at its end
 
     void SetLayer1(tTJSNI_BaseLayer *l);
