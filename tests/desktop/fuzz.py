@@ -256,6 +256,8 @@ def known():
     w = b"RIFF" + U32(36) + b"WAVEfmt "
     yield "wav: no channels, no rate", "wav", w + U32(16) + struct.pack("<HHIIHH", 1, 0, 0, 0, 0, 0) + b"data" + U32(0)
     yield "wav: 65535 channels of 65535 bits", "wav", w + U32(16) + struct.pack("<HHIIHH", 1, 65535, 44100, 0xFFFFFFFF, 65535, 65535) + b"data" + U32(0xFFFFFFF0) + bytes(99)
+    for rate in (302011938, 536892962, 0xFFFFFFFF):
+        yield "wav: a rate of %d" % rate, "wav", w + U32(16) + struct.pack("<HHIIHH", 1, 2, rate, 88200, 4, 16) + b"data" + U32(4000) + bytes(4000)
     yield "wav: chunks that lead back", "wav", w + U32(0xFFFFFFF8) + bytes(40)
 
 

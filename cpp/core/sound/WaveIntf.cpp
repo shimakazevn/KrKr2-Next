@@ -762,8 +762,15 @@ tTVPWaveDecoder *TVPCreateWaveDecoder(const ttstr &storagename) {
     for(; i >= 0; i--) {
         tTVPWaveDecoder *decoder;
         decoder = TVPWaveDecoderManager.Creators[i]->Create(storagename, ext);
-        if(decoder)
+        if(!decoder)
+            continue;
+        // Buffers are made for seconds of this format, and their sizes counted in 32 bits: a damaged header asks for gigabytes, or for less than nothing
+        tTVPWaveFormat format{};
+        decoder->GetFormat(format);
+        if(format.SamplesPerSec >= 1 && format.SamplesPerSec <= 768000 && format.Channels >= 1 && format.Channels <= 32 &&
+           format.BytesPerSample >= 1 && format.BytesPerSample <= 8)
             return decoder;
+        delete decoder;
     }
 
     TVPThrowExceptionMessage(TVPUnknownWaveFormat, storagename);
