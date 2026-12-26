@@ -45,7 +45,7 @@
 #ifndef YY_YY_TJSDATE_TAB_HPP_INCLUDED
 # define YY_YY_TJSDATE_TAB_HPP_INCLUDED
 // "%code requires" blocks.
-#line 14 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjsdate.y"
+#line 14 "tjsdate.y"
 
 #include "tjsTypes.h"
 
@@ -181,7 +181,7 @@ namespace TJSDate {
 # define YYDEBUG 0
 #endif
 
-#line 5 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjsdate.y"
+#line 5 "tjsdate.y"
 namespace TJSDate {
 #line 187 "tjsdate.tab.hpp"
 
@@ -196,7 +196,7 @@ namespace TJSDate {
     /// Symbol semantic values.
     union semantic_type
     {
-#line 25 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjsdate.y"
+#line 25 "tjsdate.y"
 
 	tjs_int32 val;
 
@@ -778,7 +778,7 @@ namespace TJSDate {
   };
 
 
-#line 5 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjsdate.y"
+#line 5 "tjsdate.y"
 } // TJSDate
 #line 784 "tjsdate.tab.hpp"
 

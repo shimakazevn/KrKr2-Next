@@ -35,7 +35,7 @@
 // private implementation details that can be changed or removed.
 
 // "%code top" blocks.
-#line 9 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjs.y"
+#line 9 "tjs.y"
 
 #include <cstdlib>
 
@@ -134,7 +134,7 @@
 #define YYERROR         goto yyerrorlab
 #define YYRECOVERING()  (!!yyerrstatus_)
 
-#line 6 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjs.y"
+#line 6 "tjs.y"
 namespace TJS {
 #line 140 "tjs.tab.cpp"
 
@@ -585,20 +585,20 @@ namespace TJS {
           switch (yyn)
             {
   case 3: // $@1: %empty
-#line 202 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjs.y"
+#line 202 "tjs.y"
                                                                                         { ptr->PushContextStack(TJS_W("global"),
 												ctTopLevel); }
 #line 592 "tjs.tab.cpp"
     break;
 
   case 4: // global_list: $@1 def_list
-#line 204 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjs.y"
+#line 204 "tjs.y"
                                                                                 { ptr->PopContextStack(); }
 #line 598 "tjs.tab.cpp"
     break;
 
   case 7: // def_list: def_list error ";"
-#line 211 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjs.y"
+#line 211 "tjs.y"
                                                                 { if(ptr->CompileErrorCount>20)
 												YYABORT;
 											  else yyerrok; }
@@ -606,172 +606,172 @@ namespace TJS {
     break;
 
   case 11: // statement: expr ";"
-#line 225 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjs.y"
+#line 225 "tjs.y"
                                                                                 { cc->CreateExprCode((yystack_[1].value.np)); }
 #line 612 "tjs.tab.cpp"
     break;
 
   case 17: // statement: "break" ";"
-#line 231 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjs.y"
+#line 231 "tjs.y"
                                                                         { cc->DoBreak(); }
 #line 618 "tjs.tab.cpp"
     break;
 
   case 18: // statement: "continue" ";"
-#line 232 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjs.y"
+#line 232 "tjs.y"
                                                                         { cc->DoContinue(); }
 #line 624 "tjs.tab.cpp"
     break;
 
   case 19: // statement: "debugger" ";"
-#line 233 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjs.y"
+#line 233 "tjs.y"
                                                                         { cc->DoDebugger(); }
 #line 630 "tjs.tab.cpp"
     break;
 
   case 30: // $@2: %empty
-#line 248 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjs.y"
+#line 248 "tjs.y"
                                                                                 { cc->EnterBlock(); }
 #line 636 "tjs.tab.cpp"
     break;
 
   case 31: // block: "{" $@2 def_list "}"
-#line 250 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjs.y"
+#line 250 "tjs.y"
                                                                                 { cc->ExitBlock(); }
 #line 642 "tjs.tab.cpp"
     break;
 
   case 32: // $@3: %empty
-#line 255 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjs.y"
+#line 255 "tjs.y"
                                                                                 { cc->EnterWhileCode(false); }
 #line 648 "tjs.tab.cpp"
     break;
 
   case 33: // $@4: %empty
-#line 256 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjs.y"
+#line 256 "tjs.y"
                                                                         { cc->CreateWhileExprCode((yystack_[1].value.np), false); }
 #line 654 "tjs.tab.cpp"
     break;
 
   case 34: // while: "while" $@3 "(" expr ")" $@4 block_or_statement
-#line 257 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjs.y"
+#line 257 "tjs.y"
                                                                 { cc->ExitWhileCode(false); }
 #line 660 "tjs.tab.cpp"
     break;
 
   case 35: // $@5: %empty
-#line 262 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjs.y"
+#line 262 "tjs.y"
                                                                                 { cc->EnterWhileCode(true); }
 #line 666 "tjs.tab.cpp"
     break;
 
   case 36: // $@6: %empty
-#line 265 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjs.y"
+#line 265 "tjs.y"
                                                                         { cc->CreateWhileExprCode((yystack_[1].value.np), true); }
 #line 672 "tjs.tab.cpp"
     break;
 
   case 37: // do_while: "do" $@5 block_or_statement "while" "(" expr ")" $@6 ";"
-#line 266 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjs.y"
+#line 266 "tjs.y"
                                                                                 { cc->ExitWhileCode(true); }
 #line 678 "tjs.tab.cpp"
     break;
 
   case 38: // $@7: %empty
-#line 271 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjs.y"
+#line 271 "tjs.y"
                                                                                 { cc->EnterIfCode(); }
 #line 684 "tjs.tab.cpp"
     break;
 
   case 39: // $@8: %empty
-#line 272 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjs.y"
+#line 272 "tjs.y"
                                                                                 { cc->CreateIfExprCode((yystack_[0].value.np)); }
 #line 690 "tjs.tab.cpp"
     break;
 
   case 40: // if: "if" "(" $@7 expr $@8 ")" block_or_statement
-#line 273 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjs.y"
+#line 273 "tjs.y"
                                                                 { cc->ExitIfCode(); }
 #line 696 "tjs.tab.cpp"
     break;
 
   case 41: // $@9: %empty
-#line 278 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjs.y"
+#line 278 "tjs.y"
                                                                                 { cc->EnterElseCode(); }
 #line 702 "tjs.tab.cpp"
     break;
 
   case 42: // if_else: if "else" $@9 block_or_statement
-#line 279 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjs.y"
+#line 279 "tjs.y"
                                                                 { cc->ExitElseCode(); }
 #line 708 "tjs.tab.cpp"
     break;
 
   case 43: // for: "for" "(" for_first_clause ";" for_second_clause ";" for_third_clause ")" block_or_statement
-#line 288 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjs.y"
+#line 288 "tjs.y"
                                                                 { cc->ExitForCode(); }
 #line 714 "tjs.tab.cpp"
     break;
 
   case 44: // for_first_clause: %empty
-#line 294 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjs.y"
+#line 294 "tjs.y"
                                                                         { cc->EnterForCode(); }
 #line 720 "tjs.tab.cpp"
     break;
 
   case 45: // $@10: %empty
-#line 295 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjs.y"
+#line 295 "tjs.y"
                                                                                         { cc->EnterForCode(); }
 #line 726 "tjs.tab.cpp"
     break;
 
   case 47: // for_first_clause: expr
-#line 297 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjs.y"
+#line 297 "tjs.y"
                                                                                 { cc->EnterForCode();
 											  cc->CreateExprCode((yystack_[0].value.np)); }
 #line 733 "tjs.tab.cpp"
     break;
 
   case 48: // for_second_clause: %empty
-#line 303 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjs.y"
+#line 303 "tjs.y"
                                                                         { cc->CreateForExprCode(NULL); }
 #line 739 "tjs.tab.cpp"
     break;
 
   case 49: // for_second_clause: expr
-#line 304 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjs.y"
+#line 304 "tjs.y"
                                                                                 { cc->CreateForExprCode((yystack_[0].value.np)); }
 #line 745 "tjs.tab.cpp"
     break;
 
   case 50: // for_third_clause: %empty
-#line 309 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjs.y"
+#line 309 "tjs.y"
                                                                         { cc->SetForThirdExprCode(NULL); }
 #line 751 "tjs.tab.cpp"
     break;
 
   case 51: // for_third_clause: expr
-#line 310 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjs.y"
+#line 310 "tjs.y"
                                                                                 { cc->SetForThirdExprCode((yystack_[0].value.np)); }
 #line 757 "tjs.tab.cpp"
     break;
 
   case 57: // variable_id: T_SYMBOL variable_type
-#line 333 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjs.y"
+#line 333 "tjs.y"
                                                                 { cc->AddLocalVariable(
 												lx->GetString((yystack_[1].value.num))); }
 #line 764 "tjs.tab.cpp"
     break;
 
   case 58: // variable_id: T_SYMBOL variable_type "=" expr_no_comma
-#line 335 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjs.y"
+#line 335 "tjs.y"
                                                         { cc->InitLocalVariable(
 											  lx->GetString((yystack_[3].value.num)), (yystack_[0].value.np)); }
 #line 771 "tjs.tab.cpp"
     break;
 
   case 66: // $@11: %empty
-#line 352 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjs.y"
+#line 352 "tjs.y"
                                                                 { ptr->PushContextStack(
 												lx->GetString((yystack_[0].value.num)),
 											  ctFunction);
@@ -780,13 +780,13 @@ namespace TJS {
     break;
 
   case 67: // func_def: "function" T_SYMBOL $@11 func_decl_arg_opt variable_type block
-#line 357 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjs.y"
+#line 357 "tjs.y"
                                                                                 { cc->ExitBlock(); ptr->PopContextStack(); }
 #line 786 "tjs.tab.cpp"
     break;
 
   case 68: // $@12: %empty
-#line 362 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjs.y"
+#line 362 "tjs.y"
                                                                         { ptr->PushContextStack(
 												TJS_W("(anonymous)"),
 											  ctExprFunction);
@@ -795,7 +795,7 @@ namespace TJS {
     break;
 
   case 69: // func_expr_def: "function" $@12 func_decl_arg_opt variable_type block
-#line 367 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjs.y"
+#line 367 "tjs.y"
                                                                                 { cc->ExitBlock();
 											  tTJSVariant v(cc);
 											  ptr->PopContextStack();
@@ -805,35 +805,35 @@ namespace TJS {
     break;
 
   case 78: // func_decl_arg: T_SYMBOL variable_type
-#line 394 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjs.y"
+#line 394 "tjs.y"
                                                                 { cc->AddFunctionDeclArg(
 												lx->GetString((yystack_[1].value.num)), NULL); }
 #line 812 "tjs.tab.cpp"
     break;
 
   case 79: // func_decl_arg: T_SYMBOL variable_type "=" expr_no_comma
-#line 396 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjs.y"
+#line 396 "tjs.y"
                                                         { cc->AddFunctionDeclArg(
 												lx->GetString((yystack_[3].value.num)), (yystack_[0].value.np)); }
 #line 819 "tjs.tab.cpp"
     break;
 
   case 80: // func_decl_arg_collapse: "*"
-#line 401 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjs.y"
+#line 401 "tjs.y"
                                                                                 { cc->AddFunctionDeclArgCollapse(
 												NULL); }
 #line 826 "tjs.tab.cpp"
     break;
 
   case 81: // func_decl_arg_collapse: T_SYMBOL variable_type "*"
-#line 403 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjs.y"
+#line 403 "tjs.y"
                                                         { cc->AddFunctionDeclArgCollapse(
 												lx->GetString((yystack_[2].value.num))); }
 #line 833 "tjs.tab.cpp"
     break;
 
   case 82: // $@13: %empty
-#line 415 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjs.y"
+#line 415 "tjs.y"
                                                                                 { ptr->PushContextStack(
 												lx->GetString((yystack_[1].value.num)),
 												ctProperty); }
@@ -841,13 +841,13 @@ namespace TJS {
     break;
 
   case 83: // property_def: "property" T_SYMBOL "{" $@13 property_handler_def_list "}"
-#line 419 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjs.y"
+#line 419 "tjs.y"
                                                                                 { ptr->PopContextStack(); }
 #line 847 "tjs.tab.cpp"
     break;
 
   case 88: // $@14: %empty
-#line 430 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjs.y"
+#line 430 "tjs.y"
                                                         { ptr->PushContextStack(
 												TJS_W("(setter)"),
 												ctPropertySetter);
@@ -858,14 +858,14 @@ namespace TJS {
     break;
 
   case 89: // property_handler_setter: "setter" "(" T_SYMBOL variable_type ")" $@14 block
-#line 436 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjs.y"
+#line 436 "tjs.y"
                                                                                 { cc->ExitBlock();
 											  ptr->PopContextStack(); }
 #line 865 "tjs.tab.cpp"
     break;
 
   case 90: // $@15: %empty
-#line 441 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjs.y"
+#line 441 "tjs.y"
                                                         { ptr->PushContextStack(
 												TJS_W("(getter)"),
 												ctPropertyGetter);
@@ -874,14 +874,14 @@ namespace TJS {
     break;
 
   case 91: // property_handler_getter: property_getter_handler_head $@15 block
-#line 445 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjs.y"
+#line 445 "tjs.y"
                                                                                 { cc->ExitBlock();
 											  ptr->PopContextStack(); }
 #line 881 "tjs.tab.cpp"
     break;
 
   case 94: // $@16: %empty
-#line 457 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjs.y"
+#line 457 "tjs.y"
                                                                         { ptr->PushContextStack(
 												lx->GetString((yystack_[0].value.num)),
 												ctClass); }
@@ -889,650 +889,650 @@ namespace TJS {
     break;
 
   case 95: // class_def: "class" T_SYMBOL $@16 class_extender block
-#line 461 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjs.y"
+#line 461 "tjs.y"
                                                                                 { ptr->PopContextStack(); }
 #line 895 "tjs.tab.cpp"
     break;
 
   case 97: // class_extender: "extends" expr_no_comma
-#line 466 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjs.y"
+#line 466 "tjs.y"
                                                                 { cc->CreateExtendsExprCode((yystack_[0].value.np), true); }
 #line 901 "tjs.tab.cpp"
     break;
 
   case 98: // $@17: %empty
-#line 467 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjs.y"
+#line 467 "tjs.y"
                                                         { cc->CreateExtendsExprCode((yystack_[1].value.np), false); }
 #line 907 "tjs.tab.cpp"
     break;
 
   case 102: // extends_name: expr_no_comma
-#line 477 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjs.y"
+#line 477 "tjs.y"
                                                                         { cc->CreateExtendsExprCode((yystack_[0].value.np), false); }
 #line 913 "tjs.tab.cpp"
     break;
 
   case 103: // return: "return" ";"
-#line 482 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjs.y"
+#line 482 "tjs.y"
                                                                         { cc->ReturnFromFunc(NULL); }
 #line 919 "tjs.tab.cpp"
     break;
 
   case 104: // return: "return" expr ";"
-#line 483 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjs.y"
+#line 483 "tjs.y"
                                                                         { cc->ReturnFromFunc((yystack_[1].value.np)); }
 #line 925 "tjs.tab.cpp"
     break;
 
   case 105: // $@18: %empty
-#line 490 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjs.y"
+#line 490 "tjs.y"
                                                                                 { cc->EnterSwitchCode((yystack_[1].value.np)); }
 #line 931 "tjs.tab.cpp"
     break;
 
   case 106: // switch: "switch" "(" expr ")" $@18 block
-#line 491 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjs.y"
+#line 491 "tjs.y"
                                                                                 { cc->ExitSwitchCode(); }
 #line 937 "tjs.tab.cpp"
     break;
 
   case 107: // $@19: %empty
-#line 497 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjs.y"
+#line 497 "tjs.y"
                                                                                 { cc->EnterWithCode((yystack_[1].value.np)); }
 #line 943 "tjs.tab.cpp"
     break;
 
   case 108: // with: "with" "(" expr ")" $@19 block_or_statement
-#line 498 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjs.y"
+#line 498 "tjs.y"
                                                                 { cc->ExitWithCode(); }
 #line 949 "tjs.tab.cpp"
     break;
 
   case 109: // case: "case" expr ":"
-#line 503 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjs.y"
+#line 503 "tjs.y"
                                                                         { cc->ProcessCaseCode((yystack_[1].value.np)); }
 #line 955 "tjs.tab.cpp"
     break;
 
   case 110: // case: "default" ":"
-#line 504 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjs.y"
+#line 504 "tjs.y"
                                                                         { cc->ProcessCaseCode(NULL); }
 #line 961 "tjs.tab.cpp"
     break;
 
   case 111: // $@20: %empty
-#line 509 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjs.y"
+#line 509 "tjs.y"
                                                                                 { cc->EnterTryCode(); }
 #line 967 "tjs.tab.cpp"
     break;
 
   case 112: // try: "try" $@20 block_or_statement catch block_or_statement
-#line 512 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjs.y"
+#line 512 "tjs.y"
                                                                 { cc->ExitTryCode(); }
 #line 973 "tjs.tab.cpp"
     break;
 
   case 113: // catch: "catch"
-#line 516 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjs.y"
+#line 516 "tjs.y"
                                                                                 { cc->EnterCatchCode(NULL); }
 #line 979 "tjs.tab.cpp"
     break;
 
   case 114: // catch: "catch" "(" ")"
-#line 517 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjs.y"
+#line 517 "tjs.y"
                                                                         { cc->EnterCatchCode(NULL); }
 #line 985 "tjs.tab.cpp"
     break;
 
   case 115: // catch: "catch" "(" T_SYMBOL ")"
-#line 518 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjs.y"
+#line 518 "tjs.y"
                                                                 { cc->EnterCatchCode(
 												lx->GetString((yystack_[1].value.num))); }
 #line 992 "tjs.tab.cpp"
     break;
 
   case 116: // throw: "throw" expr ";"
-#line 524 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjs.y"
+#line 524 "tjs.y"
                                                                         { cc->ProcessThrowCode((yystack_[1].value.np)); }
 #line 998 "tjs.tab.cpp"
     break;
 
   case 117: // expr_no_comma: assign_expr
-#line 529 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjs.y"
+#line 529 "tjs.y"
                                                                                 { (yylhs.value.np) = (yystack_[0].value.np); }
 #line 1004 "tjs.tab.cpp"
     break;
 
   case 118: // expr: comma_expr
-#line 533 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjs.y"
+#line 533 "tjs.y"
                                                                                 { (yylhs.value.np) = (yystack_[0].value.np); }
 #line 1010 "tjs.tab.cpp"
     break;
 
   case 119: // expr: comma_expr "if" expr
-#line 534 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjs.y"
+#line 534 "tjs.y"
                                                                         { (yylhs.value.np) = cc->MakeNP2(token::T_IF, (yystack_[2].value.np), (yystack_[0].value.np)); }
 #line 1016 "tjs.tab.cpp"
     break;
 
   case 120: // comma_expr: assign_expr
-#line 539 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjs.y"
+#line 539 "tjs.y"
                                                                                 { (yylhs.value.np) = (yystack_[0].value.np); }
 #line 1022 "tjs.tab.cpp"
     break;
 
   case 121: // comma_expr: comma_expr "," assign_expr
-#line 540 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjs.y"
+#line 540 "tjs.y"
                                                                 { (yylhs.value.np) = cc->MakeNP2(token::T_COMMA, (yystack_[2].value.np), (yystack_[0].value.np)); }
 #line 1028 "tjs.tab.cpp"
     break;
 
   case 122: // assign_expr: cond_expr
-#line 545 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjs.y"
+#line 545 "tjs.y"
                                                                                         { (yylhs.value.np) = (yystack_[0].value.np); }
 #line 1034 "tjs.tab.cpp"
     break;
 
   case 123: // assign_expr: cond_expr "<->" assign_expr
-#line 546 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjs.y"
+#line 546 "tjs.y"
                                                                 { (yylhs.value.np) = cc->MakeNP2(token::T_SWAP, (yystack_[2].value.np), (yystack_[0].value.np)); }
 #line 1040 "tjs.tab.cpp"
     break;
 
   case 124: // assign_expr: cond_expr "=" assign_expr
-#line 547 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjs.y"
+#line 547 "tjs.y"
                                                                         { (yylhs.value.np) = cc->MakeNP2(token::T_EQUAL, (yystack_[2].value.np), (yystack_[0].value.np)); }
 #line 1046 "tjs.tab.cpp"
     break;
 
   case 125: // assign_expr: cond_expr "&=" assign_expr
-#line 548 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjs.y"
+#line 548 "tjs.y"
                                                                 { (yylhs.value.np) = cc->MakeNP2(token::T_AMPERSANDEQUAL, (yystack_[2].value.np), (yystack_[0].value.np)); }
 #line 1052 "tjs.tab.cpp"
     break;
 
   case 126: // assign_expr: cond_expr "|=" assign_expr
-#line 549 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjs.y"
+#line 549 "tjs.y"
                                                                 { (yylhs.value.np) = cc->MakeNP2(token::T_VERTLINEEQUAL, (yystack_[2].value.np), (yystack_[0].value.np)); }
 #line 1058 "tjs.tab.cpp"
     break;
 
   case 127: // assign_expr: cond_expr "^=" assign_expr
-#line 550 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjs.y"
+#line 550 "tjs.y"
                                                                 { (yylhs.value.np) = cc->MakeNP2(token::T_CHEVRONEQUAL, (yystack_[2].value.np), (yystack_[0].value.np)); }
 #line 1064 "tjs.tab.cpp"
     break;
 
   case 128: // assign_expr: cond_expr "-=" assign_expr
-#line 551 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjs.y"
+#line 551 "tjs.y"
                                                                 { (yylhs.value.np) = cc->MakeNP2(token::T_MINUSEQUAL, (yystack_[2].value.np), (yystack_[0].value.np)); }
 #line 1070 "tjs.tab.cpp"
     break;
 
   case 129: // assign_expr: cond_expr "+=" assign_expr
-#line 552 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjs.y"
+#line 552 "tjs.y"
                                                                 { (yylhs.value.np) = cc->MakeNP2(token::T_PLUSEQUAL, (yystack_[2].value.np), (yystack_[0].value.np)); }
 #line 1076 "tjs.tab.cpp"
     break;
 
   case 130: // assign_expr: cond_expr "%=" assign_expr
-#line 553 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjs.y"
+#line 553 "tjs.y"
                                                                 { (yylhs.value.np) = cc->MakeNP2(token::T_PERCENTEQUAL, (yystack_[2].value.np), (yystack_[0].value.np)); }
 #line 1082 "tjs.tab.cpp"
     break;
 
   case 131: // assign_expr: cond_expr "/=" assign_expr
-#line 554 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjs.y"
+#line 554 "tjs.y"
                                                                 { (yylhs.value.np) = cc->MakeNP2(token::T_SLASHEQUAL, (yystack_[2].value.np), (yystack_[0].value.np)); }
 #line 1088 "tjs.tab.cpp"
     break;
 
   case 132: // assign_expr: cond_expr "\\=" assign_expr
-#line 555 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjs.y"
+#line 555 "tjs.y"
                                                                 { (yylhs.value.np) = cc->MakeNP2(token::T_BACKSLASHEQUAL, (yystack_[2].value.np), (yystack_[0].value.np)); }
 #line 1094 "tjs.tab.cpp"
     break;
 
   case 133: // assign_expr: cond_expr "*=" assign_expr
-#line 556 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjs.y"
+#line 556 "tjs.y"
                                                                 { (yylhs.value.np) = cc->MakeNP2(token::T_ASTERISKEQUAL, (yystack_[2].value.np), (yystack_[0].value.np)); }
 #line 1100 "tjs.tab.cpp"
     break;
 
   case 134: // assign_expr: cond_expr "||=" assign_expr
-#line 557 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjs.y"
+#line 557 "tjs.y"
                                                                 { (yylhs.value.np) = cc->MakeNP2(token::T_LOGICALOREQUAL, (yystack_[2].value.np), (yystack_[0].value.np)); }
 #line 1106 "tjs.tab.cpp"
     break;
 
   case 135: // assign_expr: cond_expr "&&=" assign_expr
-#line 558 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjs.y"
+#line 558 "tjs.y"
                                                                 { (yylhs.value.np) = cc->MakeNP2(token::T_LOGICALANDEQUAL, (yystack_[2].value.np), (yystack_[0].value.np)); }
 #line 1112 "tjs.tab.cpp"
     break;
 
   case 136: // assign_expr: cond_expr ">>=" assign_expr
-#line 559 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjs.y"
+#line 559 "tjs.y"
                                                                 { (yylhs.value.np) = cc->MakeNP2(token::T_RARITHSHIFTEQUAL, (yystack_[2].value.np), (yystack_[0].value.np)); }
 #line 1118 "tjs.tab.cpp"
     break;
 
   case 137: // assign_expr: cond_expr "<<=" assign_expr
-#line 560 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjs.y"
+#line 560 "tjs.y"
                                                                 { (yylhs.value.np) = cc->MakeNP2(token::T_LARITHSHIFTEQUAL, (yystack_[2].value.np), (yystack_[0].value.np)); }
 #line 1124 "tjs.tab.cpp"
     break;
 
   case 138: // assign_expr: cond_expr ">>>=" assign_expr
-#line 561 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjs.y"
+#line 561 "tjs.y"
                                                                 { (yylhs.value.np) = cc->MakeNP2(token::T_RBITSHIFTEQUAL, (yystack_[2].value.np), (yystack_[0].value.np)); }
 #line 1130 "tjs.tab.cpp"
     break;
 
   case 139: // cond_expr: logical_or_expr
-#line 566 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjs.y"
+#line 566 "tjs.y"
                                                                                 { (yylhs.value.np) = (yystack_[0].value.np); }
 #line 1136 "tjs.tab.cpp"
     break;
 
   case 140: // cond_expr: logical_or_expr "?" cond_expr ":" cond_expr
-#line 569 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjs.y"
+#line 569 "tjs.y"
                                                                                         { (yylhs.value.np) = cc->MakeNP3(token::T_QUESTION, (yystack_[4].value.np), (yystack_[2].value.np), (yystack_[0].value.np)); }
 #line 1142 "tjs.tab.cpp"
     break;
 
   case 141: // logical_or_expr: logical_and_expr
-#line 575 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjs.y"
+#line 575 "tjs.y"
                                                                                 { (yylhs.value.np) = (yystack_[0].value.np); }
 #line 1148 "tjs.tab.cpp"
     break;
 
   case 142: // logical_or_expr: logical_or_expr "||" logical_and_expr
-#line 576 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjs.y"
+#line 576 "tjs.y"
                                                         { (yylhs.value.np) = cc->MakeNP2(token::T_LOGICALOR, (yystack_[2].value.np), (yystack_[0].value.np)); }
 #line 1154 "tjs.tab.cpp"
     break;
 
   case 143: // logical_and_expr: inclusive_or_expr
-#line 580 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjs.y"
+#line 580 "tjs.y"
                                                                                 { (yylhs.value.np) = (yystack_[0].value.np); }
 #line 1160 "tjs.tab.cpp"
     break;
 
   case 144: // logical_and_expr: logical_and_expr "&&" inclusive_or_expr
-#line 582 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjs.y"
+#line 582 "tjs.y"
                                                                                 { (yylhs.value.np) = cc->MakeNP2(token::T_LOGICALAND, (yystack_[2].value.np), (yystack_[0].value.np)); }
 #line 1166 "tjs.tab.cpp"
     break;
 
   case 145: // inclusive_or_expr: exclusive_or_expr
-#line 586 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjs.y"
+#line 586 "tjs.y"
                                                                                 { (yylhs.value.np) = (yystack_[0].value.np); }
 #line 1172 "tjs.tab.cpp"
     break;
 
   case 146: // inclusive_or_expr: inclusive_or_expr "|" exclusive_or_expr
-#line 587 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjs.y"
+#line 587 "tjs.y"
                                                         { (yylhs.value.np) = cc->MakeNP2(token::T_VERTLINE, (yystack_[2].value.np), (yystack_[0].value.np)); }
 #line 1178 "tjs.tab.cpp"
     break;
 
   case 147: // exclusive_or_expr: and_expr
-#line 591 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjs.y"
+#line 591 "tjs.y"
                                                                                         { (yylhs.value.np) = (yystack_[0].value.np); }
 #line 1184 "tjs.tab.cpp"
     break;
 
   case 148: // exclusive_or_expr: exclusive_or_expr "^" and_expr
-#line 592 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjs.y"
+#line 592 "tjs.y"
                                                                 { (yylhs.value.np) = cc->MakeNP2(token::T_CHEVRON, (yystack_[2].value.np), (yystack_[0].value.np)); }
 #line 1190 "tjs.tab.cpp"
     break;
 
   case 149: // and_expr: identical_expr
-#line 596 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjs.y"
+#line 596 "tjs.y"
                                                                                 { (yylhs.value.np) = (yystack_[0].value.np); }
 #line 1196 "tjs.tab.cpp"
     break;
 
   case 150: // and_expr: and_expr "&" identical_expr
-#line 597 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjs.y"
+#line 597 "tjs.y"
                                                                 { (yylhs.value.np) = cc->MakeNP2(token::T_AMPERSAND, (yystack_[2].value.np), (yystack_[0].value.np)); }
 #line 1202 "tjs.tab.cpp"
     break;
 
   case 151: // identical_expr: compare_expr
-#line 601 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjs.y"
+#line 601 "tjs.y"
                                                                                 { (yylhs.value.np) = (yystack_[0].value.np); }
 #line 1208 "tjs.tab.cpp"
     break;
 
   case 152: // identical_expr: identical_expr "!=" compare_expr
-#line 602 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjs.y"
+#line 602 "tjs.y"
                                                                 { (yylhs.value.np) = cc->MakeNP2(token::T_NOTEQUAL, (yystack_[2].value.np), (yystack_[0].value.np)); }
 #line 1214 "tjs.tab.cpp"
     break;
 
   case 153: // identical_expr: identical_expr "==" compare_expr
-#line 603 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjs.y"
+#line 603 "tjs.y"
                                                                 { (yylhs.value.np) = cc->MakeNP2(token::T_EQUALEQUAL, (yystack_[2].value.np), (yystack_[0].value.np)); }
 #line 1220 "tjs.tab.cpp"
     break;
 
   case 154: // identical_expr: identical_expr "!==" compare_expr
-#line 604 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjs.y"
+#line 604 "tjs.y"
                                                                 { (yylhs.value.np) = cc->MakeNP2(token::T_DISCNOTEQUAL, (yystack_[2].value.np), (yystack_[0].value.np)); }
 #line 1226 "tjs.tab.cpp"
     break;
 
   case 155: // identical_expr: identical_expr "===" compare_expr
-#line 605 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjs.y"
+#line 605 "tjs.y"
                                                                 { (yylhs.value.np) = cc->MakeNP2(token::T_DISCEQUAL, (yystack_[2].value.np), (yystack_[0].value.np)); }
 #line 1232 "tjs.tab.cpp"
     break;
 
   case 156: // compare_expr: shift_expr
-#line 609 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjs.y"
+#line 609 "tjs.y"
                                                                                 { (yylhs.value.np) = (yystack_[0].value.np); }
 #line 1238 "tjs.tab.cpp"
     break;
 
   case 157: // compare_expr: compare_expr "<" shift_expr
-#line 610 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjs.y"
+#line 610 "tjs.y"
                                                                 { (yylhs.value.np) = cc->MakeNP2(token::T_LT, (yystack_[2].value.np), (yystack_[0].value.np)); }
 #line 1244 "tjs.tab.cpp"
     break;
 
   case 158: // compare_expr: compare_expr ">" shift_expr
-#line 611 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjs.y"
+#line 611 "tjs.y"
                                                                 { (yylhs.value.np) = cc->MakeNP2(token::T_GT, (yystack_[2].value.np), (yystack_[0].value.np)); }
 #line 1250 "tjs.tab.cpp"
     break;
 
   case 159: // compare_expr: compare_expr "<=" shift_expr
-#line 612 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjs.y"
+#line 612 "tjs.y"
                                                                 { (yylhs.value.np) = cc->MakeNP2(token::T_LTOREQUAL, (yystack_[2].value.np), (yystack_[0].value.np)); }
 #line 1256 "tjs.tab.cpp"
     break;
 
   case 160: // compare_expr: compare_expr ">=" shift_expr
-#line 613 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjs.y"
+#line 613 "tjs.y"
                                                                 { (yylhs.value.np) = cc->MakeNP2(token::T_GTOREQUAL, (yystack_[2].value.np), (yystack_[0].value.np)); }
 #line 1262 "tjs.tab.cpp"
     break;
 
   case 161: // shift_expr: add_sub_expr
-#line 617 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjs.y"
+#line 617 "tjs.y"
                                                                                 { (yylhs.value.np) = (yystack_[0].value.np); }
 #line 1268 "tjs.tab.cpp"
     break;
 
   case 162: // shift_expr: shift_expr ">>" add_sub_expr
-#line 618 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjs.y"
+#line 618 "tjs.y"
                                                                 { (yylhs.value.np) = cc->MakeNP2(token::T_RARITHSHIFT, (yystack_[2].value.np), (yystack_[0].value.np)); }
 #line 1274 "tjs.tab.cpp"
     break;
 
   case 163: // shift_expr: shift_expr "<<" add_sub_expr
-#line 619 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjs.y"
+#line 619 "tjs.y"
                                                                 { (yylhs.value.np) = cc->MakeNP2(token::T_LARITHSHIFT, (yystack_[2].value.np), (yystack_[0].value.np)); }
 #line 1280 "tjs.tab.cpp"
     break;
 
   case 164: // shift_expr: shift_expr ">>>" add_sub_expr
-#line 620 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjs.y"
+#line 620 "tjs.y"
                                                                 { (yylhs.value.np) = cc->MakeNP2(token::T_RBITSHIFT, (yystack_[2].value.np), (yystack_[0].value.np)); }
 #line 1286 "tjs.tab.cpp"
     break;
 
   case 165: // add_sub_expr: mul_div_expr
-#line 625 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjs.y"
+#line 625 "tjs.y"
                                                                                 { (yylhs.value.np) = (yystack_[0].value.np); }
 #line 1292 "tjs.tab.cpp"
     break;
 
   case 166: // add_sub_expr: add_sub_expr "+" mul_div_expr
-#line 626 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjs.y"
+#line 626 "tjs.y"
                                                                 { (yylhs.value.np) = cc->MakeNP2(token::T_PLUS, (yystack_[2].value.np), (yystack_[0].value.np)); }
 #line 1298 "tjs.tab.cpp"
     break;
 
   case 167: // add_sub_expr: add_sub_expr "-" mul_div_expr
-#line 627 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjs.y"
+#line 627 "tjs.y"
                                                                 { (yylhs.value.np) = cc->MakeNP2(token::T_MINUS, (yystack_[2].value.np), (yystack_[0].value.np)); }
 #line 1304 "tjs.tab.cpp"
     break;
 
   case 168: // mul_div_expr: unary_expr
-#line 631 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjs.y"
+#line 631 "tjs.y"
                                                                                 { (yylhs.value.np) = (yystack_[0].value.np); }
 #line 1310 "tjs.tab.cpp"
     break;
 
   case 169: // mul_div_expr: mul_div_expr "%" unary_expr
-#line 632 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjs.y"
+#line 632 "tjs.y"
                                                                 { (yylhs.value.np) = cc->MakeNP2(token::T_PERCENT, (yystack_[2].value.np), (yystack_[0].value.np)); }
 #line 1316 "tjs.tab.cpp"
     break;
 
   case 170: // mul_div_expr: mul_div_expr "/" unary_expr
-#line 633 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjs.y"
+#line 633 "tjs.y"
                                                                 { (yylhs.value.np) = cc->MakeNP2(token::T_SLASH, (yystack_[2].value.np), (yystack_[0].value.np)); }
 #line 1322 "tjs.tab.cpp"
     break;
 
   case 171: // mul_div_expr: mul_div_expr "\\" unary_expr
-#line 634 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjs.y"
+#line 634 "tjs.y"
                                                                 { (yylhs.value.np) = cc->MakeNP2(token::T_BACKSLASH, (yystack_[2].value.np), (yystack_[0].value.np)); }
 #line 1328 "tjs.tab.cpp"
     break;
 
   case 172: // mul_div_expr: mul_div_expr_and_asterisk unary_expr
-#line 635 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjs.y"
+#line 635 "tjs.y"
                                                         { (yylhs.value.np) = cc->MakeNP2(token::T_ASTERISK, (yystack_[1].value.np), (yystack_[0].value.np)); }
 #line 1334 "tjs.tab.cpp"
     break;
 
   case 173: // mul_div_expr_and_asterisk: mul_div_expr "*"
-#line 639 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjs.y"
+#line 639 "tjs.y"
                                                                                 { (yylhs.value.np) = (yystack_[1].value.np); }
 #line 1340 "tjs.tab.cpp"
     break;
 
   case 174: // unary_expr: incontextof_expr
-#line 643 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjs.y"
+#line 643 "tjs.y"
                                                                                 { (yylhs.value.np) = (yystack_[0].value.np); }
 #line 1346 "tjs.tab.cpp"
     break;
 
   case 175: // unary_expr: "!" unary_expr
-#line 644 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjs.y"
+#line 644 "tjs.y"
                                                                                 { (yylhs.value.np) = cc->MakeNP1(token::T_EXCRAMATION, (yystack_[0].value.np)); }
 #line 1352 "tjs.tab.cpp"
     break;
 
   case 176: // unary_expr: "~" unary_expr
-#line 645 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjs.y"
+#line 645 "tjs.y"
                                                                                 { (yylhs.value.np) = cc->MakeNP1(token::T_TILDE, (yystack_[0].value.np)); }
 #line 1358 "tjs.tab.cpp"
     break;
 
   case 177: // unary_expr: "--" unary_expr
-#line 646 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjs.y"
+#line 646 "tjs.y"
                                                                                 { (yylhs.value.np) = cc->MakeNP1(token::T_DECREMENT, (yystack_[0].value.np)); }
 #line 1364 "tjs.tab.cpp"
     break;
 
   case 178: // unary_expr: "++" unary_expr
-#line 647 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjs.y"
+#line 647 "tjs.y"
                                                                                 { (yylhs.value.np) = cc->MakeNP1(token::T_INCREMENT, (yystack_[0].value.np)); }
 #line 1370 "tjs.tab.cpp"
     break;
 
   case 179: // unary_expr: "new" func_call_expr
-#line 648 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjs.y"
+#line 648 "tjs.y"
                                                                         { (yylhs.value.np) = (yystack_[0].value.np); (yylhs.value.np)->SetOpcode(token::T_NEW); }
 #line 1376 "tjs.tab.cpp"
     break;
 
   case 180: // unary_expr: "invalidate" unary_expr
-#line 649 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjs.y"
+#line 649 "tjs.y"
                                                                         { (yylhs.value.np) = cc->MakeNP1(token::T_INVALIDATE, (yystack_[0].value.np)); }
 #line 1382 "tjs.tab.cpp"
     break;
 
   case 181: // unary_expr: "isvalid" unary_expr
-#line 650 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjs.y"
+#line 650 "tjs.y"
                                                                         { (yylhs.value.np) = cc->MakeNP1(token::T_ISVALID, (yystack_[0].value.np)); }
 #line 1388 "tjs.tab.cpp"
     break;
 
   case 182: // unary_expr: incontextof_expr "isvalid"
-#line 651 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjs.y"
+#line 651 "tjs.y"
                                                                 { (yylhs.value.np) = cc->MakeNP1(token::T_ISVALID, (yystack_[1].value.np)); }
 #line 1394 "tjs.tab.cpp"
     break;
 
   case 183: // unary_expr: "delete" unary_expr
-#line 652 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjs.y"
+#line 652 "tjs.y"
                                                                         { (yylhs.value.np) = cc->MakeNP1(token::T_DELETE, (yystack_[0].value.np)); }
 #line 1400 "tjs.tab.cpp"
     break;
 
   case 184: // unary_expr: "typeof" unary_expr
-#line 653 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjs.y"
+#line 653 "tjs.y"
                                                                         { (yylhs.value.np) = cc->MakeNP1(token::T_TYPEOF, (yystack_[0].value.np)); }
 #line 1406 "tjs.tab.cpp"
     break;
 
   case 185: // unary_expr: "#" unary_expr
-#line 654 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjs.y"
+#line 654 "tjs.y"
                                                                                 { (yylhs.value.np) = cc->MakeNP1(token::T_SHARP, (yystack_[0].value.np)); }
 #line 1412 "tjs.tab.cpp"
     break;
 
   case 186: // unary_expr: "$" unary_expr
-#line 655 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjs.y"
+#line 655 "tjs.y"
                                                                                 { (yylhs.value.np) = cc->MakeNP1(token::T_DOLLAR, (yystack_[0].value.np)); }
 #line 1418 "tjs.tab.cpp"
     break;
 
   case 187: // unary_expr: "+" unary_expr
-#line 656 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjs.y"
+#line 656 "tjs.y"
                                                                                 { (yylhs.value.np) = cc->MakeNP1(token::T_UPLUS, (yystack_[0].value.np)); }
 #line 1424 "tjs.tab.cpp"
     break;
 
   case 188: // unary_expr: "-" unary_expr
-#line 657 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjs.y"
+#line 657 "tjs.y"
                                                                                 { (yylhs.value.np) = cc->MakeNP1(token::T_UMINUS, (yystack_[0].value.np)); }
 #line 1430 "tjs.tab.cpp"
     break;
 
   case 189: // unary_expr: "&" unary_expr
-#line 658 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjs.y"
+#line 658 "tjs.y"
                                                                                 { (yylhs.value.np) = cc->MakeNP1(token::T_IGNOREPROP, (yystack_[0].value.np)); }
 #line 1436 "tjs.tab.cpp"
     break;
 
   case 190: // unary_expr: "*" unary_expr
-#line 659 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjs.y"
+#line 659 "tjs.y"
                                                                                 { (yylhs.value.np) = cc->MakeNP1(token::T_PROPACCESS, (yystack_[0].value.np)); }
 #line 1442 "tjs.tab.cpp"
     break;
 
   case 191: // unary_expr: incontextof_expr "instanceof" unary_expr
-#line 660 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjs.y"
+#line 660 "tjs.y"
                                                         { (yylhs.value.np) = cc->MakeNP2(token::T_INSTANCEOF, (yystack_[2].value.np), (yystack_[0].value.np)); }
 #line 1448 "tjs.tab.cpp"
     break;
 
   case 192: // unary_expr: incontextof_expr "in" unary_expr
-#line 661 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjs.y"
+#line 661 "tjs.y"
                                                                 { (yylhs.value.np) = cc->MakeNP2(token::T_IN, (yystack_[2].value.np), (yystack_[0].value.np)); }
 #line 1454 "tjs.tab.cpp"
     break;
 
   case 193: // unary_expr: "(" "int" ")" unary_expr
-#line 662 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjs.y"
+#line 662 "tjs.y"
                                                                         { (yylhs.value.np) = cc->MakeNP1(token::T_INT, (yystack_[0].value.np)); }
 #line 1460 "tjs.tab.cpp"
     break;
 
   case 194: // unary_expr: "int" unary_expr
-#line 663 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjs.y"
+#line 663 "tjs.y"
                                                                                 { (yylhs.value.np) = cc->MakeNP1(token::T_INT, (yystack_[0].value.np)); }
 #line 1466 "tjs.tab.cpp"
     break;
 
   case 195: // unary_expr: "(" "real" ")" unary_expr
-#line 664 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjs.y"
+#line 664 "tjs.y"
                                                                         { (yylhs.value.np) = cc->MakeNP1(token::T_REAL, (yystack_[0].value.np)); }
 #line 1472 "tjs.tab.cpp"
     break;
 
   case 196: // unary_expr: "real" unary_expr
-#line 665 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjs.y"
+#line 665 "tjs.y"
                                                                                 { (yylhs.value.np) = cc->MakeNP1(token::T_REAL, (yystack_[0].value.np)); }
 #line 1478 "tjs.tab.cpp"
     break;
 
   case 197: // unary_expr: "(" "string" ")" unary_expr
-#line 666 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjs.y"
+#line 666 "tjs.y"
                                                                 { (yylhs.value.np) = cc->MakeNP1(token::T_STRING, (yystack_[0].value.np)); }
 #line 1484 "tjs.tab.cpp"
     break;
 
   case 198: // unary_expr: "string" unary_expr
-#line 667 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjs.y"
+#line 667 "tjs.y"
                                                                         { (yylhs.value.np) = cc->MakeNP1(token::T_STRING, (yystack_[0].value.np)); }
 #line 1490 "tjs.tab.cpp"
     break;
 
   case 199: // incontextof_expr: priority_expr
-#line 671 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjs.y"
+#line 671 "tjs.y"
                                                                                 { (yylhs.value.np) = (yystack_[0].value.np); }
 #line 1496 "tjs.tab.cpp"
     break;
 
   case 200: // incontextof_expr: priority_expr "incontextof" incontextof_expr
-#line 673 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjs.y"
+#line 673 "tjs.y"
                                                                                 { (yylhs.value.np) = cc->MakeNP2(token::T_INCONTEXTOF, (yystack_[2].value.np), (yystack_[0].value.np)); }
 #line 1502 "tjs.tab.cpp"
     break;
 
   case 201: // priority_expr: factor_expr
-#line 677 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjs.y"
+#line 677 "tjs.y"
                                                                                 { (yylhs.value.np) = (yystack_[0].value.np); }
 #line 1508 "tjs.tab.cpp"
     break;
 
   case 202: // priority_expr: "(" expr ")"
-#line 678 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjs.y"
+#line 678 "tjs.y"
                                                                                 { (yylhs.value.np) = (yystack_[1].value.np); }
 #line 1514 "tjs.tab.cpp"
     break;
 
   case 203: // priority_expr: priority_expr "[" expr "]"
-#line 679 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjs.y"
+#line 679 "tjs.y"
                                                                 { (yylhs.value.np) = cc->MakeNP2(token::T_LBRACKET, (yystack_[3].value.np), (yystack_[1].value.np)); }
 #line 1520 "tjs.tab.cpp"
     break;
 
   case 204: // priority_expr: func_call_expr
-#line 680 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjs.y"
+#line 680 "tjs.y"
                                                                                 { (yylhs.value.np) = (yystack_[0].value.np); }
 #line 1526 "tjs.tab.cpp"
     break;
 
   case 205: // $@21: %empty
-#line 681 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjs.y"
+#line 681 "tjs.y"
                                                                                 { lx->SetNextIsBareWord(); }
 #line 1532 "tjs.tab.cpp"
     break;
 
   case 206: // priority_expr: priority_expr "." $@21 T_SYMBOL
-#line 682 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjs.y"
+#line 682 "tjs.y"
                                                                                         { tTJSExprNode * node = cc->MakeNP0(token::T_CONSTVAL);
 												  node->SetValue(lx->GetValue((yystack_[0].value.num)));
 												  (yylhs.value.np) = cc->MakeNP2(token::T_DOT, (yystack_[3].value.np), node); }
@@ -1540,31 +1540,31 @@ namespace TJS {
     break;
 
   case 207: // priority_expr: priority_expr "++"
-#line 685 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjs.y"
+#line 685 "tjs.y"
                                                                         { (yylhs.value.np) = cc->MakeNP1(token::T_POSTINCREMENT, (yystack_[1].value.np)); }
 #line 1546 "tjs.tab.cpp"
     break;
 
   case 208: // priority_expr: priority_expr "--"
-#line 686 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjs.y"
+#line 686 "tjs.y"
                                                                         { (yylhs.value.np) = cc->MakeNP1(token::T_POSTDECREMENT, (yystack_[1].value.np)); }
 #line 1552 "tjs.tab.cpp"
     break;
 
   case 209: // priority_expr: priority_expr "!"
-#line 687 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjs.y"
+#line 687 "tjs.y"
                                                                                 { (yylhs.value.np) = cc->MakeNP1(token::T_EVAL, (yystack_[1].value.np)); }
 #line 1558 "tjs.tab.cpp"
     break;
 
   case 210: // $@22: %empty
-#line 688 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjs.y"
+#line 688 "tjs.y"
                                                                                         { lx->SetNextIsBareWord(); }
 #line 1564 "tjs.tab.cpp"
     break;
 
   case 211: // priority_expr: "." $@22 T_SYMBOL
-#line 689 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjs.y"
+#line 689 "tjs.y"
                                                                                     { tTJSExprNode * node = cc->MakeNP0(token::T_CONSTVAL);
 												  node->SetValue(lx->GetValue((yystack_[0].value.num)));
 												  (yylhs.value.np) = cc->MakeNP1(token::T_WITHDOT, node); }
@@ -1572,14 +1572,14 @@ namespace TJS {
     break;
 
   case 212: // factor_expr: T_CONSTVAL
-#line 696 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjs.y"
+#line 696 "tjs.y"
                                                                                 { (yylhs.value.np) = cc->MakeNP0(token::T_CONSTVAL);
 												  (yylhs.value.np)->SetValue(lx->GetValue((yystack_[0].value.num))); }
 #line 1579 "tjs.tab.cpp"
     break;
 
   case 213: // factor_expr: T_SYMBOL
-#line 698 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjs.y"
+#line 698 "tjs.y"
                                                                                         { (yylhs.value.np) = cc->MakeNP0(token::T_SYMBOL);
 												  (yylhs.value.np)->SetValue(tTJSVariant(
 													lx->GetString((yystack_[0].value.num)))); }
@@ -1587,135 +1587,135 @@ namespace TJS {
     break;
 
   case 214: // factor_expr: "this"
-#line 701 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjs.y"
+#line 701 "tjs.y"
                                                                                         { (yylhs.value.np) = cc->MakeNP0(token::T_THIS); }
 #line 1593 "tjs.tab.cpp"
     break;
 
   case 215: // factor_expr: "super"
-#line 702 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjs.y"
+#line 702 "tjs.y"
                                                                                         { (yylhs.value.np) = cc->MakeNP0(token::T_SUPER); }
 #line 1599 "tjs.tab.cpp"
     break;
 
   case 216: // factor_expr: func_expr_def
-#line 703 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjs.y"
+#line 703 "tjs.y"
                                                                                 { (yylhs.value.np) = (yystack_[0].value.np); }
 #line 1605 "tjs.tab.cpp"
     break;
 
   case 217: // factor_expr: "global"
-#line 704 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjs.y"
+#line 704 "tjs.y"
                                                                                         { (yylhs.value.np) = cc->MakeNP0(token::T_GLOBAL); }
 #line 1611 "tjs.tab.cpp"
     break;
 
   case 218: // factor_expr: "void"
-#line 705 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjs.y"
+#line 705 "tjs.y"
                                                                                         { (yylhs.value.np) = cc->MakeNP0(token::T_VOID); }
 #line 1617 "tjs.tab.cpp"
     break;
 
   case 219: // factor_expr: inline_array
-#line 706 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjs.y"
+#line 706 "tjs.y"
                                                                                 { (yylhs.value.np) = (yystack_[0].value.np); }
 #line 1623 "tjs.tab.cpp"
     break;
 
   case 220: // factor_expr: inline_dic
-#line 707 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjs.y"
+#line 707 "tjs.y"
                                                                                 { (yylhs.value.np) = (yystack_[0].value.np); }
 #line 1629 "tjs.tab.cpp"
     break;
 
   case 221: // factor_expr: const_inline_array
-#line 708 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjs.y"
+#line 708 "tjs.y"
                                                                         { (yylhs.value.np) = (yystack_[0].value.np); }
 #line 1635 "tjs.tab.cpp"
     break;
 
   case 222: // factor_expr: const_inline_dic
-#line 709 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjs.y"
+#line 709 "tjs.y"
                                                                                 { (yylhs.value.np) = (yystack_[0].value.np); }
 #line 1641 "tjs.tab.cpp"
     break;
 
   case 223: // $@23: %empty
-#line 710 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjs.y"
+#line 710 "tjs.y"
                                                                                         { lx->SetStartOfRegExp(); }
 #line 1647 "tjs.tab.cpp"
     break;
 
   case 224: // factor_expr: "/=" $@23 T_REGEXP
-#line 711 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjs.y"
+#line 711 "tjs.y"
                                                                                         { (yylhs.value.np) = cc->MakeNP0(token::T_REGEXP);
 												  (yylhs.value.np)->SetValue(lx->GetValue((yystack_[0].value.num))); }
 #line 1654 "tjs.tab.cpp"
     break;
 
   case 225: // $@24: %empty
-#line 713 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjs.y"
+#line 713 "tjs.y"
                                                                                         { lx->SetStartOfRegExp(); }
 #line 1660 "tjs.tab.cpp"
     break;
 
   case 226: // factor_expr: "/" $@24 T_REGEXP
-#line 714 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjs.y"
+#line 714 "tjs.y"
                                                                                         { (yylhs.value.np) = cc->MakeNP0(token::T_REGEXP);
 												  (yylhs.value.np)->SetValue(lx->GetValue((yystack_[0].value.num))); }
 #line 1667 "tjs.tab.cpp"
     break;
 
   case 227: // func_call_expr: priority_expr "(" call_arg_list ")"
-#line 721 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjs.y"
+#line 721 "tjs.y"
                                                         { (yylhs.value.np) = cc->MakeNP2(token::T_LPARENTHESIS, (yystack_[3].value.np), (yystack_[1].value.np)); }
 #line 1673 "tjs.tab.cpp"
     break;
 
   case 228: // call_arg_list: "..."
-#line 726 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjs.y"
+#line 726 "tjs.y"
                                                                         { (yylhs.value.np) = cc->MakeNP0(token::T_OMIT); }
 #line 1679 "tjs.tab.cpp"
     break;
 
   case 229: // call_arg_list: call_arg
-#line 727 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjs.y"
+#line 727 "tjs.y"
                                                                         { (yylhs.value.np) = cc->MakeNP1(token::T_ARG, (yystack_[0].value.np)); }
 #line 1685 "tjs.tab.cpp"
     break;
 
   case 230: // call_arg_list: call_arg_list "," call_arg
-#line 728 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjs.y"
+#line 728 "tjs.y"
                                                 { (yylhs.value.np) = cc->MakeNP2(token::T_ARG, (yystack_[0].value.np), (yystack_[2].value.np)); }
 #line 1691 "tjs.tab.cpp"
     break;
 
   case 231: // call_arg: %empty
-#line 732 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjs.y"
+#line 732 "tjs.y"
                                                                 { (yylhs.value.np) = NULL; }
 #line 1697 "tjs.tab.cpp"
     break;
 
   case 232: // call_arg: "*"
-#line 733 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjs.y"
+#line 733 "tjs.y"
                                                                         { (yylhs.value.np) = cc->MakeNP1(token::T_EXPANDARG, NULL); }
 #line 1703 "tjs.tab.cpp"
     break;
 
   case 233: // call_arg: mul_div_expr_and_asterisk
-#line 734 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjs.y"
+#line 734 "tjs.y"
                                                         { (yylhs.value.np) = cc->MakeNP1(token::T_EXPANDARG, (yystack_[0].value.np)); }
 #line 1709 "tjs.tab.cpp"
     break;
 
   case 234: // call_arg: expr_no_comma
-#line 735 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjs.y"
+#line 735 "tjs.y"
                                                                 { (yylhs.value.np) = (yystack_[0].value.np); }
 #line 1715 "tjs.tab.cpp"
     break;
 
   case 235: // $@25: %empty
-#line 741 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjs.y"
+#line 741 "tjs.y"
                                                                         { tTJSExprNode *node =
 										  cc->MakeNP0(token::T_INLINEARRAY);
 										  cc->PushCurrentNode(node); }
@@ -1723,37 +1723,37 @@ namespace TJS {
     break;
 
   case 236: // inline_array: "[" $@25 array_elm_list "]"
-#line 745 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjs.y"
+#line 745 "tjs.y"
                                                                         { (yylhs.value.np) = cn; cc->PopCurrentNode(); }
 #line 1729 "tjs.tab.cpp"
     break;
 
   case 237: // array_elm_list: array_elm
-#line 750 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjs.y"
+#line 750 "tjs.y"
                                                                         { cn->Add((yystack_[0].value.np)); }
 #line 1735 "tjs.tab.cpp"
     break;
 
   case 238: // array_elm_list: array_elm_list "," array_elm
-#line 751 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjs.y"
+#line 751 "tjs.y"
                                                 { cn->Add((yystack_[0].value.np)); }
 #line 1741 "tjs.tab.cpp"
     break;
 
   case 239: // array_elm: %empty
-#line 756 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjs.y"
+#line 756 "tjs.y"
                                                                 { (yylhs.value.np) = cc->MakeNP1(token::T_ARRAYARG, NULL); }
 #line 1747 "tjs.tab.cpp"
     break;
 
   case 240: // array_elm: expr_no_comma
-#line 757 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjs.y"
+#line 757 "tjs.y"
                                                                 { (yylhs.value.np) = cc->MakeNP1(token::T_ARRAYARG, (yystack_[0].value.np)); }
 #line 1753 "tjs.tab.cpp"
     break;
 
   case 241: // $@26: %empty
-#line 762 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjs.y"
+#line 762 "tjs.y"
                                                                         { tTJSExprNode *node =
 										  cc->MakeNP0(token::T_INLINEDIC);
 										  cc->PushCurrentNode(node); }
@@ -1761,31 +1761,31 @@ namespace TJS {
     break;
 
   case 242: // inline_dic: "%" "[" $@26 dic_elm_list dic_dummy_elm_opt "]"
-#line 767 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjs.y"
+#line 767 "tjs.y"
                                                                         { (yylhs.value.np) = cn; cc->PopCurrentNode(); }
 #line 1767 "tjs.tab.cpp"
     break;
 
   case 244: // dic_elm_list: dic_elm
-#line 774 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjs.y"
+#line 774 "tjs.y"
                                                                         { cn->Add((yystack_[0].value.np)); }
 #line 1773 "tjs.tab.cpp"
     break;
 
   case 245: // dic_elm_list: dic_elm_list "," dic_elm
-#line 775 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjs.y"
+#line 775 "tjs.y"
                                                         { cn->Add((yystack_[0].value.np)); }
 #line 1779 "tjs.tab.cpp"
     break;
 
   case 246: // dic_elm: expr_no_comma "," expr_no_comma
-#line 780 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjs.y"
+#line 780 "tjs.y"
                                                 { (yylhs.value.np) = cc->MakeNP2(token::T_DICELM, (yystack_[2].value.np), (yystack_[0].value.np)); }
 #line 1785 "tjs.tab.cpp"
     break;
 
   case 247: // dic_elm: T_SYMBOL ":" expr_no_comma
-#line 781 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjs.y"
+#line 781 "tjs.y"
                                                 { tTJSVariant val(lx->GetString((yystack_[2].value.num)));
 										  tTJSExprNode *node0 = cc->MakeNP0(token::T_CONSTVAL);
 										  node0->SetValue(val);
@@ -1794,7 +1794,7 @@ namespace TJS {
     break;
 
   case 250: // $@27: %empty
-#line 797 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjs.y"
+#line 797 "tjs.y"
                                                         { tTJSExprNode *node =
 										  cc->MakeNP0(token::T_CONSTVAL);
 										  iTJSDispatch2 * dsp = TJSCreateArrayObject();
@@ -1805,49 +1805,49 @@ namespace TJS {
     break;
 
   case 251: // const_inline_array: "(" "const" ")" "[" $@27 const_array_elm_list_opt "]"
-#line 804 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjs.y"
+#line 804 "tjs.y"
                                                                         { (yylhs.value.np) = cn; cc->PopCurrentNode(); }
 #line 1811 "tjs.tab.cpp"
     break;
 
   case 256: // const_array_elm: "-" T_CONSTVAL
-#line 822 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjs.y"
+#line 822 "tjs.y"
                                                                 { cn->AddArrayElement(- lx->GetValue((yystack_[0].value.num))); }
 #line 1817 "tjs.tab.cpp"
     break;
 
   case 257: // const_array_elm: "+" T_CONSTVAL
-#line 823 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjs.y"
+#line 823 "tjs.y"
                                                                 { cn->AddArrayElement(+ lx->GetValue((yystack_[0].value.num))); }
 #line 1823 "tjs.tab.cpp"
     break;
 
   case 258: // const_array_elm: T_CONSTVAL
-#line 824 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjs.y"
+#line 824 "tjs.y"
                                                                 { cn->AddArrayElement(lx->GetValue((yystack_[0].value.num))); }
 #line 1829 "tjs.tab.cpp"
     break;
 
   case 259: // const_array_elm: "void"
-#line 825 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjs.y"
+#line 825 "tjs.y"
                                                                         { cn->AddArrayElement(tTJSVariant());  }
 #line 1835 "tjs.tab.cpp"
     break;
 
   case 260: // const_array_elm: const_inline_array
-#line 826 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjs.y"
+#line 826 "tjs.y"
                                                         { cn->AddArrayElement((yystack_[0].value.np)->GetValue()); }
 #line 1841 "tjs.tab.cpp"
     break;
 
   case 261: // const_array_elm: const_inline_dic
-#line 827 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjs.y"
+#line 827 "tjs.y"
                                                                 { cn->AddArrayElement((yystack_[0].value.np)->GetValue()); }
 #line 1847 "tjs.tab.cpp"
     break;
 
   case 262: // $@28: %empty
-#line 832 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjs.y"
+#line 832 "tjs.y"
                                                         { tTJSExprNode *node =
 										  cc->MakeNP0(token::T_CONSTVAL);
 										  iTJSDispatch2 * dsp = TJSCreateDictionaryObject();
@@ -1858,43 +1858,43 @@ namespace TJS {
     break;
 
   case 263: // const_inline_dic: "(" "const" ")" "%" "[" $@28 const_dic_elm_list "]"
-#line 839 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjs.y"
+#line 839 "tjs.y"
                                                                         { (yylhs.value.np) = cn; cc->PopCurrentNode(); }
 #line 1864 "tjs.tab.cpp"
     break;
 
   case 267: // const_dic_elm: T_CONSTVAL "," "-" T_CONSTVAL
-#line 852 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjs.y"
+#line 852 "tjs.y"
                                                 { cn->AddDictionaryElement(lx->GetValue((yystack_[3].value.num)), - lx->GetValue((yystack_[0].value.num))); }
 #line 1870 "tjs.tab.cpp"
     break;
 
   case 268: // const_dic_elm: T_CONSTVAL "," "+" T_CONSTVAL
-#line 853 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjs.y"
+#line 853 "tjs.y"
                                                 { cn->AddDictionaryElement(lx->GetValue((yystack_[3].value.num)), + lx->GetValue((yystack_[0].value.num))); }
 #line 1876 "tjs.tab.cpp"
     break;
 
   case 269: // const_dic_elm: T_CONSTVAL "," T_CONSTVAL
-#line 854 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjs.y"
+#line 854 "tjs.y"
                                                         { cn->AddDictionaryElement(lx->GetValue((yystack_[2].value.num)), lx->GetValue((yystack_[0].value.num))); }
 #line 1882 "tjs.tab.cpp"
     break;
 
   case 270: // const_dic_elm: T_CONSTVAL "," "void"
-#line 855 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjs.y"
+#line 855 "tjs.y"
                                                         { cn->AddDictionaryElement(lx->GetValue((yystack_[2].value.num)), tTJSVariant()); }
 #line 1888 "tjs.tab.cpp"
     break;
 
   case 271: // const_dic_elm: T_CONSTVAL "," const_inline_array
-#line 856 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjs.y"
+#line 856 "tjs.y"
                                                 { cn->AddDictionaryElement(lx->GetValue((yystack_[2].value.num)), (yystack_[0].value.np)->GetValue()); }
 #line 1894 "tjs.tab.cpp"
     break;
 
   case 272: // const_dic_elm: T_CONSTVAL "," const_inline_dic
-#line 857 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjs.y"
+#line 857 "tjs.y"
                                                 { cn->AddDictionaryElement(lx->GetValue((yystack_[2].value.num)), (yystack_[0].value.np)->GetValue()); }
 #line 1900 "tjs.tab.cpp"
     break;
@@ -2835,9 +2835,9 @@ namespace TJS {
       return symbol_kind::S_YYUNDEF;
   }
 
-#line 6 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjs.y"
+#line 6 "tjs.y"
 } // TJS
 #line 2841 "tjs.tab.cpp"
 
-#line 862 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjs.y"
+#line 862 "tjs.y"
 

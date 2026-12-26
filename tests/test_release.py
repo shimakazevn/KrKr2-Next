@@ -40,6 +40,14 @@ class Release(unittest.TestCase):
         self.assertIn('PERF_SWITCH("effectlog", 0)', read("cpp/core/visual/D3DTrace.h"))
         self.assertIn('PERF_SWITCH("glcheck", 0)', read("cpp/core/visual/ogl/RenderManager_ogl.cpp"))
 
+    def test_no_folder_of_somebodys_computer_is_in_the_sources(self):
+        looks = re.compile(rb"[A-Za-z]:(?:\\\\|\\|/)(?:Users|MaitetsuProject)|/Users/[a-z][a-z0-9_]+/", re.I)
+        for n in subprocess.run(["git", "ls-files", "-z", "cpp", "bridge", "platforms", "apps", "build", "cmake"], cwd=ROOT, capture_output=True, check=True).stdout.decode().split("\0"):
+            p = os.path.join(ROOT, n)
+            if n and os.path.isfile(p) and os.path.getsize(p) < 4 << 20:
+                with open(p, "rb") as f:
+                    self.assertIsNone(looks.search(f.read()), n)
+
     def test_no_secret_is_in_the_repository(self):
         looks = re.compile(rb"-----BEGIN [A-Z ]*PRIVATE KEY|gh[pousr]_[A-Za-z0-9]{36}|github_pat_[A-Za-z0-9_]{40}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{35}|xox[abp]-[0-9A-Za-z-]{20}")
         for n in subprocess.run(["git", "ls-files", "-z"], cwd=ROOT, capture_output=True, check=True).stdout.decode().split("\0"):

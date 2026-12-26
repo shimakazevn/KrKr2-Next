@@ -45,7 +45,7 @@
 #ifndef YY_YY_TJSPP_TAB_HPP_INCLUDED
 # define YY_YY_TJSPP_TAB_HPP_INCLUDED
 // "%code requires" blocks.
-#line 23 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjspp.y"
+#line 23 "tjspp.y"
 
 
 namespace TJSPP {
@@ -180,7 +180,7 @@ namespace TJSPP {
 # define YYDEBUG 0
 #endif
 
-#line 6 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjspp.y"
+#line 6 "tjspp.y"
 namespace TJSPP {
 #line 186 "tjspp.tab.hpp"
 
@@ -195,7 +195,7 @@ namespace TJSPP {
     /// Symbol semantic values.
     union semantic_type
     {
-#line 31 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjspp.y"
+#line 31 "tjspp.y"
 
 	tjs_int32 val;
 	tjs_int nv;
@@ -795,7 +795,7 @@ namespace TJSPP {
   };
 
 
-#line 6 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjspp.y"
+#line 6 "tjspp.y"
 } // TJSPP
 #line 801 "tjspp.tab.hpp"
 

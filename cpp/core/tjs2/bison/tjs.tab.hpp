@@ -45,7 +45,7 @@
 #ifndef YY_YY_TJS_TAB_HPP_INCLUDED
 # define YY_YY_TJS_TAB_HPP_INCLUDED
 // "%code requires" blocks.
-#line 37 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjs.y"
+#line 37 "tjs.y"
 
 namespace TJS {
     class tTJSExprNode;
@@ -179,7 +179,7 @@ namespace TJS {
 # define YYDEBUG 0
 #endif
 
-#line 6 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjs.y"
+#line 6 "tjs.y"
 namespace TJS {
 #line 185 "tjs.tab.hpp"
 
@@ -194,7 +194,7 @@ namespace TJS {
     /// Symbol semantic values.
     union semantic_type
     {
-#line 32 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjs.y"
+#line 32 "tjs.y"
 
 	tjs_int			num;
 	tTJSExprNode *		np;
@@ -1113,7 +1113,7 @@ namespace TJS {
   };
 
 
-#line 6 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjs.y"
+#line 6 "tjs.y"
 } // TJS
 #line 1119 "tjs.tab.hpp"
 

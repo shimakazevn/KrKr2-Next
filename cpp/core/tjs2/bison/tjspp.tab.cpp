@@ -35,7 +35,7 @@
 // private implementation details that can be changed or removed.
 
 // "%code top" blocks.
-#line 10 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjspp.y"
+#line 10 "tjspp.y"
 
 #include <cstdlib>
 
@@ -127,7 +127,7 @@
 #define YYERROR         goto yyerrorlab
 #define YYRECOVERING()  (!!yyerrstatus_)
 
-#line 6 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjspp.y"
+#line 6 "tjspp.y"
 namespace TJSPP {
 #line 133 "tjspp.tab.cpp"
 
@@ -578,151 +578,151 @@ namespace TJSPP {
           switch (yyn)
             {
   case 2: // input: expr
-#line 86 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjspp.y"
+#line 86 "tjspp.y"
                                                         { ptr->Result = (yystack_[0].value.val); }
 #line 584 "tjspp.tab.cpp"
     break;
 
   case 3: // expr: expr "," expr
-#line 90 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjspp.y"
+#line 90 "tjspp.y"
                                                 { (yylhs.value.val) = (yystack_[0].value.val); }
 #line 590 "tjspp.tab.cpp"
     break;
 
   case 4: // expr: PT_SYMBOL "=" expr
-#line 91 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjspp.y"
+#line 91 "tjspp.y"
                                         { ptr->GetTJS()->SetPPValue(ptr->GetString((yystack_[2].value.nv)), (yystack_[0].value.val)); (yylhs.value.val) = (yystack_[0].value.val); }
 #line 596 "tjspp.tab.cpp"
     break;
 
   case 5: // expr: expr "!=" expr
-#line 92 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjspp.y"
+#line 92 "tjspp.y"
                                                 { (yylhs.value.val) = (yystack_[2].value.val) != (yystack_[0].value.val); }
 #line 602 "tjspp.tab.cpp"
     break;
 
   case 6: // expr: expr "==" expr
-#line 93 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjspp.y"
+#line 93 "tjspp.y"
                                                 { (yylhs.value.val) = (yystack_[2].value.val) == (yystack_[0].value.val); }
 #line 608 "tjspp.tab.cpp"
     break;
 
   case 7: // expr: expr "||" expr
-#line 94 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjspp.y"
+#line 94 "tjspp.y"
                                                 { (yylhs.value.val) = (yystack_[2].value.val) || (yystack_[0].value.val); }
 #line 614 "tjspp.tab.cpp"
     break;
 
   case 8: // expr: expr "&&" expr
-#line 95 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjspp.y"
+#line 95 "tjspp.y"
                                                 { (yylhs.value.val) = (yystack_[2].value.val) && (yystack_[0].value.val); }
 #line 620 "tjspp.tab.cpp"
     break;
 
   case 9: // expr: expr "|" expr
-#line 96 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjspp.y"
+#line 96 "tjspp.y"
                                                 { (yylhs.value.val) = (yystack_[2].value.val) | (yystack_[0].value.val); }
 #line 626 "tjspp.tab.cpp"
     break;
 
   case 10: // expr: expr "^" expr
-#line 97 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjspp.y"
+#line 97 "tjspp.y"
                                                 { (yylhs.value.val) = (yystack_[2].value.val) ^ (yystack_[0].value.val); }
 #line 632 "tjspp.tab.cpp"
     break;
 
   case 11: // expr: expr "&" expr
-#line 98 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjspp.y"
+#line 98 "tjspp.y"
                                                 { (yylhs.value.val) = (yystack_[2].value.val) & (yystack_[0].value.val); }
 #line 638 "tjspp.tab.cpp"
     break;
 
   case 12: // expr: expr "<" expr
-#line 99 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjspp.y"
+#line 99 "tjspp.y"
                                                 { (yylhs.value.val) = (yystack_[2].value.val) < (yystack_[0].value.val); }
 #line 644 "tjspp.tab.cpp"
     break;
 
   case 13: // expr: expr ">" expr
-#line 100 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjspp.y"
+#line 100 "tjspp.y"
                                                 { (yylhs.value.val) = (yystack_[2].value.val) > (yystack_[0].value.val); }
 #line 650 "tjspp.tab.cpp"
     break;
 
   case 14: // expr: expr ">=" expr
-#line 101 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjspp.y"
+#line 101 "tjspp.y"
                                                 { (yylhs.value.val) = (yystack_[2].value.val) >= (yystack_[0].value.val); }
 #line 656 "tjspp.tab.cpp"
     break;
 
   case 15: // expr: expr "<=" expr
-#line 102 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjspp.y"
+#line 102 "tjspp.y"
                                                 { (yylhs.value.val) = (yystack_[2].value.val) <= (yystack_[0].value.val); }
 #line 662 "tjspp.tab.cpp"
     break;
 
   case 16: // expr: expr "+" expr
-#line 103 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjspp.y"
+#line 103 "tjspp.y"
                                                 { (yylhs.value.val) = (yystack_[2].value.val) + (yystack_[0].value.val); }
 #line 668 "tjspp.tab.cpp"
     break;
 
   case 17: // expr: expr "-" expr
-#line 104 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjspp.y"
+#line 104 "tjspp.y"
                                                 { (yylhs.value.val) = (yystack_[2].value.val) - (yystack_[0].value.val); }
 #line 674 "tjspp.tab.cpp"
     break;
 
   case 18: // expr: expr "%" expr
-#line 105 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjspp.y"
+#line 105 "tjspp.y"
                                                 { (yylhs.value.val) = (yystack_[2].value.val) % (yystack_[0].value.val); }
 #line 680 "tjspp.tab.cpp"
     break;
 
   case 19: // expr: expr "*" expr
-#line 106 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjspp.y"
+#line 106 "tjspp.y"
                                                 { (yylhs.value.val) = (yystack_[2].value.val) * (yystack_[0].value.val); }
 #line 686 "tjspp.tab.cpp"
     break;
 
   case 20: // expr: expr "/" expr
-#line 107 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjspp.y"
+#line 107 "tjspp.y"
                                                 { if((yystack_[0].value.val)==0) { YYABORT; } else { (yylhs.value.val) = (yystack_[2].value.val) / (yystack_[0].value.val); } }
 #line 692 "tjspp.tab.cpp"
     break;
 
   case 21: // expr: "!" expr
-#line 108 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjspp.y"
+#line 108 "tjspp.y"
                                                         { (yylhs.value.val) = ! (yystack_[0].value.val); }
 #line 698 "tjspp.tab.cpp"
     break;
 
   case 22: // expr: "+" expr
-#line 109 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjspp.y"
+#line 109 "tjspp.y"
                                         { (yylhs.value.val) = + (yystack_[0].value.val); }
 #line 704 "tjspp.tab.cpp"
     break;
 
   case 23: // expr: "-" expr
-#line 110 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjspp.y"
+#line 110 "tjspp.y"
                                         { (yylhs.value.val) = - (yystack_[0].value.val); }
 #line 710 "tjspp.tab.cpp"
     break;
 
   case 24: // expr: "(" expr ")"
-#line 111 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjspp.y"
+#line 111 "tjspp.y"
                                                 { (yylhs.value.val) = (yystack_[1].value.val); }
 #line 716 "tjspp.tab.cpp"
     break;
 
   case 25: // expr: PT_NUM
-#line 112 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjspp.y"
+#line 112 "tjspp.y"
                                                         { (yylhs.value.val) = (yystack_[0].value.val); }
 #line 722 "tjspp.tab.cpp"
     break;
 
   case 26: // expr: PT_SYMBOL
-#line 113 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjspp.y"
+#line 113 "tjspp.y"
                                                         { (yylhs.value.val) = ptr->GetTJS()->GetPPValue(ptr->GetString((yystack_[0].value.nv))); }
 #line 728 "tjspp.tab.cpp"
     break;
@@ -1128,9 +1128,9 @@ namespace TJSPP {
       return symbol_kind::S_YYUNDEF;
   }
 
-#line 6 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjspp.y"
+#line 6 "tjspp.y"
 } // TJSPP
 #line 1134 "tjspp.tab.cpp"
 
-#line 116 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjspp.y"
+#line 116 "tjspp.y"
 

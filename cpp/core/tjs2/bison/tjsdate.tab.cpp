@@ -35,7 +35,7 @@
 // private implementation details that can be changed or removed.
 
 // "%code top" blocks.
-#line 7 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjsdate.y"
+#line 7 "tjsdate.y"
 
 #include <cstdlib>
 
@@ -121,7 +121,7 @@
 #define YYERROR         goto yyerrorlab
 #define YYRECOVERING()  (!!yyerrstatus_)
 
-#line 5 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjsdate.y"
+#line 5 "tjsdate.y"
 namespace TJSDate {
 #line 127 "tjsdate.tab.cpp"
 
@@ -572,77 +572,77 @@ namespace TJSDate {
           switch (yyn)
             {
   case 3: // date_time_string: wday_omittable DP_NUMBER month DP_NUMBER time tz_omittable
-#line 60 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjsdate.y"
+#line 60 "tjsdate.y"
                                                                                                 {	ptr->SetMDay((yystack_[4].value.val));
 															ptr->SetYear((yystack_[2].value.val)); }
 #line 579 "tjsdate.tab.cpp"
     break;
 
   case 4: // date_time_string: wday_omittable DP_NUMBER '-' month DP_NUMBER time tz_omittable
-#line 67 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjsdate.y"
+#line 67 "tjsdate.y"
                                                                                                 {	ptr->SetMDay((yystack_[5].value.val));
 															ptr->SetYear((yystack_[2].value.val)); }
 #line 586 "tjsdate.tab.cpp"
     break;
 
   case 5: // date_time_string: wday_omittable DP_NUMBER '-' month '-' DP_NUMBER time tz_omittable
-#line 74 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjsdate.y"
+#line 74 "tjsdate.y"
                                                                                                 {	ptr->SetMDay((yystack_[6].value.val));
 															ptr->SetYear((yystack_[2].value.val)); }
 #line 593 "tjsdate.tab.cpp"
     break;
 
   case 6: // date_time_string: wday_omittable month DP_NUMBER DP_NUMBER time tz_omittable
-#line 81 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjsdate.y"
+#line 81 "tjsdate.y"
                                                                                                 {	ptr->SetMDay((yystack_[3].value.val));
 															ptr->SetYear((yystack_[2].value.val)); }
 #line 600 "tjsdate.tab.cpp"
     break;
 
   case 7: // date_time_string: wday_omittable month '-' DP_NUMBER DP_NUMBER time tz_omittable
-#line 88 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjsdate.y"
+#line 88 "tjsdate.y"
                                                                                                 {	ptr->SetMDay((yystack_[3].value.val));
 															ptr->SetYear((yystack_[2].value.val)); }
 #line 607 "tjsdate.tab.cpp"
     break;
 
   case 8: // date_time_string: wday_omittable month '-' DP_NUMBER '-' DP_NUMBER time tz_omittable
-#line 95 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjsdate.y"
+#line 95 "tjsdate.y"
                                                                                                 {	ptr->SetMDay((yystack_[4].value.val));
 															ptr->SetYear((yystack_[2].value.val)); }
 #line 614 "tjsdate.tab.cpp"
     break;
 
   case 9: // date_time_string: wday_omittable DP_NUMBER month time DP_NUMBER tz_omittable
-#line 103 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjsdate.y"
+#line 103 "tjsdate.y"
                                                                                                 {	ptr->SetMDay((yystack_[4].value.val));
 															ptr->SetYear((yystack_[1].value.val)); }
 #line 621 "tjsdate.tab.cpp"
     break;
 
   case 10: // date_time_string: wday_omittable DP_NUMBER '-' month time DP_NUMBER tz_omittable
-#line 111 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjsdate.y"
+#line 111 "tjsdate.y"
                                                                                                 {	ptr->SetMDay((yystack_[5].value.val));
 															ptr->SetYear((yystack_[1].value.val)); }
 #line 628 "tjsdate.tab.cpp"
     break;
 
   case 11: // date_time_string: wday_omittable month DP_NUMBER time DP_NUMBER tz_omittable
-#line 118 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjsdate.y"
+#line 118 "tjsdate.y"
                                                                                                 {	ptr->SetMDay((yystack_[3].value.val));
 															ptr->SetYear((yystack_[1].value.val)); }
 #line 635 "tjsdate.tab.cpp"
     break;
 
   case 12: // date_time_string: wday_omittable month '-' DP_NUMBER time DP_NUMBER tz_omittable
-#line 125 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjsdate.y"
+#line 125 "tjsdate.y"
                                                                                                 {	ptr->SetMDay((yystack_[3].value.val));
 															ptr->SetYear((yystack_[1].value.val)); }
 #line 642 "tjsdate.tab.cpp"
     break;
 
   case 13: // date_time_string: wday_omittable DP_NUMBER hyphen_or_slash DP_NUMBER hyphen_or_slash DP_NUMBER time tz_omittable
-#line 133 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjsdate.y"
+#line 133 "tjsdate.y"
                                                                                                 {	ptr->SetMonth((yystack_[4].value.val)-1);
 															ptr->SetYear((yystack_[6].value.val));
 															ptr->SetMDay((yystack_[2].value.val)); }
@@ -650,19 +650,19 @@ namespace TJSDate {
     break;
 
   case 18: // month: DP_MONTH
-#line 150 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjsdate.y"
+#line 150 "tjsdate.y"
                                                                                                         { ptr->SetMonth((yystack_[0].value.val)); }
 #line 656 "tjsdate.tab.cpp"
     break;
 
   case 21: // time_sub_sec_omittable: '.' DP_NUMBER
-#line 160 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjsdate.y"
+#line 160 "tjsdate.y"
                                                                                                 { /* TODO: sub-seconds support */ }
 #line 662 "tjsdate.tab.cpp"
     break;
 
   case 23: // time_hms: DP_NUMBER ':' DP_NUMBER ':' DP_NUMBER time_sub_sec_omittable
-#line 168 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjsdate.y"
+#line 168 "tjsdate.y"
                 {
 			ptr->SetHours((yystack_[5].value.val));
 			ptr->SetMin((yystack_[3].value.val));
@@ -672,7 +672,7 @@ namespace TJSDate {
     break;
 
   case 24: // time_hms: DP_NUMBER ':' DP_NUMBER
-#line 175 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjsdate.y"
+#line 175 "tjsdate.y"
                 {
 			ptr->SetHours((yystack_[2].value.val));
 			ptr->SetMin((yystack_[0].value.val));
@@ -682,37 +682,37 @@ namespace TJSDate {
     break;
 
   case 25: // am_or_pm: DP_AM
-#line 183 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjsdate.y"
+#line 183 "tjsdate.y"
                                                                                                         { ptr->SetAMPM(false); }
 #line 688 "tjsdate.tab.cpp"
     break;
 
   case 26: // am_or_pm: DP_PM
-#line 184 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjsdate.y"
+#line 184 "tjsdate.y"
                                                                                                         { ptr->SetAMPM(true); }
 #line 694 "tjsdate.tab.cpp"
     break;
 
   case 30: // tz_name_omittable: DP_TZ
-#line 194 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjsdate.y"
+#line 194 "tjsdate.y"
                                                                                                         { ptr->SetTimeZone((yystack_[0].value.val)); }
 #line 700 "tjsdate.tab.cpp"
     break;
 
   case 32: // tz_offset_omittable: '+' DP_NUMBER
-#line 199 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjsdate.y"
+#line 199 "tjsdate.y"
                                                                                                 { ptr->SetTimeZoneOffset((yystack_[0].value.val)); }
 #line 706 "tjsdate.tab.cpp"
     break;
 
   case 33: // tz_offset_omittable: '-' DP_NUMBER
-#line 200 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjsdate.y"
+#line 200 "tjsdate.y"
                                                                                                 { ptr->SetTimeZoneOffset(-(yystack_[0].value.val)); }
 #line 712 "tjsdate.tab.cpp"
     break;
 
   case 35: // $@1: %empty
-#line 207 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjsdate.y"
+#line 207 "tjsdate.y"
                                                                                                                 { ptr->SkipToRightParenthesis(); }
 #line 718 "tjsdate.tab.cpp"
     break;
@@ -1116,9 +1116,9 @@ namespace TJSDate {
       return symbol_kind::S_YYUNDEF;
   }
 
-#line 5 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjsdate.y"
+#line 5 "tjsdate.y"
 } // TJSDate
 #line 1122 "tjsdate.tab.cpp"
 
-#line 219 "E:\\MaitetsuProject\\krkr2_next\\cpp\\core\\tjs2\\bison\\tjsdate.y"
+#line 219 "tjsdate.y"
 
