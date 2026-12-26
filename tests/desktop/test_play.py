@@ -150,8 +150,10 @@ M.fillRect(0, 0, 200, 60, 0); lines.add("empty " + mask(M)); M.fillRect(0, 0, 10
 M.fillRect(0, 0, 200, 60, 0); M.font.height = 40; lines.add("face " + M.font.face); lines.add("wide " + M.font.getTextWidth("Ag") + " high " + M.font.getTextHeight("Ag"));
 M.drawText(4, 4, "Ag", 0xFFFFFF, 255, true); lines.add("mask " + mask(M)); lines.add("light " + light(M));
 M.fillRect(0, 0, 200, 60, 0xFF000000); M.face = dfOpaque; M.drawText(4, 4, "Ag", 0xFFFFFF, 255, true); lines.add("opaque " + light(M));
-base.fillRect(0, 0, 200, 60, 0xFF000000); base.font.height = 40; base.drawText(4, 4, "Ag", 0xFFFFFF, 255, true); lines.add("base " + light(base)); done();""")
-        print("FONT", a["lines"], file=sys.stderr)
+var S = new TestLayer(win, base); S.setImageSize(50, 60); S.type = ltAlpha; S.fillRect(0, 0, 50, 60, 0xC0FFFFFF); M.face = dfAuto; M.fillRect(0, 0, 200, 60, 0); M.operateRect(0, 0, S, 0, 0, 50, 60); lines.add("operate " + mask(M));
+M.fillRect(0, 0, 200, 60, 0); M.colorRect(0, 0, 50, 60, 0xFFFFFF, 200); lines.add("color " + mask(M)); M.fillRect(0, 0, 200, 60, 0x40000000); M.drawText(4, 4, "Ag", 0xFFFFFF, 255, true); lines.add("over " + mask(M));
+base.fillRect(0, 0, 200, 60, 0xFF000000); base.font.height = 40; base.drawText(4, 4, "Ag", 0xFFFFFF, 255, true); lines.add("base " + light(base)); done();""", switches={"glcheck": 1})
+        print("FONT", a["lines"], *[x[24:] for x in a["log"].splitlines() if "glcheck" in x][:6], sep="\nFONT ", file=sys.stderr)
         self.assertNotIn("Could not found any font", a["log"])
         got = dict(x.split(" ", 1) for x in a["lines"])
         self.assertGreater(int(got["mask"]), 100)

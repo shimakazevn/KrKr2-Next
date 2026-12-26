@@ -4815,6 +4815,24 @@ public:
     }
 
     // dst x Tex1 x ... x TexN -> dst
+    // For a look at a driver that draws nothing (KRKR2_glcheck=1): what GL says after a draw that reads a copy of its target
+    static void _TellDraw(tTVPOGLRenderMethod *method, tTVPOGLTexture2D *tar, const std::vector<GLVertexInfo> &from, const tTVPRect &rc) {
+        const GLenum error = glGetError(), whole = glCheckFramebufferStatus(GL_FRAMEBUFFER);
+        GLint program = 0, fbo = 0, view[4] = {};
+        glGetIntegerv(GL_CURRENT_PROGRAM, &program), glGetIntegerv(GL_FRAMEBUFFER_BINDING, &fbo), glGetIntegerv(GL_VIEWPORT, view);
+        unsigned char middle[4] = {};
+        glReadPixels(view[0] + view[2] / 2, view[1] + view[3] / 2, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, middle);
+        std::string more;
+        for(size_t i = 0; i < from.size(); ++i) {
+            GLint bound = 0;
+            glActiveTexture(GL_TEXTURE0 + (GLenum)i), glGetIntegerv(GL_TEXTURE_BINDING_2D, &bound);
+            more += fmt::format(" [{}: texture {} bound {} attribute {} size {}x{} from {:.3f},{:.3f} to {:.3f},{:.3f}]", i, from[i].tex->texture, bound, method->GetTexCoordAttr((unsigned int)i),
+                                from[i].tex->internalW, from[i].tex->internalH, from[i].vtx[0], from[i].vtx[1], from[i].vtx[10], from[i].vtx[11]);
+        }
+        spdlog::info("glcheck: {} error 0x{:x} framebuffer 0x{:x} program {} of {} fbo {} target {} view {},{} {}x{} rect {},{} {}x{} middle {},{},{},{} position {}{}", method->GetName(), error, whole, program,
+                     method->program, fbo, tar->texture, view[0], view[1], view[2], view[3], rc.left, rc.top, rc.get_width(), rc.get_height(), middle[0], middle[1], middle[2], middle[3], method->GetPosAttr(), more);
+    }
+
     void OperateRect(iTVPRenderMethod *_method, iTVPTexture2D *_tar,
                      iTVPTexture2D *reftar, const tTVPRect &rctar,
                      const tRenderTexRectArray &textures) override {
@@ -4923,6 +4941,7 @@ public:
         ++TVPDrawCalls;
         glDrawArrays(GL_TRIANGLES, 0, 6);
         //}
+        if(method->tar_as_src && PERF_SWITCH("glcheck", 0)) _TellDraw(method, tar, texlist, rctar);
         method->onFinish();
         CHECK_GL_ERROR_DEBUG();
         // #ifdef _DEBUG

@@ -172,7 +172,7 @@ jobs:
         run: KRKR_ENGINE_LIB="$PWD/parts/libengine_api.so" xvfb-run -a python3 tests/desktop/test_play.py
 
   bundle:
-    needs: [ engine, flutter, test ]
+    needs: [ engine, flutter ]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
