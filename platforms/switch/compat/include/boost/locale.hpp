@@ -1,15 +1,16 @@
 #pragma once
 // Minimal Boost.Locale conversion subset for the Switch profile.
 // Only the utf_to_utf / to_utf calls the engine actually makes are provided.
-// UTF conversion is implemented directly; legacy encodings go through iconv.
+// UTF conversion is implemented directly; Shift-JIS uses the table of the engine
+// (utils/encoding/jis2unicode.c). <iconv.h> would be utils/iconv/iconv.h here.
 #include <cstdint>
 #include <cstring>
 #include <stdexcept>
 #include <string>
 #include <type_traits>
 #include <vector>
-#include <iconv.h>
-#include <errno.h>
+
+extern "C" int sjis_mbtowc(unsigned short *wc, const unsigned char *s);
 
 namespace boost {
 namespace locale {
@@ -130,24 +131,22 @@ std::basic_string<OutChar> to_utf(const char *begin, const char *end,
     if(enc == "UTF-8" || enc == "utf-8" || enc == "ASCII")
         return utf_to_utf<OutChar>(begin, end);
 
-    iconv_t cd = iconv_open("UTF-32LE", enc.c_str());
-    if(cd == reinterpret_cast<iconv_t>(-1))
-        throw conversion_error("iconv_open failed for " + encoding);
-    std::vector<char> inbuf(begin, end);
-    std::vector<char> outbuf(inbuf.size() * 4 + 16);
-    char *inptr = inbuf.data();
-    size_t inleft = inbuf.size();
-    char *outptr = outbuf.data();
-    size_t outleft = outbuf.size();
-    size_t rc = iconv(cd, &inptr, &inleft, &outptr, &outleft);
-    iconv_close(cd);
-    if(rc == static_cast<size_t>(-1))
-        throw conversion_error("iconv failed for " + encoding);
-    size_t produced = outbuf.size() - outleft;
-    const auto *cp_begin = reinterpret_cast<const char32_t *>(outbuf.data());
-    const auto *cp_end = cp_begin + produced / 4;
-    return detail::encode_utf<OutChar>(
-        detail::decode_utf<char32_t>(cp_begin, cp_end));
+    if(enc != "SHIFT_JIS")
+        throw conversion_error("no conversion from " + encoding);
+    // Bytes that mean nothing are left out, as Boost does by default.
+    std::u32string out;
+    const auto *p = reinterpret_cast<const unsigned char *>(begin);
+    const auto *e = reinterpret_cast<const unsigned char *>(end);
+    while(p < e) {
+        const unsigned char two[2] = { p[0],
+                                       p + 1 < e ? p[1] : (unsigned char)0 };
+        unsigned short wc = 0;
+        const int used = *p ? sjis_mbtowc(&wc, two) : 1;
+        if(used > 0)
+            out.push_back(wc);
+        p += used > 0 ? used : 1;
+    }
+    return detail::encode_utf<OutChar>(out);
 }
 
 template <typename OutChar>
