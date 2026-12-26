@@ -123,7 +123,7 @@ class Rough(unittest.TestCase):
         game = r"""
 var v = new VideoOverlay(win); v.mode = vomLayer; var f = new TestLayer(win, base); f.setImageSize(320, 180); f.visible = true; v.layer1 = f; v.loop = true; v.open("film.mp4"); v.play();
 var some = [], n = 0; win.onKeyDown = function(k, s) { n += k; }; win.onKeyPress = function(k) { n++; };
-told = function(l, what, x, y) { if (some.count > 20) { invalidate some[0]; some.erase(0); } var c = new TestLayer(win, base); c.setImageSize(60, 40); c.setSizeToImageSize(); c.type = ltAlpha; c.fillRect(0, 0, 60, 40, 0x80FF0000); c.setPos(x, y); c.visible = true; some.add(c); };
+told = (function(l, what, x, y) { if (some.count > 20) { invalidate some[0]; some.erase(0); } var c = new TestLayer(win, base); c.setImageSize(60, 40); c.setSizeToImageSize(); c.type = ltAlpha; c.fillRect(0, 0, 60, 40, 0x80FF0000); c.setPos(x, y); c.visible = true; some.add(c); } incontextof global);
 System.addContinuousHandler(function(t) { base.fillRect(n % 1000, 10, 20, 20, 0xFF000000 | n); n++; });
 """
         if not hasattr(Film, "film"):

@@ -592,10 +592,12 @@ engine_result_t DispatchInputEventNow(engine_handle_s* impl,
   // Convert engine_input_event_t → EngineInputEvent (bridge → core)
   EngineInputEvent core_event;
   core_event.type = event.type;
-  core_event.x = event.x;
-  core_event.y = event.y;
-  core_event.delta_x = event.delta_x;
-  core_event.delta_y = event.delta_y;
+  // They become whole numbers further on, and a double beyond those has no such value
+  const auto place = [](double v) { return std::isfinite(v) ? std::clamp(v, -1e6, 1e6) : 0.0; };
+  core_event.x = place(event.x);
+  core_event.y = place(event.y);
+  core_event.delta_x = place(event.delta_x);
+  core_event.delta_y = place(event.delta_y);
   core_event.pointer_id = event.pointer_id;
   core_event.button = event.button;
   core_event.key_code = event.key_code;

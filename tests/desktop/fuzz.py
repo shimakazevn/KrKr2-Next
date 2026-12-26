@@ -291,7 +291,7 @@ var good = 0; function one(n) { good = 0; var name = System.exePath + "cases/" +
   if (kind == "xp3" || kind == "zip" || kind == "tar" || kind == "7z") {
     for (var i = 0; i < names.count; i++) { var f = name + ">" + names[i]; try { Storages.isExistentStorage(f); } catch(e) {} try { var a = []; a.load(f); good = a.count > 0; } catch(e) {} try { img.loadImages(f); } catch(e) {} } }
   else if (kind == "psb") { seen = 0; try { var p = new PSBFile(); if (p.load(name)) { good = 1; look(p.root, 0); } } catch(e) {} try { var q = new PSBFile(name); look(q.root, 0); } catch(e) {} }
-  else if (kind == "ksd") { try { var x = Scripts.evalStorage(name); good = typeof x == "Object"; } catch(e) {} try { (Dictionary.loadStruct incontextof %[])(name); } catch(e) {} try { [].loadStruct(name); } catch(e) {} }
+  else if (kind == "ksd") { try { var x = Scripts.evalStorage(name); good = typeof x == "Object"; } catch(e) {} try { (Dictionary.loadStruct incontextof %%[])(name); } catch(e) {} try { [].loadStruct(name); } catch(e) {} }
   else if (kind == "txt") { try { var a = []; a.load(name); good = a.count > 0; } catch(e) {} }
   else if (kind == "wav" || kind == "ogg" || kind == "opus") { var s; try { s = new WaveSoundBuffer(win); s.open(name); good = 1; s.play(); s.stop(); } catch(e) {} if (s !== void) invalidate s; }
   else if (kind == "mp4") { var v; try { v = new VideoOverlay(win); v.mode = vomLayer; v.layer1 = img; v.open(name); good = 1; v.play(); v.stop(); v.close(); } catch(e) {} if (v !== void) invalidate v; }

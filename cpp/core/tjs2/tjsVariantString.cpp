@@ -49,9 +49,12 @@ namespace TJS {
         if(!str)
             return 0;
         const tjs_char *p = str;
-        max++;
-        while(*p && --max)
+        // The limit first: what lies behind it need not be there, one letter out of a text has no zero after it. Less than zero is no limit.
+        while(max != 0 && *p) {
             p++;
+            if(max > 0)
+                max--;
+        }
         return (tjs_int)(p - str);
     }
 //---------------------------------------------------------------------------
