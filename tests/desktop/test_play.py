@@ -119,13 +119,22 @@ class Text(unittest.TestCase):
 class Work(unittest.TestCase):
     def test_a_picture_that_stands_is_neither_drawn_nor_read_again(self):
         still = 'var n = 0; function tick(t) { if (++n == 20) base.fillRect(100, 100, 50, 50, 0xFFFF0000); if (n == 200) { base.fillRect(300, 100, 50, 50, 0xFF00FF00); } if (n == 320) { System.removeContinuousHandler(tick); done(); } } System.addContinuousHandler(tick);'
-        got = {on: play(still, switches={"skipshow": on, "skipread": on}, sums=True, size=[1920, 1080]) for on in (0, 1)}
+        got = {on: play(still, switches={"skipshow": on, "skipread": on, "tickthread": 0}, sums=True, size=[1920, 1080]) for on in (0, 1)}
         for on, a in got.items():
             print("MEASURE still picture 1920x1080, %s: %.2f ms a frame, %d of %d frames read" % ("after" if on else "before", a["ms"], a["shown"], a["ticks"]), "pictures", list(dict.fromkeys(a["sums"])), file=sys.stderr)
         order = {on: [s for i, s in enumerate(a["sums"]) if not i or s != a["sums"][i - 1]] for on, a in got.items()}
         self.assertEqual(order[0], order[1])        # the same pictures in the same order
         self.assertLess(got[1]["shown"], 20)
         self.assertGreater(got[0]["shown"], 250)
+
+    def test_a_picture_that_stands_is_there_again_in_another_size(self):
+        still = 'var n = 0; base.fillRect(100, 100, 500, 300, 0xFFFF0000); function tick(t) { if (++n == 150) { System.removeContinuousHandler(tick); done(); } } System.addContinuousHandler(tick);'
+        for thread in (0, 1):
+            with self.subTest(thread=thread):
+                always, later = (play(still, switches={"tickthread": thread}, sums=True, **how) for how in (dict(size=[800, 600]), dict(size=[1280, 720], resize=[1.0, 800, 600])))
+                print("SIZE thread", thread, always["sums"][-1:], later["sums"], file=sys.stderr)
+                self.assertGreater(len(set(later["sums"])), 1)
+                self.assertEqual(later["sums"][-1], always["sums"][-1])
 
     def test_names_as_the_disk_has_them_are_not_searched_for(self):
         look = 'var there = 0; for (var i = 0; i < 3000; i++) there += Storages.isExistentStorage(System.exePath + "sub/Deep/file" + (i % 600) + ".txt") + Storages.isExistentStorage(System.exePath + "SUB/deep/FILE" + (i % 7) + ".TXT"); lines.add(there); lines.add(first("sub/Deep/file5.txt") + first("SUB/deep/FILE5.TXT") + first("sub/Deep/none.txt")); done(); function first(n) { try { var a = []; a.load(System.exePath + n); return a[0]; } catch(e) { return "none"; } }'

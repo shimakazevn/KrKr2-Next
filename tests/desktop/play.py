@@ -63,6 +63,8 @@ def child(folder, app, plan):
             _, kind, x, y = touches.pop(0)
             e = Event(ctypes.sizeof(Event), {"down": 1, "move": 2, "up": 3}[kind], int(t * 1e6), x, y, 0, 0, 0, 0)
             assert lib.engine_send_input(handle, ctypes.byref(e)) == 0
+        if plan.get("resize") and t - begin >= plan["resize"][0]:
+            assert lib.engine_set_surface_size(handle, *plan.pop("resize")[1:]) == 0
         a = time.perf_counter()
         r = lib.engine_tick(handle, 16)
         times.append(time.perf_counter() - a)

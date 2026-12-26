@@ -185,6 +185,15 @@ struct engine_handle_s {
 #if defined(__ANDROID__) || (defined(__APPLE__) && TARGET_OS_IPHONE)
 #define KRKR_FRAME_STATISTICS 1
 #endif
+// Frames run on a thread of their own. On Android so that the app never waits for one. On Linux because GTK holds a graphics context of its own on the thread
+// of the app: the one of the engine cannot be made current there (EGL_BAD_ACCESS), and if it could, GTK would draw into it.
+#if defined(__ANDROID__) || (defined(__linux__) && !defined(KRKR_SWITCH))
+#define KRKR_TICK_WORKER 1
+#endif
+// A desktop: that there is a new picture is said until somebody asks
+#if !defined(__ANDROID__) && !(defined(__APPLE__) && TARGET_OS_IPHONE) && !defined(KRKR_SWITCH)
+#define KRKR_KEEPS_FLAG 1
+#endif
 
 namespace {
 
@@ -1487,7 +1496,11 @@ static engine_result_t EngineTickImpl(engine_handle_s* impl,
           now - impl->fps.last_render_time).count();
       if (static_cast<uint64_t>(elapsed_us) < impl->fps.interval_us) {
         // Not yet time for next frame — skip rendering
+#if defined(KRKR_KEEPS_FLAG)
+        // Nobody may have asked for the last one yet: that stays
+#else
         impl->frame.rendered_this_tick = false;
+#endif
         ClearHandleErrorLocked(impl);
         SetThreadError(nullptr);
         return ENGINE_RESULT_OK;
@@ -1599,7 +1612,7 @@ static engine_result_t EngineTickImpl(engine_handle_s* impl,
 #if defined(KRKR_SWITCH)
   // The shell waits by itself when no picture went to the screen, for then nothing else keeps the pace.
   impl->frame.rendered_this_tick = krkr::GetEngineEGLContext().ConsumeShown();
-#else
+#elif !defined(KRKR_KEEPS_FLAG)
   impl->frame.rendered_this_tick = true;
 #endif
 
@@ -1613,13 +1626,17 @@ static engine_result_t EngineTickImpl(engine_handle_s* impl,
       // the frame to Flutter's SurfaceTexture. Just update frame tracking.
       impl->frame.serial += 1;
       impl->frame.ready = true;
-#if !defined(__ANDROID__) && !(defined(__APPLE__) && TARGET_OS_IPHONE)
+#if defined(KRKR_KEEPS_FLAG)
+      impl->frame.rendered_this_tick = true;
     } else if (!impl->render.iosurface_attached && impl->frame.ready &&
                !krkr::GetEngineEGLContext().ConsumeFrameDirty() && PERF_SWITCH("skipread", 1)) {
-      // Nothing was drawn: what was read last is still right, and nobody has to fetch it again.
-      impl->frame.rendered_this_tick = false;
+      // Nothing was drawn: what was read last is still right, and nobody has to fetch it again. A picture before this one that nobody has fetched yet stays
+      // announced, for the app asks when it has time, and not after every frame.
 #endif
     } else if (!impl->render.iosurface_attached) {
+#if defined(KRKR_KEEPS_FLAG)
+      impl->frame.rendered_this_tick = true;
+#endif
       // Legacy Pbuffer readback path (slow, for backward compatibility)
       const FrameReadbackLayout layout = GetFrameReadbackLayoutLocked(impl);
       const size_t required_size =
@@ -1648,6 +1665,9 @@ static engine_result_t EngineTickImpl(engine_handle_s* impl,
       // IOSurface mode — just increment frame serial, no readback needed.
       // The render output is already in the shared IOSurface.
       glFlush(); // Ensure GPU commands are submitted
+#if defined(KRKR_KEEPS_FLAG)
+      impl->frame.rendered_this_tick = true;
+#endif
       impl->frame.serial += 1;
       impl->frame.ready = true;
     }
@@ -1698,10 +1718,13 @@ static engine_result_t EngineTickImpl(engine_handle_s* impl,
 // Tick worker thread body (Android). Waits for kicks from engine_tick
 // and executes frames so the caller's thread never blocks on engine
 // work. GL context ownership is moved to this thread for its lifetime.
+#if defined(KRKR_TICK_WORKER)
 static void TickWorkerLoop(engine_handle_t handle) {
   engine_handle_s* impl = reinterpret_cast<engine_handle_s*>(handle);
   impl->tick_worker.id = std::this_thread::get_id();
+#if defined(__ANDROID__)
   AndroidInfoLog("engine_tick_worker: started");
+#endif
 
   for (;;) {
     uint32_t delta_ms = 16;
@@ -1724,23 +1747,43 @@ static void TickWorkerLoop(engine_handle_t handle) {
       // Never let exceptions escape the worker thread; record and keep
       // the worker alive so the API layer can observe/report the error.
       impl->worker_last_result.store(ENGINE_RESULT_INTERNAL_ERROR);
+#if defined(__ANDROID__)
       AndroidInfoLog("engine_tick_worker: exception in tick");
+#else
+      spdlog::error("engine_tick_worker: exception in tick");
+#endif
     }
   }
 
+#if defined(__ANDROID__)
   AndroidInfoLog("engine_tick_worker: stopped");
+#else
+  krkr::GetEngineEGLContext().ReleaseCurrent();  // whoever cleans up may need it
+#endif
 }
 
+#endif
+
 static void StartTickWorker(engine_handle_s* impl) {
+#if defined(KRKR_TICK_WORKER)
   if (impl->tick_worker.running || impl->tick_stop.load()) {
     return;
   }
+#if !defined(__ANDROID__)
+  if (!PERF_SWITCH("tickthread", 1)) return;  // to measure a frame from outside
+  // A game that was opened on this very thread has left the context here
+  auto& egl = krkr::GetEngineEGLContext();
+  if (egl.IsValid() && eglGetCurrentContext() != EGL_NO_CONTEXT) egl.ReleaseCurrent();
+#endif
   impl->tick_worker.running = true;
   impl->tick_worker.pending = false;
   impl->tick_stop.store(false);
   auto handle = reinterpret_cast<engine_handle_t>(impl);
   impl->tick_worker.thread = std::thread(TickWorkerLoop, handle);
   spdlog::info("engine_tick: dedicated tick worker started");
+#else
+  (void)impl;
+#endif
 }
 
 static void StopTickWorker(engine_handle_s* impl) {
@@ -1768,7 +1811,7 @@ engine_result_t engine_tick(engine_handle_t handle, uint32_t delta_ms) {
     return result;
   }
 
-#if defined(__ANDROID__)
+#if defined(KRKR_TICK_WORKER)
   // Fast path: hand the frame off to the dedicated tick worker and
   // return immediately. The Dart side observes progress through the
   // frame-rendered flag / frame serial instead of the tick return.
@@ -1883,7 +1926,7 @@ engine_result_t engine_pause(engine_handle_t handle) {
                                          "engine_pause requires opened state");
   }
 
-#if defined(__ANDROID__)
+#if defined(KRKR_TICK_WORKER)
   // Marshal OnDeactivate to the tick worker: engine internals now live
   // on the worker thread, so lifecycle calls must run there too.
   if (impl->tick_worker.running) {
@@ -1944,7 +1987,7 @@ engine_result_t engine_resume(engine_handle_t handle) {
                                          "engine_resume requires paused state");
   }
 
-#if defined(__ANDROID__)
+#if defined(KRKR_TICK_WORKER)
   // Marshal OnActivate to the tick worker (engine internals live there).
   if (impl->tick_worker.running) {
     impl->state = ToStateValue(EngineState::kOpened);
@@ -2096,7 +2139,7 @@ engine_result_t engine_set_surface_size(engine_handle_t handle,
                                          "engine is already destroyed");
   }
 
-#if defined(__ANDROID__)
+#if defined(KRKR_TICK_WORKER)
   // When the tick worker owns the GL context, marshal the resize to the
   // worker (applied at the next frame boundary) instead of touching EGL
   // / engine internals from the API thread.
@@ -2693,7 +2736,7 @@ engine_result_t engine_get_renderer_info(engine_handle_t handle,
         ENGINE_RESULT_INVALID_STATE,
         "EGL context not initialized");
   }
-#if defined(__ANDROID__)
+#if defined(KRKR_TICK_WORKER)
   // The tick worker owns the GL context for its whole lifetime.
   // Making it current here would steal it from the worker and break
   // rendering — report a placeholder instead (info is cosmetic).

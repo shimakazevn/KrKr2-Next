@@ -188,6 +188,8 @@ def start(app, out, name, how, tool):
     print("%-32s %s in %.1f s" % (name, "ok" if not wrong else "WRONG", took), flush=True)
     for w in wrong:
         print("    " + w[:1500], flush=True)
+    for x in steps.get("failed", {}).get("log", [])[-12:]:
+        print("      | " + x[:300], flush=True)
     return {"good": not wrong, "wrong": wrong, "exit status": code, "seconds": round(took, 1), "steps": {k: v for k, v in steps.items()}, "windows": sorted(w for w in watch.windows if w),
             "libraries": sorted(watch.libraries)}
 
