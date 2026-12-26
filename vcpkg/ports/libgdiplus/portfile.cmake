@@ -19,9 +19,8 @@ set(ENV{PKG_CONFIG} "${CURRENT_HOST_INSTALLED_DIR}/tools/pkgconf/pkgconf${VCPKG_
 get_filename_component(PKGCONFIG_PATH "${PKGCONFIG}" DIRECTORY)
 vcpkg_add_to_path("${PKGCONFIG_PATH}")
 
-if(VCPKG_TARGET_IS_LINUX)
-    set(OPTIONS -DWITH_X11=ON)
-elseif (VCPKG_TARGET_IS_ANDROID OR VCPKG_TARGET_IS_OSX OR VCPKG_TARGET_IS_IOS)
+# Text by cairo alone, as on every other platform: the engine draws letters with it in the same way everywhere, and needs no X11 and no Pango.
+if (VCPKG_TARGET_IS_LINUX OR VCPKG_TARGET_IS_ANDROID OR VCPKG_TARGET_IS_OSX OR VCPKG_TARGET_IS_IOS)
     set(OPTIONS -DWITH_PANGO=OFF)
 endif()
 

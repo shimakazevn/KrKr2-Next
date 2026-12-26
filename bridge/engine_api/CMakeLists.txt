@@ -127,6 +127,11 @@ set_target_properties(engine_api PROPERTIES
     OUTPUT_NAME "engine_api"
 )
 
+# A shared library links on Linux although functions are missing, and only fails when it is opened.
+if(UNIX AND NOT APPLE AND NOT ANDROID AND NOT KRKR_SWITCH)
+    target_link_options(engine_api PRIVATE -Wl,--no-undefined)
+endif()
+
 # On Android, link Android system EGL/GLES3 and system libs
 if(ANDROID)
     target_link_libraries(engine_api PRIVATE EGL GLESv3 log android)
