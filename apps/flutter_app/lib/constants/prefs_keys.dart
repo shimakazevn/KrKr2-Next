@@ -17,6 +17,9 @@ class PrefsKeys {
   static const String themeMode = 'krkr2_theme_mode';
   static const String forceLandscape = 'krkr2_force_landscape';
 
+  /// Desktop: use patch_emote4k.xp3 of the user when it is there. On unless it was turned off.
+  static const String largePictures = 'krkr2_emote4k';
+
   /// Pending play session: JSON { "path": "...", "startTime": "ISO8601" }. Cleared on normal exit or applied on next launch.
   static const String pendingPlaySession = 'krkr2_pending_play_session';
 

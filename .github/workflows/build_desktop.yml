@@ -141,14 +141,32 @@ jobs:
           flutter config --no-analytics --enable-linux-desktop
           cd apps/flutter_app
           flutter pub get
+          flutter test test/desktop_game_test.dart test/engine_surface_test.dart test/app_presence_test.dart
           flutter build linux --release
           tar -C build/linux/x64/release -czf "$RUNNER_TEMP/shell.tar.gz" bundle
 
       - uses: actions/upload-artifact@v4
         with: { name: shell-linux, path: '${{ runner.temp }}/shell.tar.gz', if-no-files-found: error, retention-days: 5 }
 
+  # The rules of the patches by themselves, then the engine on small games that the tests make.
+  test:
+    needs: engine
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: engine-linux, path: parts }
+      - name: Patch layers and folders
+        run: python3 tests/desktop/test_layers.py -v
+      - name: The engine from a Windows folder and from a data file
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -yq xvfb libegl1 libgl1-mesa-dri libgles2 libvulkan1 mesa-vulkan-drivers libgomp1
+          KRKR_ENGINE_LIB="$PWD/parts/libengine_api.so" xvfb-run -a python3 tests/desktop/test_engine.py
+
   bundle:
-    needs: [ engine, flutter ]
+    needs: [ engine, flutter, test ]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:

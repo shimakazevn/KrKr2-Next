@@ -290,6 +290,41 @@ class EngineFfiBridge {
     }
   }
 
+  /// The answer in JSON, null when the library does not know the command.
+  String? patches(String command, String argument) {
+    const size = 1 << 20;
+    final commandPtr = command.toNativeUtf8();
+    final argumentPtr = argument.toNativeUtf8();
+    final out = calloc<Uint8>(size).cast<Utf8>();
+    try {
+      final result = _bindings.enginePatches(
+        commandPtr,
+        argumentPtr,
+        out,
+        size,
+      );
+      return result == kEngineResultOk ? out.toDartString() : null;
+    } on ArgumentError {
+      return null; // an older library
+    } finally {
+      calloc.free(out);
+      calloc.free(argumentPtr);
+      calloc.free(commandPtr);
+    }
+  }
+
+  int mountPatches() {
+    const size = 4096;
+    final out = calloc<Uint8>(size).cast<Utf8>();
+    try {
+      return _bindings.engineMountPatches(out, size);
+    } on ArgumentError {
+      return -3; // ENGINE_RESULT_NOT_SUPPORTED
+    } finally {
+      calloc.free(out);
+    }
+  }
+
   int setSurfaceSize({required int width, required int height}) {
     return _bindings.engineSetSurfaceSize(_handle, width, height);
   }

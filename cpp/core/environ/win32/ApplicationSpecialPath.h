@@ -5,6 +5,7 @@
 // #include <shlobj.h>
 #include "FilePathUtil.h"
 #include "StorageIntf.h"
+#include "DataFolder.h"
 
 class ApplicationSpecialPath {
 public:
@@ -58,6 +59,8 @@ public:
         ttstr nativeDataPath = TVPGetAppPath();
         TVPGetLocalName(nativeDataPath);
         nativeDataPath += "/savedata/";
+        if(DataFolder::active())
+            return ttstr(DataFolder::data() + "/savedata/");
         return nativeDataPath;
 #if 0
 		if(datapath == L"" ) datapath = std::wstring(L"$(exepath)\\savedata");

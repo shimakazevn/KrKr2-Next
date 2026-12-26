@@ -6,12 +6,15 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
+import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../engine/app_presence.dart';
+import '../engine/desktop_game.dart';
 import '../engine/engine_bridge.dart';
 import '../engine/flutter_engine_bridge_adapter.dart';
 import '../constants/prefs_keys.dart';
+import '../l10n/app_localizations.dart';
 import '../services/game_manager.dart';
 import '../widgets/engine_surface.dart';
 import '../widgets/performance_overlay.dart';
@@ -41,6 +44,7 @@ class GamePage extends StatefulWidget {
 
 class _GamePageState extends State<GamePage> with WidgetsBindingObserver {
   static const int _engineResultOk = 0;
+  static final bool _isDesktop = Platform.isMacOS || Platform.isLinux;
   static const MethodChannel _platformChannel = MethodChannel(
     'flutter_engine_bridge',
   );
@@ -429,6 +433,12 @@ class _GamePageState extends State<GamePage> with WidgetsBindingObserver {
     normalizedGamePath = await _adjustGamePathForAndroid(normalizedGamePath);
     if (isOld()) return;
     
+    if (_isDesktop) {
+      final String? open = await _prepareDesktop(normalizedGamePath, prefs);
+      if (open == null || isOld()) return;
+      normalizedGamePath = open;
+    }
+
     // AUTO-MOUNT data.xp3 if the user selected a directory that contains data.xp3 but no startup.tjs
     final hasStartup = File('$normalizedGamePath/startup.tjs').existsSync() ||
         File('$normalizedGamePath/Startup.tjs').existsSync() ||
@@ -436,14 +446,17 @@ class _GamePageState extends State<GamePage> with WidgetsBindingObserver {
     final hasDataInit = File('$normalizedGamePath/data/system/Initialize.tjs').existsSync() ||
         File('$normalizedGamePath/data/system/initialize.tjs').existsSync();
     final hasDataXp3 = File('$normalizedGamePath/data.xp3').existsSync();
-    if (!hasStartup && !hasDataInit && hasDataXp3) {
+    if (!_isDesktop && !hasStartup && !hasDataInit && hasDataXp3) {
       normalizedGamePath = '$normalizedGamePath/data.xp3';
       _log('Auto-adjusted path to data.xp3 because directory has no startup.tjs');
     }
     _log('engine_open_game($normalizedGamePath)...');
     _log('Starting application — this may take a moment...');
 
-    final preflightError = await _preflightGamePath(normalizedGamePath);
+    // On a desktop the engine has looked at it; archives in a data file are no files.
+    final preflightError = _isDesktop
+        ? null
+        : await _preflightGamePath(normalizedGamePath);
     if (isOld()) return;
     if (preflightError != null) {
       _fail(preflightError);
@@ -467,6 +480,52 @@ class _GamePageState extends State<GamePage> with WidgetsBindingObserver {
     }
     _log('engine_open_game_async => queued');
     _startStartupPolling();
+  }
+
+  /// The path to open, null when it cannot be (that has been told then).
+  Future<String?> _prepareDesktop(String path, SharedPreferences prefs) async {
+    try {
+      final Directory folder = await getApplicationSupportDirectory();
+      final DesktopGame game = await DesktopGame.prepare(
+        _bridge,
+        base: path,
+        appFolder: '${folder.path}/desktop',
+        large: prefs.getBool(PrefsKeys.largePictures) ?? true,
+        agree: _askForPatch,
+      );
+      _log('Saves and logs: ${game.data}');
+      _log('Patches: ${game.layers.join(' > ')}');
+      return game.open;
+    } on DesktopGameError catch (e) {
+      _fail('Cannot start from $path: ${e.reason}');
+    } catch (e) {
+      _fail('Cannot start from $path: $e');
+    }
+    return null;
+  }
+
+  Future<bool> _askForPatch(UnknownPatch patch) async {
+    if (!mounted) return false;
+    final l10n = AppLocalizations.of(context)!;
+    final bool? yes = await showDialog<bool>(
+      context: context,
+      barrierDismissible: false,
+      builder: (BuildContext context) => AlertDialog(
+        title: Text(l10n.usePatchTitle),
+        content: Text(l10n.usePatchText(patch.path)),
+        actions: <Widget>[
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: Text(l10n.usePatchNo),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: Text(l10n.usePatchYes),
+          ),
+        ],
+      ),
+    );
+    return yes ?? false;
   }
 
   Future<bool> _ensureAndroidAllFilesAccess() async {
@@ -658,6 +717,7 @@ class _GamePageState extends State<GamePage> with WidgetsBindingObserver {
           case EngineStartupState.running:
             return;
           case EngineStartupState.succeeded:
+            if (_isDesktop) unawaited(DesktopGame.running(_bridge));
             _stopStartupPolling();
             _log('engine_open_game => OK');
             await _applyFpsLimit();

@@ -314,9 +314,17 @@ typedef _EngineGetMemoryStatsDart =
 typedef _EngineGetLastErrorNative = Pointer<Utf8> Function(Pointer<Void>);
 typedef _EngineGetLastErrorDart = Pointer<Utf8> Function(Pointer<Void>);
 
+typedef _EnginePatchesNative =
+    Int32 Function(Pointer<Utf8>, Pointer<Utf8>, Pointer<Utf8>, Size);
+typedef _EnginePatchesDart =
+    int Function(Pointer<Utf8>, Pointer<Utf8>, Pointer<Utf8>, int);
+typedef _EngineMountPatchesNative = Int32 Function(Pointer<Utf8>, Size);
+typedef _EngineMountPatchesDart = int Function(Pointer<Utf8>, int);
+
 class EngineBindings {
   EngineBindings(DynamicLibrary library)
-    : engineGetRuntimeApiVersion = library
+    : _library = library,
+      engineGetRuntimeApiVersion = library
           .lookupFunction<
             _EngineGetRuntimeApiVersionNative,
             _EngineGetRuntimeApiVersionDart
@@ -406,6 +414,19 @@ class EngineBindings {
           .lookupFunction<_EngineGetLastErrorNative, _EngineGetLastErrorDart>(
             'engine_get_last_error',
           );
+
+  final DynamicLibrary _library;
+
+  // Looked up when they are needed: a library that the user chose can be older.
+  late final int Function(Pointer<Utf8>, Pointer<Utf8>, Pointer<Utf8>, int)
+  enginePatches = _library
+      .lookupFunction<_EnginePatchesNative, _EnginePatchesDart>(
+        'engine_patches',
+      );
+  late final int Function(Pointer<Utf8>, int) engineMountPatches = _library
+      .lookupFunction<_EngineMountPatchesNative, _EngineMountPatchesDart>(
+        'engine_mount_patches',
+      );
 
   final int Function(Pointer<Uint32>) engineGetRuntimeApiVersion;
   final int Function(Pointer<EngineCreateDesc>, Pointer<Pointer<Void>>)

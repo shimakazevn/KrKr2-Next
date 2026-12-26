@@ -480,6 +480,7 @@ tTVPArchive *TVPOpenLibArchive(const ttstr & name, tTJSBinaryStream *st, bool no
 
 static FILE *_fileopen(ttstr path) {
     std::string strpath = path.AsStdString();
+    if(!TVPMayWrite(strpath)) return nullptr;
     FILE *fp = fopen(strpath.c_str(), "wb");
     if(!fp) { // make dirs
         path = TVPExtractStoragePath(path);

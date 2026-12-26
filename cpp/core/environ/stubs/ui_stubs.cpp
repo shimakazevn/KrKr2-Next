@@ -692,7 +692,15 @@ const std::string &TVPGetInternalPreferencePath() {
             s_internalPreferencePath = "/data/local/tmp/krkr2/";
         }
 #else
-        s_internalPreferencePath = "/tmp/krkr2/";
+        // the place that the desktops of Linux have for it; /tmp is empty after a restart
+        const char *data = getenv("XDG_DATA_HOME"), *home = getenv("HOME");
+        if (data && *data == '/') {
+            s_internalPreferencePath = std::string(data) + "/krkr2/";
+        } else if (home && *home == '/') {
+            s_internalPreferencePath = std::string(home) + "/.local/share/krkr2/";
+        } else {
+            s_internalPreferencePath = "/tmp/krkr2/";
+        }
 #endif
         std::filesystem::create_directories(s_internalPreferencePath);
     }
@@ -739,6 +747,7 @@ const std::vector<std::string> &TVPGetApplicationHomeDirectory() {
 // Copies a file from source to destination.
 // ---------------------------------------------------------------------------
 bool TVPCopyFile(const std::string &from, const std::string &to) {
+    if(!TVPMayWrite(to)) return false;
     std::error_code ec;
     std::filesystem::copy_file(from, to,
         std::filesystem::copy_options::overwrite_existing, ec);

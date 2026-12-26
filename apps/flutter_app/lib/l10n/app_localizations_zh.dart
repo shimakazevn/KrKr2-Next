@@ -208,6 +208,26 @@ class AppLocalizationsZh extends AppLocalizations {
   String get fpsLimitOff => '关闭（垂直同步）';
 
   @override
+  String get largePictures => '4K 图像';
+
+  @override
+  String get largePicturesDesc => '使用游戏旁边的 patch_emote4k.xp3。需要更多内存。';
+
+  @override
+  String get usePatchTitle => '使用此补丁？';
+
+  @override
+  String usePatchText(String path) {
+    return '此文件位于游戏旁边，可能会更改游戏脚本：\n$path';
+  }
+
+  @override
+  String get usePatchYes => '使用';
+
+  @override
+  String get usePatchNo => '不使用';
+
+  @override
   String get forceLandscape => '锁定横屏';
 
   @override

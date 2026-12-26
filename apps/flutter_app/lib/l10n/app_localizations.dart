@@ -64,7 +64,7 @@ import 'app_localizations_zh.dart';
 /// property.
 abstract class AppLocalizations {
   AppLocalizations(String locale)
-      : localeName = intl.Intl.canonicalizedLocale(locale.toString());
+    : localeName = intl.Intl.canonicalizedLocale(locale.toString());
 
   final String localeName;
 
@@ -87,17 +87,17 @@ abstract class AppLocalizations {
   /// of delegates is preferred or required.
   static const List<LocalizationsDelegate<dynamic>> localizationsDelegates =
       <LocalizationsDelegate<dynamic>>[
-    delegate,
-    GlobalMaterialLocalizations.delegate,
-    GlobalCupertinoLocalizations.delegate,
-    GlobalWidgetsLocalizations.delegate,
-  ];
+        delegate,
+        GlobalMaterialLocalizations.delegate,
+        GlobalCupertinoLocalizations.delegate,
+        GlobalWidgetsLocalizations.delegate,
+      ];
 
   /// A list of this localizations delegate's supported locales.
   static const List<Locale> supportedLocales = <Locale>[
     Locale('en'),
     Locale('ja'),
-    Locale('zh')
+    Locale('zh'),
   ];
 
   /// No description provided for @appTitle.
@@ -477,6 +477,42 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Off (VSync)'**
   String get fpsLimitOff;
+
+  /// No description provided for @largePictures.
+  ///
+  /// In en, this message translates to:
+  /// **'4K Pictures'**
+  String get largePictures;
+
+  /// No description provided for @largePicturesDesc.
+  ///
+  /// In en, this message translates to:
+  /// **'Use patch_emote4k.xp3 when it lies beside the game. Needs much more memory.'**
+  String get largePicturesDesc;
+
+  /// No description provided for @usePatchTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Use this patch?'**
+  String get usePatchTitle;
+
+  /// No description provided for @usePatchText.
+  ///
+  /// In en, this message translates to:
+  /// **'This file lies beside the game and can change its scripts:\n{path}'**
+  String usePatchText(String path);
+
+  /// No description provided for @usePatchYes.
+  ///
+  /// In en, this message translates to:
+  /// **'Use it'**
+  String get usePatchYes;
+
+  /// No description provided for @usePatchNo.
+  ///
+  /// In en, this message translates to:
+  /// **'Leave it out'**
+  String get usePatchNo;
 
   /// No description provided for @forceLandscape.
   ///
@@ -880,8 +916,9 @@ AppLocalizations lookupAppLocalizations(Locale locale) {
   }
 
   throw FlutterError(
-      'AppLocalizations.delegate failed to load unsupported locale "$locale". This is likely '
-      'an issue with the localizations generation tool. Please file an issue '
-      'on GitHub with a reproducible sample app and the gen-l10n configuration '
-      'that was used.');
+    'AppLocalizations.delegate failed to load unsupported locale "$locale". This is likely '
+    'an issue with the localizations generation tool. Please file an issue '
+    'on GitHub with a reproducible sample app and the gen-l10n configuration '
+    'that was used.',
+  );
 }

@@ -369,7 +369,7 @@ ttstr TVPGetPersonalPath() {
         return path;
     }
 #endif
-    return TVPGetAppPath();
+    return TVPGetWritablePath();
 }
 //---------------------------------------------------------------------------
 
@@ -390,7 +390,7 @@ ttstr TVPGetAppDataPath() {
         return path;
     }
 #endif
-    return TVPGetAppPath();
+    return TVPGetWritablePath();
 }
 //---------------------------------------------------------------------------
 
@@ -408,7 +408,7 @@ ttstr TVPGetSavedGamesPath() {
     }
     return path;
 #endif
-    return TVPGetAppPath();
+    return TVPGetWritablePath();
 }
 //---------------------------------------------------------------------------
 

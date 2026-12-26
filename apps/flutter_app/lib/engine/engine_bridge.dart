@@ -108,6 +108,8 @@ abstract interface class EngineBridge {
   Future<int> enginePause();
   Future<int> engineResume();
   Future<int> engineSetOption({required String key, required String value});
+  Future<String?> enginePatches(String command, String argument);
+  Future<int> engineMountPatches();
   Future<int> engineSetSurfaceSize({required int width, required int height});
   Future<EngineFrameInfo?> engineGetFrameDesc();
   Future<Uint8List?> engineReadFrameRgba();

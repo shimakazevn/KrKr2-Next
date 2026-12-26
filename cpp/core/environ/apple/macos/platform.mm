@@ -29,10 +29,12 @@
 #include "tjsString.h"
 
 bool TVPDeleteFile(const std::string &filename) {
+    if(!TVPMayWrite(filename)) return false;
     return unlink(filename.c_str()) == 0;
 }
 
 bool TVPRenameFile(const std::string &from, const std::string &to) {
+    if(!TVPMayWrite(from) || !TVPMayWrite(to)) return false;
     tjs_int ret = rename(from.c_str(), to.c_str());
     return !ret;
 }
@@ -68,6 +70,8 @@ static bool _TVPCreateFolders(const ttstr &folder) {
     if(!TVPCreateFolders(parent))
         return false;
 
+    if(!TVPMayWrite(folder.AsStdString()))
+        return false;
     std::error_code error;
     std::filesystem::create_directory(folder.AsStdString(), error);
     return !error;
@@ -208,6 +212,8 @@ void TVPForceSwapBuffer() { /* pass */ }
 
 bool TVPWriteDataToFile(const ttstr &filepath, const void *data,
                         unsigned int len) {
+    if(!TVPMayWrite(filepath.AsStdString()))
+        return false;
     FILE *handle = fopen(filepath.AsStdString().c_str(), "wb");
     if(handle) {
         bool ret = fwrite(data, 1, len, handle) == len;
@@ -434,6 +440,7 @@ bool TVP_stat(const tjs_char *name, tTVP_stat &s) {
 }
 
 bool TVP_utime(const char *name, time_t modtime) {
+    if(!TVPMayWrite(name)) return false;
     timeval mt[2];
     mt[0].tv_sec = modtime;
     mt[0].tv_usec = 0;

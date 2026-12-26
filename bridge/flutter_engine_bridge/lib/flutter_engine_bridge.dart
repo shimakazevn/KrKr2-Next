@@ -152,6 +152,17 @@ class FlutterEngineBridge {
     );
   }
 
+  /// Patches over the game and, on a desktop, what it is started from: see engine_api.h. Null when the library is not there or does not know it.
+  Future<String?> enginePatches(String command, String argument) async =>
+      _ffiBridge?.patches(command, argument);
+
+  Future<int> engineMountPatches() async {
+    return _withFfiCall(
+      apiName: 'engine_mount_patches',
+      call: (ffi) => ffi.mountPatches(),
+    );
+  }
+
   Future<int> engineSetSurfaceSize({
     required int width,
     required int height,

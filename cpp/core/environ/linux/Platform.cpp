@@ -56,6 +56,7 @@ void TVPGetMemoryInfo(TVPMemoryInfo &m) {
 void TVPRelinquishCPU() { sched_yield(); }
 
 bool TVP_utime(const char *name, time_t modtime) {
+    if(!TVPMayWrite(name)) return false;
     timeval mt[2];
     mt[0].tv_sec = modtime;
     mt[0].tv_usec = 0;
@@ -76,6 +77,7 @@ bool TVP_utime(const char *name, time_t modtime) {
 #include <unistd.h>
 #include <spdlog/spdlog.h>
 #include "StorageImpl.h"
+#include "SysInitImpl.h"
 #undef st_atime
 #undef st_mtime
 #undef st_ctime
@@ -233,6 +235,8 @@ static bool _TVPCreateFolders(const ttstr &folder) {
     if(!TVPCreateFolders(parent))
         return false;
 
+    if(!TVPMayWrite(folder.AsStdString()))
+        return false;
     std::error_code error;
     std::filesystem::create_directory(folder.AsStdString(), error);
     return !error;
@@ -291,6 +295,10 @@ tjs_uint32 TVPGetSystemTickCount32() {
 void TVPExitApplication(int code) {
     // clear some static data for memory leak detect
     TVPDeliverCompactEvent(TVP_COMPACT_LEVEL_MAX);
+    TVPTerminated = true;
+    TVPTerminateCode = code;
+    if(TVPHostSuppressProcessExit) // only the game ends, not the app around it
+        return;
     exit(code);
 }
 
@@ -299,10 +307,12 @@ bool TVPCheckStartupArg() { return false; }
 void TVPProcessInputEvents() {}
 
 bool TVPDeleteFile(const std::string &filename) {
+    if(!TVPMayWrite(filename)) return false;
     return unlink(filename.c_str()) == 0;
 }
 
 bool TVPRenameFile(const std::string &from, const std::string &to) {
+    if(!TVPMayWrite(from) || !TVPMayWrite(to)) return false;
     tjs_int ret = rename(from.c_str(), to.c_str());
     return !ret;
 }
@@ -335,6 +345,8 @@ std::vector<std::string> TVPGetAppStoragePath() {
 
 bool TVPWriteDataToFile(const ttstr &filepath, const void *data,
                         unsigned int len) {
+    if(!TVPMayWrite(filepath.AsStdString()))
+        return false;
     FILE *handle = fopen(filepath.AsStdString().c_str(), "wb");
     if(handle) {
         bool ret = fwrite(data, 1, len, handle) == len;

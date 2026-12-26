@@ -57,7 +57,9 @@ class _HomePageState extends State<HomePage> {
     try {
       final executablePath = Platform.resolvedExecutable;
       final execDir = File(executablePath).parent.path;
-      final frameworksPath = '$execDir/../Frameworks/libengine_api.dylib';
+      final frameworksPath = Platform.isLinux
+          ? '$execDir/lib/libengine_api.so'
+          : '$execDir/../Frameworks/libengine_api.dylib';
       final resolved = File(frameworksPath);
       if (resolved.existsSync()) return resolved.path;
     } catch (_) {}
@@ -250,6 +252,13 @@ class _HomePageState extends State<HomePage> {
     'flutter_engine_bridge',
   );
 
+  /// An archive of the game for Windows, or the data file of the phones; never a patch.
+  static bool _isDesktopBase(String path) {
+    final String name = p.basename(path).toLowerCase();
+    return (name.endsWith('.xp3') || name.endsWith('.dat')) &&
+        !name.startsWith('patch');
+  }
+
   Future<void> _addGameArchive() async {
     final l10n = AppLocalizations.of(context)!;
 
@@ -297,7 +306,7 @@ class _HomePageState extends State<HomePage> {
       final xp3Files = Directory(selectedDir)
           .listSync()
           .whereType<File>()
-          .where((f) => f.path.toLowerCase().endsWith('.xp3'))
+          .where((f) => _isDesktopBase(f.path))
           .toList()
         ..sort((a, b) => a.path.compareTo(b.path));
 
@@ -344,7 +353,7 @@ class _HomePageState extends State<HomePage> {
     final result = await FilePicker.platform.pickFiles(
       dialogTitle: l10n.selectGameArchive,
       type: FileType.custom,
-      allowedExtensions: ['xp3', 'XP3'],
+      allowedExtensions: ['xp3', 'XP3', 'dat', 'DAT'],
       allowMultiple: true,
     );
     if (result == null || result.files.isEmpty || !mounted) return;
@@ -352,7 +361,7 @@ class _HomePageState extends State<HomePage> {
     final xp3Files = result.files.where((f) {
       final path = f.path;
       if (path == null) return false;
-      return path.toLowerCase().endsWith('.xp3');
+      return _isDesktopBase(path);
     }).toList();
 
     if (xp3Files.isEmpty) {

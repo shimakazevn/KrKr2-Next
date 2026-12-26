@@ -5,6 +5,8 @@
 //   xp3        patch.xp3 of the user, beside the data file, or in the folder of the app
 //   dat        patch.dat of the user, archives in one file as the game data itself
 //   patch3     patch3.xp3 in the folder of the game, put there by hand or by an app of before; else, once agreed to, that beside the data file
+//   emote4k    only on a desktop: patch_emote4k.xp3 of the user, larger pictures. Below every translation, above the packages that scripts add
+//              (patch_append*.xp3). On when it is there, unless it was turned off
 //   base       the game data with the patch that came in it
 // Nothing of the user is ever written to, moved or deleted. A layer that is off or not right shows what lies below it.
 //
@@ -26,6 +28,7 @@
 #include <string>
 #include <vector>
 #include "PatchConfig.h"
+#include "DataFolder.h"
 #include "PatchCrypto.h"
 
 namespace patches {
@@ -73,6 +76,8 @@ namespace patches {
             std::string container;    // the data file; empty when the archives lie in the folder themselves
             uint64_t packagedAt = 0, packagedSize = 0; // the patch in the data file
             int64_t app = 0;          // version of this app
+            bool desktop = false;     // see Desktop below: folders of Windows, whose names can have large letters, and the 4K patch
+            std::string layers = {};  // where archives inside of a file seem to lie; below the folder of the game when empty
         };
 
         void open(const Places &places) {
@@ -124,7 +129,7 @@ namespace patches {
             const bool inGame = sizeOf(mine()).has_value();
             std::string found = mine();
             for(size_t i = 0; !inGame && i < _p.user.size(); ++i) {
-                found = name(at(_p.user[i]) / "patch3.xp3");
+                found = there(_p.user[i], "patch3.xp3");
                 if(sizeOf(found)) break;
             }
             if(const auto s = sizeOf(found)) {
@@ -135,10 +140,12 @@ namespace patches {
                 else if(v && v <= _packaged) o.problem = "older than the data";
                 else o.sha = sum("patch3", o.path, o.size);
                 // Beside the data file it was never used before: it can hold scripts, or an older translation than the data has. So it is asked for.
-                o.known = inGame || set("agreed").count(o.sha) != 0;
+                // On a desktop the user puts it there by hand, whatever the game is started from.
+                o.known = inGame || _p.desktop || set("agreed").count(o.sha) != 0;
                 o.active = o.problem.empty() && !o.off && o.known;
             }
             _layers.push_back(o);
+            if(_p.desktop) _layers.push_back(large());
             Layer b;
             b.kind = "base", b.path = _p.container.empty() ? _p.game : _p.container, b.version = _packaged ? std::to_string(_packaged) : "", b.active = true;
             b.size = _p.container.empty() ? 0 : sizeOf(_p.container).value_or(0);
@@ -154,16 +161,17 @@ namespace patches {
             const std::string there = mine();
             const Layer *o = layer("patch3");
             const bool real = o && o->path == there; // the file of the user has the name that the patch in the data has, too: that one gets another one
-            if(_p.packagedSize) out.push_back({ real ? name(at(_p.game) / ".layers" / "base_patch3.xp3") : there, _p.container, _p.packagedAt, _p.packagedSize, 1 });
+            if(const Layer *l = layer("emote4k"); l && !l->path.empty()) out.push_back({ l->path, "", 0, 0, l->active ? 1 : 0 }); // the lowest of all
+            if(_p.packagedSize) out.push_back({ real ? inside("base_patch3.xp3") : there, _p.container, _p.packagedAt, _p.packagedSize, 1 });
             if(real || (o && o->active)) out.push_back({ o->path, "", 0, 0, o->active ? 1 : 0 });
             for(auto l = _layers.rbegin(); l != _layers.rend(); ++l) {
-                if(l->kind == "base" || l->kind == "patch3") continue;
+                if(l->kind == "base" || l->kind == "patch3" || l->kind == "emote4k") continue;
                 if(!l->active) {
                     if(l->kind == "xp3" && !l->path.empty()) out.push_back({ l->path, "", 0, 0, 0 });
                     continue;
                 }
                 if(l->kind != "dat") out.push_back({ l->path, "", 0, 0, 2 });
-                for(const auto &p : l->parts) out.push_back({ name(at(_p.game) / ".layers" / "dat" / at(p.name)), l->path, p.offset, p.size, 2 });
+                for(const auto &p : l->parts) out.push_back({ inside("dat/" + p.name), l->path, p.offset, p.size, 2 });
             }
             return out;
         }
@@ -375,22 +383,24 @@ namespace patches {
             }
             return h.bytes();
         }
-        static std::vector<Archive> archivesOf(const std::string &container, const std::string &folder) {
+        // desktop: the 4K patch is no part of the game data either, and names can have large letters.
+        static std::vector<Archive> archivesOf(const std::string &container, const std::string &folder, bool desktop = false) {
             std::vector<Archive> out;
-            const auto plain = [](const std::string &n) { return n != "patch3.xp3" && n != "patch.xp3" && n.size() > 4 && n.compare(n.size() - 4, 4, ".xp3") == 0; };
+            const auto plain = [&](const std::string &n) { return !(desktop && n == kLarge) && n != "patch3.xp3" && n != "patch.xp3" && n.size() > 4 && n.compare(n.size() - 4, 4, ".xp3") == 0; };
             if(!container.empty()) {
                 for(const auto &p : parts(container, sizeOf(container).value_or(0))) if(plain(p.name)) out.push_back({ p.name, container, p.offset, p.size });
                 return out;
             }
             std::error_code e;
             for(fs::directory_iterator i(at(folder), e), end; !e && i != end; i.increment(e)) {
-                const std::string n = i->path().filename().u8string(), p = name(i->path());
+                const std::string f = i->path().filename().u8string(), n = desktop ? DataFolder::lower(f) : f, p = name(i->path());
                 if(const auto s = plain(n) ? sizeOf(p) : std::nullopt) out.push_back({ n, p, 0, *s });
             }
             return out;
         }
 
     private:
+        friend struct Desktop;
         static uint64_t little(const uint8_t *b, int n) { uint64_t v = 0; while(n--) v = v << 8 | b[n]; return v; }
         static bool bytes(const std::string &path, uint64_t offset, uint8_t *to, size_t n) {
             std::ifstream f(at(path), std::ios::binary);
@@ -408,7 +418,41 @@ namespace patches {
             return true;
         }
         static constexpr const char *kFields[] = { "", ".version", ".size", ".sha", ".edition" };
-        std::string mine() const { return name(at(_p.game) / "patch3.xp3"); }
+        static constexpr const char *kLarge = "patch_emote4k.xp3";
+        std::string mine() const { return there(_p.game, "patch3.xp3"); }
+        // The engine asks for names in small letters; these are only names, there is no such file.
+        std::string inside(const std::string &n) const { return _p.desktop ? name(at(_p.layers) / at(DataFolder::lower(n))) : name(at(_p.game) / ".layers" / at(n)); }
+        std::string there(const std::string &folder, const std::string &file) const { return _p.desktop ? find(folder, file) : name(at(folder) / file); }
+        // file, in small letters, as it is really called
+        static std::string find(const std::string &folder, const std::string &file) {
+            const std::string plain = name(at(folder) / file);
+            std::error_code e;
+            if(fs::exists(at(plain), e)) return plain;
+            for(fs::directory_iterator i(at(folder), e), end; !e && i != end; i.increment(e))
+                if(DataFolder::lower(i->path().filename().u8string()) == file) return name(i->path());
+            return plain;
+        }
+        // Tens of gigabytes: told apart by its size and three pieces, never read as a whole.
+        Layer large() const {
+            Layer l;
+            l.kind = "emote4k", l.off = off(l.kind);
+            std::vector<std::string> folders{ _p.game };
+            folders.insert(folders.end(), _p.user.begin(), _p.user.end());
+            for(const auto &f : folders) {
+                const std::string p = there(f, kLarge);
+                if(const auto s = sizeOf(p)) { l.path = p, l.size = *s; break; }
+            }
+            if(l.path.empty()) return l;
+            if(!xp3(l.path, l.size)) { l.problem = "damaged"; return l; }
+            l.sha = digits(fingerprint({ { kLarge, l.path, 0, l.size } }));
+            l.active = !l.off;
+            return l;
+        }
+        static std::string digits(const Key &k) {
+            std::string s;
+            for(const uint8_t b : k) s += "0123456789abcdef"[b >> 4], s += "0123456789abcdef"[b & 15];
+            return s;
+        }
         std::string file(const std::string &n) const { return name(at(_p.own) / at(n)); }
         std::string text(const std::string &k) const { const auto i = _state.find(k); return i == _state.end() ? std::string() : i->second; }
         const Layer *layer(const char *kind) const {
@@ -427,13 +471,13 @@ namespace patches {
             return _state["sha." + kind];
         }
         void identify() {
-            const std::string of = _p.container.empty() ? name(at(_p.game) / "data.xp3") : _p.container;
+            const std::string of = _p.container.empty() ? there(_p.game, "data.xp3") : _p.container;
             std::error_code e;
             const std::string mark = std::to_string(sizeOf(of).value_or(0)) + "/" + std::to_string(static_cast<long long>(fs::last_write_time(at(of), e).time_since_epoch().count())) + "/" + of;
             const auto kept = unbase64(text("data"));
             if(_state["mark.data"] == mark && kept && kept->size() == 32) std::copy(kept->begin(), kept->end(), _fingerprint.begin());
             else {
-                const auto archives = archivesOf(_p.container, _p.game);
+                const auto archives = archivesOf(_p.container, _p.game, _p.desktop);
                 _fingerprint = fingerprint(archives);
                 _state["mark.data"] = archives.empty() ? "" : mark, _state["data"] = base64(_fingerprint.data(), 32), save();
             }
@@ -486,7 +530,7 @@ namespace patches {
             Layer l;
             l.kind = kind, l.off = off(kind);
             for(const auto &f : _p.user) {
-                const std::string p = name(at(f) / ("patch." + kind));
+                const std::string p = there(f, "patch." + kind);
                 if(p == _p.container) continue;
                 if(const auto s = sizeOf(p)) { l.path = p, l.size = *s; break; }
             }
@@ -540,6 +584,64 @@ namespace patches {
         std::map<std::string, std::string> _state;
     };
 
+    // What a game on a desktop is started from, either way with the same result:
+    //   folder   that of the game for Windows, with its archives. Only read, see DataFolder.h
+    //   file     the data file of the phones. Its archives seem to lie in a folder of the app
+    // root is the folder of the app. Each game gets one in it, after what is in its data.xp3: it stays the same when the game is moved, patched or gets
+    // more packages, and is the same for a folder and a data file that were made of the same data.xp3.
+    struct Desktop {
+        std::string error, source, open, game, data, container; // open: for engine_open_game. error: "missing", "not a game", "damaged", "folder"
+        std::vector<Part> archives; // in the data file, without the patch that comes in it
+        uint64_t packagedAt = 0, packagedSize = 0;
+
+        static Desktop of(const std::string &base, const std::string &root) {
+            Desktop d;
+            std::error_code e;
+            fs::create_directories(at(root), e);
+            const fs::path all = fs::canonical(at(root), e);
+            if(e) { d.error = "folder"; return d; }
+            const fs::path from = fs::canonical(at(base), e);
+            if(e) { d.error = "missing"; return d; }
+            Store::Archive first;
+            if(fs::is_directory(from, e) || DataFolder::lower(from.extension().u8string()) == ".xp3") {
+                const bool folder = fs::is_directory(from, e);
+                d.source = "folder", d.game = name(folder ? from : from.parent_path());
+                d.open = folder ? Store::find(d.game, "data.xp3") : name(from);
+                const auto size = Store::sizeOf(d.open);
+                std::error_code none;
+                // Files that lie open go before the archive, as they always did.
+                const bool loose = folder && (fs::exists(at(Store::find(d.game, "startup.tjs")), none) || fs::exists(at(Store::find(Store::find(Store::find(d.game, "data"), "system"), "initialize.tjs")), none));
+                if(size) first = { "data.xp3", d.open, 0, *size };
+                else if(!loose) { d.error = "not a game"; return d; }
+                if(loose) d.open = d.game;
+                if(DataFolder::under(d.game, name(all))) { d.error = "folder"; return d; } // else nothing could be written at all
+            } else {
+                d.source = "file", d.container = name(from);
+                const auto parts = Store::parts(d.container, Store::sizeOf(d.container).value_or(0));
+                if(parts.empty()) { d.error = "damaged"; return d; }
+                for(Part p : parts) {
+                    p.name = DataFolder::lower(p.name);
+                    if(p.name == "patch3.xp3") d.packagedAt = p.offset, d.packagedSize = p.size;
+                    else d.archives.push_back(p);
+                    if(p.name == "data.xp3") first = { p.name, d.container, p.offset, p.size };
+                }
+                if(first.path.empty()) { d.error = "not a game"; return d; }
+            }
+            Sha256 h;
+            if(first.path.empty()) h.add("folder\n" + d.game);
+            else { const Key k = Store::fingerprint({ first }); h.add(k.data(), k.size()); }
+            const fs::path mine = all / "games" / h.hex().substr(0, 16);
+            d.data = name(mine);
+            if(d.source == "file") {
+                d.game = name(mine / "game"), d.open = name(mine / "game" / "data.xp3");
+                fs::create_directories(at(d.game), e);
+            }
+            fs::create_directories(mine / "savedata", e);
+            if(e) d.error = "folder";
+            return d;
+        }
+    };
+
     // One way in for both hosts: a word, what goes with it (texts in lines), and an answer in JSON.
     class Commands {
     public:
@@ -556,6 +658,20 @@ namespace patches {
                 Store::Places p{ arg(0), arg(1), {}, arg(2), arg(3), num(4), num(5), static_cast<int64_t>(num(6)) };
                 for(size_t i = 7; i < a.size(); ++i) if(!a[i].empty()) p.user.push_back(a[i]);
                 _store.open(p), _open = true;
+            } else if(command == "desktop") { // folder or file of the game, folder of the app, version of the app, 4K patch 1 or 0, more folders with patches of the user...
+                _desktop = Desktop::of(arg(0), arg(1));
+                if(_desktop.error.empty()) {
+                    const std::string root = name(at(_desktop.data).parent_path().parent_path());
+                    Store::Places p{ _desktop.game, _desktop.data + "/patches", {}, _desktop.data + "/cache", _desktop.container, _desktop.packagedAt, _desktop.packagedSize, static_cast<int64_t>(num(2)) };
+                    p.desktop = true, p.layers = _desktop.data + "/layers";
+                    p.user.push_back(_desktop.container.empty() ? _desktop.game : name(at(_desktop.container).parent_path()));
+                    for(size_t i = 4; i < a.size(); ++i) if(!a[i].empty()) p.user.push_back(a[i]);
+                    p.user.push_back(root + "/patches");
+                    _store.open(p), _open = true;
+                    _store.turn("emote4k", arg(3) != "0");
+                }
+                return "{\"error\":" + Json::quoted(_desktop.error) + ",\"source\":" + Json::quoted(_desktop.source) + ",\"open\":" + Json::quoted(_desktop.open) + ",\"game\":" + Json::quoted(_desktop.game) + ",\"data\":" +
+                    Json::quoted(_desktop.data) + ",\"patches\":" + (_desktop.error.empty() ? _store.status() : "null") + "}";
             } else if(!_open) return "{\"error\":\"not open\"}";
             else if(command == "scan") _store.scan();
             else if(command == "on" || command == "off") _store.turn(arg(0), command == "on");
@@ -579,11 +695,13 @@ namespace patches {
         }
         std::vector<Mount> plan() { const std::lock_guard<std::mutex> lock(_mutex); return _open ? _store.plan() : std::vector<Mount>(); }
         std::string cache() { const std::lock_guard<std::mutex> lock(_mutex); return _open ? _store.cache() : std::string(); }
+        Desktop desktop() { const std::lock_guard<std::mutex> lock(_mutex); return _desktop; } // game is empty when "desktop" was not asked for
 
     private:
         std::mutex _mutex;
         Store _store;
         Offer _offer;
+        Desktop _desktop;
         bool _open = false;
     };
 } // namespace patches

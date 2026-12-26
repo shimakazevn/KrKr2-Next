@@ -75,6 +75,7 @@ class _SettingsPageState extends State<SettingsPage> {
   late String _renderer;
   String _angleBackend = PrefsKeys.angleBackendGles;
   late bool _forceLandscape;
+  bool _largePictures = true;
   String _localeCode = 'system';
   String _themeModeCode = 'dark';
   bool _dirty = false;
@@ -92,6 +93,16 @@ class _SettingsPageState extends State<SettingsPage> {
     _forceLandscape = widget.forceLandscape;
     _loadLocale();
     _loadThemeMode();
+    _loadLargePictures();
+  }
+
+  Future<void> _loadLargePictures() async {
+    final prefs = await SharedPreferences.getInstance();
+    if (mounted) {
+      setState(() {
+        _largePictures = prefs.getBool(PrefsKeys.largePictures) ?? true;
+      });
+    }
   }
 
   Future<void> _loadLocale() async {
@@ -129,6 +140,7 @@ class _SettingsPageState extends State<SettingsPage> {
     await prefs.setString(PrefsKeys.renderer, _renderer);
     await prefs.setString(PrefsKeys.angleBackend, _angleBackend);
     await prefs.setBool(PrefsKeys.forceLandscape, _forceLandscape);
+    await prefs.setBool(PrefsKeys.largePictures, _largePictures);
 
     if (mounted) {
       Navigator.pop(
@@ -431,6 +443,18 @@ class _SettingsPageState extends State<SettingsPage> {
                           }
                         },
                       ),
+                    ),
+                  ],
+                  if (!Platform.isAndroid && !Platform.isIOS) ...[
+                    const Divider(height: 1),
+                    SwitchListTile(
+                      title: Text(l10n.largePictures),
+                      subtitle: Text(l10n.largePicturesDesc),
+                      value: _largePictures,
+                      onChanged: (value) {
+                        setState(() => _largePictures = value);
+                        _markDirty();
+                      },
                     ),
                   ],
                   if (Platform.isAndroid || Platform.isIOS) ...[

@@ -210,6 +210,27 @@ class AppLocalizationsJa extends AppLocalizations {
   String get fpsLimitOff => 'オフ（VSync）';
 
   @override
+  String get largePictures => '4K画像';
+
+  @override
+  String get largePicturesDesc =>
+      'ゲームと同じ場所にある patch_emote4k.xp3 を使用します。メモリを多く使います。';
+
+  @override
+  String get usePatchTitle => 'このパッチを使いますか？';
+
+  @override
+  String usePatchText(String path) {
+    return 'ゲームと同じ場所にあるこのファイルは、スクリプトを変更できます：\n$path';
+  }
+
+  @override
+  String get usePatchYes => '使う';
+
+  @override
+  String get usePatchNo => '使わない';
+
+  @override
   String get forceLandscape => '横画面ロック';
 
   @override

@@ -42,6 +42,7 @@ ANativeWindow* krkr_AcquireSurface(uint32_t* width, uint32_t* height, uint32_t* 
 #include "environ/EngineLoop.h"
 #include "environ/CloseRequest.h"
 #include "environ/Gamepads.h"
+#include "environ/DataFolder.h"
 #include "environ/PatchLayers.h"
 #include "environ/SavedPicture.h"
 #include "environ/MainScene.h"
@@ -1158,6 +1159,11 @@ engine_result_t engine_patches(const char* command_utf8, const char* argument_ut
 }
 
 engine_result_t engine_mount_patches(char* out_cache, size_t size) {
+  if (const auto d = patches::Commands::shared().desktop(); !d.game.empty()) {
+    if (!d.error.empty()) return ENGINE_RESULT_INVALID_STATE;
+    DataFolder::open(d.game, d.data);
+    for (const auto& a : d.archives) TVPAddEmbeddedFile(d.game + "/" + a.name, d.container, static_cast<tjs_int64>(a.offset), static_cast<tjs_int64>(a.size));
+  }
   for (const auto& m : patches::Commands::shared().plan()) {
     if (!m.container.empty()) TVPAddEmbeddedFile(m.path, m.container, static_cast<tjs_int64>(m.offset), static_cast<tjs_int64>(m.size));
     TVPAddLayeredArchive(m.path, m.level);

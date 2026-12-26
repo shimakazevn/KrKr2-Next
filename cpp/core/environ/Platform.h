@@ -37,6 +37,8 @@ std::string TVPGetPackageVersionString();
 void TVPExitApplication(int code);
 void TVPCheckMemory();
 const std::string &TVPGetInternalPreferencePath();
+// False for what lies in the folder of the game on a desktop (DataFolder.h), always true on a phone
+bool TVPMayWrite(const std::string &path);
 bool TVPDeleteFile(const std::string &filename);
 bool TVPRenameFile(const std::string &from, const std::string &to);
 bool TVPCopyFile(const std::string &from, const std::string &to);

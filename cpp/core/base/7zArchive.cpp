@@ -218,6 +218,7 @@ void TVPUnpack7ZArchive(tTJSBinaryStream *st, ttstr outpath) {
         filename.FixLen();
         bool isDir = SzArEx_IsDir(&db, i);
         ttstr fullpath = outpath + filename;
+        if (!TVPMayWrite(fullpath.AsStdString())) continue;
         if (isDir) {
             if (!TVPCheckExistentLocalFolder(fullpath))
                 TVPCreateFolders(fullpath);

@@ -171,6 +171,8 @@ TJS_EXP_FUNC_DEF(ttstr, TVPGetTemporaryName, ());
 // name )
 
 TJS_EXP_FUNC_DEF(ttstr, TVPGetAppPath, ());
+ttstr TVPGetWritablePath();
+bool TVPMayWrite(const std::string &path);
 // retrieve program path, in normalized storage name
 
 void TVPPreNormalizeStorageName(ttstr &name);

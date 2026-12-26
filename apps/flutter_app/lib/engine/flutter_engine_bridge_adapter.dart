@@ -95,6 +95,13 @@ class FlutterEngineBridgeAdapter implements EngineBridge {
   }
 
   @override
+  Future<String?> enginePatches(String command, String argument) =>
+      _delegate.enginePatches(command, argument);
+
+  @override
+  Future<int> engineMountPatches() => _delegate.engineMountPatches();
+
+  @override
   Future<int> engineSetSurfaceSize({required int width, required int height}) {
     return _delegate.engineSetSurfaceSize(width: width, height: height);
   }

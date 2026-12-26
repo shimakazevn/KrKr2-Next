@@ -37,6 +37,7 @@
 #include "dirent.h"
 #include "TickCount.h"
 #include "combase.h"
+#include "DataFolder.h"
 
 #include "spdlog/spdlog.h"
 
@@ -451,6 +452,15 @@ void tTVPFileMedia::GetLocallyAccessibleName(ttstr &name) {
         ptr += 2; // skip "./"
         newname.Clear();
     }
+    ttstr moved;
+    if(DataFolder::active()) { // on a desktop: the saves of a game lie in a folder of the app
+        const std::string given = "/" + ttstr(ptr).AsStdString();
+        const std::string where = DataFolder::place(given);
+        if(where != given) {
+            moved = ttstr(where);
+            ptr = moved.c_str() + 1;
+        }
+    }
 #if defined(__APPLE__) && TARGET_OS_IPHONE
     {
         std::string prefix = "/";
@@ -585,7 +595,9 @@ ttstr TVPGetTemporaryName() {
     static tjs_int TVPTempUniqueNum =
         static_cast<tjs_int>(TVPGetRoughTickCount32());
     tjs_int num = TVPTempUniqueNum++;
-    ttstr TVPTempPath = TVPGetAppPath();
+    ttstr TVPTempPath = DataFolder::active()
+        ? TVPNormalizeStorageName(ttstr(DataFolder::data() + "/temp/"))
+        : TVPGetAppPath();
 
     unsigned char buf[16];
     TVPGetRandomBits128(buf);
@@ -601,6 +613,7 @@ ttstr TVPGetTemporaryName() {
 // TVPRemoveFile
 //---------------------------------------------------------------------------
 bool TVPRemoveFile(const ttstr &name) {
+    if(!TVPMayWrite(name.AsStdString())) return false;
     tTJSNarrowStringHolder holder(name.c_str());
     return !remove(holder);
 }
@@ -610,6 +623,7 @@ bool TVPRemoveFile(const ttstr &name) {
 // TVPRemoveFolder
 //---------------------------------------------------------------------------
 bool TVPRemoveFolder(const ttstr &name) {
+    if(!TVPMayWrite(name.AsStdString())) return false;
     tTJSNarrowStringHolder holder(name.c_str());
     return !unlink(holder);
 }
@@ -620,6 +634,22 @@ bool TVPRemoveFolder(const ttstr &name) {
 //---------------------------------------------------------------------------
 ttstr TVPGetAppPath() {
     return TVPExtractStoragePath(TVPProjectDir);
+}
+//---------------------------------------------------------------------------
+
+//---------------------------------------------------------------------------
+// TVPGetWritablePath : beside the game, or the folder of the app on a desktop
+//---------------------------------------------------------------------------
+ttstr TVPGetWritablePath() {
+    return DataFolder::active()
+        ? TVPNormalizeStorageName(ttstr(DataFolder::data() + "/"))
+        : TVPGetAppPath();
+}
+//---------------------------------------------------------------------------
+bool TVPMayWrite(const std::string &path) {
+    if(DataFolder::mayWrite(path)) return true;
+    spdlog::warn("the folder of the game is only read, not written to: {}", path);
+    return false;
 }
 //---------------------------------------------------------------------------
 
@@ -767,6 +797,8 @@ tTVPLocalFileStream::tTVPLocalFileStream(const ttstr &origname,
                                          tjs_uint32 flag) :
     MemBuffer(nullptr), FileName(localname), Handle(-1) {
     tjs_uint32 access = flag & TJS_BS_ACCESS_MASK;
+    if(access != TJS_BS_READ && !TVPMayWrite(localname.AsStdString()))
+        TVPThrowExceptionMessage(TVPCannotOpenStorage, origname);
     if(access == TJS_BS_WRITE) {
         if(TVPCheckExistentLocalFile(localname)) {
         } else {
@@ -1513,6 +1545,7 @@ tTJSNativeClass *TVPCreateNativeClass_Storages() {
 
 static FILE *_fileopen(ttstr path) {
     std::string strpath = path.AsStdString();
+    if(!TVPMayWrite(strpath)) return nullptr;
     FILE *fp = fopen(strpath.c_str(), "wb");
     if(!fp) { // make dirs
         path = TVPExtractStoragePath(path);

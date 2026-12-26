@@ -217,6 +217,27 @@ class AppLocalizationsEn extends AppLocalizations {
   String get fpsLimitOff => 'Off (VSync)';
 
   @override
+  String get largePictures => '4K Pictures';
+
+  @override
+  String get largePicturesDesc =>
+      'Use patch_emote4k.xp3 when it lies beside the game. Needs much more memory.';
+
+  @override
+  String get usePatchTitle => 'Use this patch?';
+
+  @override
+  String usePatchText(String path) {
+    return 'This file lies beside the game and can change its scripts:\n$path';
+  }
+
+  @override
+  String get usePatchYes => 'Use it';
+
+  @override
+  String get usePatchNo => 'Leave it out';
+
+  @override
   String get forceLandscape => 'Lock Landscape';
 
   @override
