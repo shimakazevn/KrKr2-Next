@@ -110,7 +110,10 @@ endif()
 
 # uchardet from source (small C++ library, MPL-1.1/GPL/LGPL tri-license)
 if(NOT TARGET uchardet::libuchardet)
-    file(GLOB KRKR_UCHARDET_SOURCES "${krkr_uchardet_SOURCE_DIR}/src/*.cpp")
+    file(GLOB KRKR_UCHARDET_SOURCES
+        "${krkr_uchardet_SOURCE_DIR}/src/*.cpp"
+        "${krkr_uchardet_SOURCE_DIR}/src/LangModels/*.cpp"
+    )
     add_library(krkr_uchardet_static STATIC ${KRKR_UCHARDET_SOURCES})
     target_include_directories(krkr_uchardet_static PUBLIC
         "${krkr_uchardet_SOURCE_DIR}/src"
