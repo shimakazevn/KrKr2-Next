@@ -87,6 +87,7 @@ class Engine(unittest.TestCase):
         append = archive(one("append", "all.txt", "append_vn.txt", "append_4k.txt", "append_base.txt"))
         patch3 = archive({**one("vn", "all.txt", "append_vn.txt", "vn_4k.txt", "text.txt"), "scene/deep.txt": b"vn", "hook.tjs": b'"vn"', "config.tjs": config("vn")})
         beside = {}
+        self.games = getattr(self, "games", 0) + 1       # one that was read-only cannot be written again
         if large:
             beside["patch_emote4k.xp3"] = archive({**one("4k", "all.txt", "append_4k.txt", "only4k.txt", "vn_4k.txt", "sub.txt"), "hook.tjs": b'"4k"', "config.tjs": config("4k")})
         if vn:
@@ -98,11 +99,11 @@ class Engine(unittest.TestCase):
         agreed = [sha(beside[n]) for n in ("patch.xp3", "patch.dat") if n in beside]
         if source == "folder":
             # as it comes from Windows: large letters, a name that is not ASCII, something beside the archives
-            folder = os.path.join(self.dir, "Windows", "まい Game")
+            folder = os.path.join(self.dir, "Windows%d" % self.games, "まい Game")
             files = {"DATA.XP3": data, "patch_append1.xp3": append, "readme.txt": b"of the game", "savedata/Old.bmp": b"of Windows", **beside}
             base = folder
         else:
-            folder = os.path.join(self.dir, "Phone")
+            folder = os.path.join(self.dir, "Phone%d" % self.games)
             files = {"Game.dat": data_file({"data.xp3": data, "patch_append1.xp3": append}), **beside}
             base = os.path.join(folder, "Game.dat")
         for n, b in files.items():
@@ -171,8 +172,11 @@ class Engine(unittest.TestCase):
     def test_the_saves_are_there_again_from_the_other_source(self):
         # the same data.xp3 in both, so the same folder of the app
         one, two = self.game(source="folder"), self.game(source="file")
-        same = data_file({"data.xp3": open(os.path.join(one[1], "DATA.XP3"), "rb").read(), "patch_append1.xp3": open(os.path.join(one[1], "patch_append1.xp3"), "rb").read()})
-        write(two[0], same)
+        archives = {}
+        for name in ("DATA.XP3", "patch_append1.xp3"):
+            with open(os.path.join(one[1], name), "rb") as f:
+                archives[name.lower()] = f.read()
+        write(two[0], data_file(archives))
         a, says = self.run_(*one)
         self.assertEqual(says["before"], "none")
         b, says = self.run_(*two)

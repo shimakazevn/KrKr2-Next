@@ -2,17 +2,16 @@
 import hashlib
 import os
 import struct
-import zlib
 
 
 def archive(files):
-    """An XP3 with these files, {path: bytes}, nothing packed"""
+    """An XP3 with these files, {path: bytes}, nothing packed. Without a sum: the engine takes files that have one for those of the game, which are sealed."""
     body, index, at = b"", b"", 19
     chunk = lambda name, b: name + struct.pack("<Q", len(b)) + b  # noqa: E731
     for path, b in files.items():
         name = path.encode("utf-16-le")
         info = struct.pack("<IQQH", 0, len(b), len(b), len(name) // 2) + name + b"\0\0"
-        index += chunk(b"File", chunk(b"info", info) + chunk(b"segm", struct.pack("<IQQQ", 0, at, len(b), len(b))) + chunk(b"adlr", struct.pack("<I", zlib.adler32(b))))
+        index += chunk(b"File", chunk(b"info", info) + chunk(b"segm", struct.pack("<IQQQ", 0, at, len(b), len(b))) + chunk(b"adlr", bytes(4)))
         body, at = body + b, at + len(b)
     return b"XP3\r\n \n\x1a\x8b\x67\x01" + struct.pack("<Q", at) + body + b"\0" + struct.pack("<Q", len(index)) + index
 
