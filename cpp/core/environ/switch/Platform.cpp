@@ -19,6 +19,9 @@
 #include "StorageImpl.h"
 #include "EventIntf.h"
 #include "SysInitImpl.h"
+#include "GapClock.h"
+#include "krkr_egl_context.h"
+#include <spdlog/spdlog.h>
 
 namespace {
 uint64_t switch_info(InfoType type) {
@@ -84,8 +87,19 @@ void TVPExitApplication(int code) {
     std::exit(code);
 }
 
+bool TVPDeleteFile(const std::string &filename) {
+    return TVPMayWrite(filename) && unlink(filename.c_str()) == 0;
+}
+
+bool TVPRenameFile(const std::string &from, const std::string &to) {
+    return TVPMayWrite(from) && TVPMayWrite(to) &&
+        std::rename(from.c_str(), to.c_str()) == 0;
+}
+
 bool TVPWriteDataToFile(const ttstr &filepath, const void *data,
                         unsigned int len) {
+    if(!TVPMayWrite(filepath.AsStdString()))
+        return false;
     FILE *handle = std::fopen(filepath.AsStdString().c_str(), "wb");
     if(!handle)
         return false;
@@ -103,8 +117,15 @@ bool TVPCheckStartupPath(const std::string &path) {
 void TVPControlAdDialog(int, int, int) {}
 
 void TVPForceSwapBuffer() {
-    // The Switch shell swaps after engine_tick(); the engine must not swap
-    // the SDL/EGL default framebuffer a second time here.
+    // Only a new picture: showing the window without one would bring back an
+    // older buffer. The shell does not swap.
+    auto &egl = krkr::GetEngineEGLContext();
+    if(!egl.HasNativeWindow() || !egl.ConsumeFrameDirty())
+        return;
+    if(eglSwapBuffers(egl.GetDisplay(), egl.GetWindowSurface()))
+        egl.MarkShown();
+    else
+        egl.MarkPictureLost();
 }
 
 std::string TVPGetCurrentLanguage() {
@@ -125,10 +146,10 @@ extern "C" int TVPShowSimpleMessageBox(const char *pszText,
                                        const char *pszTitle,
                                        unsigned int nButton,
                                        const char **btnText) {
-    (void)nButton;
     (void)btnText;
     log_message(pszTitle, pszText);
-    return 0;
+    // The first of several is "again", asked in a loop when memory is short.
+    return nButton > 1 ? -1 : 0;
 }
 
 int TVPShowSimpleInputBox(ttstr &text, const ttstr &caption,
@@ -160,7 +181,7 @@ static bool _TVPCreateFolders(const ttstr &folder) {
             break;
     }
     ttstr parent(p, i + 1);
-    if(!TVPCreateFolders(parent))
+    if(!TVPCreateFolders(parent) || !TVPMayWrite(folder.AsStdString()))
         return false;
     std::error_code ec;
     std::filesystem::create_directory(folder.AsStdString(), ec);
@@ -196,6 +217,7 @@ bool TVP_stat(const tjs_char *name, tTVP_stat &s) {
 }
 
 tjs_uint32 TVPGetSystemTickCount32() {
-    return static_cast<tjs_uint32>(armGetSystemTick() /
-                                   armGetSystemTickFreq() * 1000);
+    // Time that the console spent asleep or in the Home menu is left out.
+    static GapClock clock;
+    return clock.read(armTicksToNs(armGetSystemTick()) / 1000000);
 }

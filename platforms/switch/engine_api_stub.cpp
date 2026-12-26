@@ -237,6 +237,25 @@ engine_result_t engine_release_gamepads(void) {
     return ENGINE_RESULT_OK;
 }
 
+engine_result_t engine_patches(const char*, const char*, char* out, size_t size) {
+    static const char answer[] = "{\"error\":\"\",\"open\":\"/test\"}";
+    if (!out || size < sizeof(answer)) return ENGINE_RESULT_INVALID_ARGUMENT;
+    std::memcpy(out, answer, sizeof(answer));
+    return ENGINE_RESULT_OK;
+}
+
+engine_result_t engine_mount_patches(char* out, size_t size) {
+    if (!out || !size) return ENGINE_RESULT_INVALID_ARGUMENT;
+    out[0] = 0;
+    return ENGINE_RESULT_OK;
+}
+
+engine_result_t engine_get_frame_rendered_flag(engine_handle_t, uint32_t* out_flag) {
+    if (!out_flag) return ENGINE_RESULT_INVALID_ARGUMENT;
+    *out_flag = 1;
+    return ENGINE_RESULT_OK;
+}
+
 const char* engine_get_last_error(engine_handle_t handle) {
     return handle ? handle->last_error.c_str() : "invalid handle";
 }

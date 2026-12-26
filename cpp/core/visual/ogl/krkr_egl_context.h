@@ -140,9 +140,10 @@ public:
     void DetachNativeWindow();
 
     /**
-     * @return true if rendering to an ANativeWindow (Android SurfaceTexture).
+     * @return true if rendering to an ANativeWindow (Android SurfaceTexture), or to
+     *         the window of a shell that has its own context (Switch).
      */
-    bool HasNativeWindow() const { return native_window_ != nullptr; }
+    bool HasNativeWindow() const { return native_window_ != nullptr || adopted_context_; }
 
     /**
      * @return the EGL WindowSurface for eglSwapBuffers (Android).
@@ -203,6 +204,14 @@ public:
      */
     bool IsFrameDirty() const { return frame_dirty_; }
 
+    /** A picture was handed to the screen since the last question. */
+    void MarkShown() { shown_ = true; }
+    bool ConsumeShown() {
+        const bool shown = shown_;
+        shown_ = false;
+        return shown;
+    }
+
     // Accessors
     uint32_t GetWidth()   const { return width_; }
     uint32_t GetHeight()  const { return height_; }
@@ -256,6 +265,7 @@ private:
     // UpdateDrawBuffer() was not called, avoiding double-buffer
     // flicker (alternating between current and stale back-buffer).
     bool       adopted_context_     = false; // Switch: SDL shell owns EGL
+    bool       shown_               = false;
     bool       frame_dirty_         = false;
     bool       picture_lost_        = true;
 };

@@ -60,7 +60,7 @@ public:
         TVPGetLocalName(nativeDataPath);
         nativeDataPath += "/savedata/";
         if(DataFolder::active())
-            return ttstr(DataFolder::data() + "/savedata/");
+            return ttstr(DataFolder::saves() + "/");
         return nativeDataPath;
 #if 0
 		if(datapath == L"" ) datapath = std::wstring(L"$(exepath)\\savedata");

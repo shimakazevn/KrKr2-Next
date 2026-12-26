@@ -7,11 +7,12 @@
 // Controller/touch input, docked vs handheld surface size, lifecycle and SD
 // paths, then drives the existing engine_api C ABI. The KRKR_SWITCH engine
 // backend adopts this current SDL/Mesa context and renders to its default
-// framebuffer; the shell swaps after engine_tick().
+// framebuffer, and shows the window itself when there is a new picture.
 //
 // Target decided by Hieu: docked 1920x1080 from v1, handheld native
 // 1280x720, stock clocks as the baseline.
 
+#include <GLES2/gl2.h>
 #include <SDL2/SDL.h>
 #include <switch.h>
 
@@ -23,6 +24,7 @@
 #include <cstdio>
 #include <cstring>
 #include <string>
+#include <vector>
 #include <sys/stat.h>
 #include <sys/types.h>
 
@@ -31,11 +33,15 @@
 
 namespace {
 
-constexpr const char* kRoot = "sdmc:/Maitetsu";
-constexpr const char* kGamePath = "sdmc:/Maitetsu/MaitetsuLastRun.dat";
-constexpr const char* kSavePath = "sdmc:/Maitetsu/save";
-constexpr const char* kCachePath = "sdmc:/Maitetsu/cache";
-constexpr const char* kLogPath = "sdmc:/Maitetsu/switch.log";
+// Without "sdmc:": the card is what a path belongs to that names no device, and the engine takes only paths that begin with a slash for
+// whole ones.
+constexpr const char* kRoot = "/Maitetsu";
+constexpr const char* kGamePath = "/Maitetsu/MaitetsuLastRun.dat";
+constexpr const char* kSavePath = "/Maitetsu/save";
+constexpr const char* kCachePath = "/Maitetsu/cache";
+constexpr const char* kLogPath = "/Maitetsu/switch.log";
+constexpr const char* kLogBefore = "/Maitetsu/switch.previous.log";
+constexpr int kAppVersion = 1;
 
 FILE* g_log = nullptr;
 
@@ -46,10 +52,69 @@ void log_line(const char* fmt, ...) {
     vsnprintf(buffer, sizeof(buffer), fmt, args);
     va_end(args);
     std::printf("%s\n", buffer);
-    if (g_log) {
-        std::fprintf(g_log, "%s\n", buffer);
-        std::fflush(g_log);
+    std::fflush(stdout);
+}
+
+// What the engine says goes to stdout: into the same file. The log of the time before is kept.
+void open_log() {
+    std::remove(kLogBefore);
+    std::rename(kLogPath, kLogBefore);
+    g_log = std::freopen(kLogPath, "w", stdout);
+}
+
+// The box of the system for errors, over whatever is on the screen. Also written to the log.
+void tell(const char* what, const std::string& more) {
+    log_line("%s | %s", what, more.c_str());
+    ErrorApplicationConfig box;
+    if (R_SUCCEEDED(errorApplicationCreate(&box, what, more.c_str()))) errorApplicationShow(&box);
+}
+
+// A text in an answer of the engine. Only for texts without quotes in them, as its own words are.
+std::string text_in(const std::string& json, const char* key) {
+    const std::string look = std::string("\"") + key + "\":\"";
+    const size_t at = json.find(look);
+    if (at == std::string::npos) return {};
+    const size_t from = at + look.size(), to = json.find('"', from);
+    return to == std::string::npos ? std::string() : json.substr(from, to - from);
+}
+
+std::string ask_engine(const char* command, const std::string& given) {
+    std::vector<char> answer(1 << 16);
+    if (engine_patches(command, given.c_str(), answer.data(), answer.size()) != ENGINE_RESULT_OK) return {};
+    return answer.data();
+}
+
+// The game out of the data file with the patches beside it. False when it cannot be started; the user has been told why then.
+bool open_game(engine_handle_t engine) {
+    const std::string found = ask_engine("console", std::string(kGamePath) + "\n" + kRoot + "\n" + std::to_string(kAppVersion));
+    const std::string error = text_in(found, "error");
+    if (found.empty() || !error.empty()) {
+        if (error == "missing") {
+            tell("The game data is missing.", "Copy MaitetsuLastRun.dat into the folder Maitetsu on the SD card:\n\nsdmc:/Maitetsu/MaitetsuLastRun.dat\n\nPatches (patch3.xp3, patch.xp3, patch.dat) go beside it.");
+        } else if (error == "damaged" || error == "not a game") {
+            tell("The game data cannot be read.", "sdmc:/Maitetsu/MaitetsuLastRun.dat is not whole or not the right file. Copy it again. A card with FAT32 cannot hold files above 4 GB: use exFAT.");
+        } else {
+            tell("The SD card cannot be written to.", "The folder sdmc:/Maitetsu is needed for the saves and the log. Reason: " + (error.empty() ? std::string("no answer") : error));
+        }
+        return false;
     }
+    log_line("patches: %s", found.c_str());
+    ask_engine("starting", "");
+    char cache[512]{};
+    if (engine_mount_patches(cache, sizeof(cache)) != ENGINE_RESULT_OK) {
+        tell("The game data could not be opened.", "Details are in sdmc:/Maitetsu/switch.log");
+        return false;
+    }
+    // On this thread: the graphics context of the window belongs to it, and the engine draws with that one.
+    const std::string path = text_in(found, "open");
+    const engine_result_t result = engine_open_game(engine, path.c_str(), nullptr);
+    if (result != ENGINE_RESULT_OK) {
+        const char* why = engine_get_last_error(engine);
+        tell("The game did not start.", std::string(why ? why : "unknown") + "\n\nDetails are in sdmc:/Maitetsu/switch.log");
+        return false;
+    }
+    ask_engine("running", "");
+    return true;
 }
 
 bool ensure_dir(const char* path) {
@@ -185,7 +250,7 @@ int main(int argc, char** argv) {
 
     romfsInit();
     ensure_dir(kRoot);
-    g_log = std::fopen(kLogPath, "a");
+    open_log();
     log_line("Maitetsu Switch shell start");
     ensure_dir(kSavePath);
     ensure_dir(kCachePath);
@@ -249,16 +314,23 @@ int main(int argc, char** argv) {
     }
 
     set_option(engine, ENGINE_OPTION_RENDERER, ENGINE_RENDERER_OPENGL);
-    set_option(engine, ENGINE_OPTION_FPS_LIMIT, "60");
+    // No limit of its own: the screen gives the pace. With 60 every other frame would come a moment too early and be left out.
+    set_option(engine, ENGINE_OPTION_FPS_LIMIT, "0");
     set_option(engine, ENGINE_OPTION_DISPLAY_FPS, "60");
     set_option(engine, ENGINE_OPTION_MEMORY_PROFILE, ENGINE_MEMORY_PROFILE_BALANCED);
     engine_set_surface_size(engine, static_cast<uint32_t>(surface.width),
                             static_cast<uint32_t>(surface.height));
 
-    result = engine_open_game_async(engine, kGamePath, nullptr);
-    if (result != ENGINE_RESULT_OK) {
-        log_line("engine_open_game_async failed: %d path=%s", result, kGamePath);
+    const AppletType kind = appletGetAppletType();
+    if (kind != AppletType_Application && kind != AppletType_SystemApplication) {
+        tell("Not enough memory in this mode.", "Started from the album, a program only gets a small part of the memory. Hold R while starting an installed game to open the homebrew menu, and start Maitetsu from there.");
     }
+
+    // Black while the game loads, not what the memory held
+    glClearColor(0.f, 0.f, 0.f, 1.f);
+    glClear(GL_COLOR_BUFFER_BIT);
+    SDL_GL_SwapWindow(window);
+    bool running = open_game(engine);
 
     SDL_GameController* pad = nullptr;
     int32_t pad_id = 0;
@@ -273,8 +345,6 @@ int main(int argc, char** argv) {
         }
     }
 
-    bool running = true;
-    bool startup_failed = false;
     uint64_t last_ticks = SDL_GetTicks64();
 
     while (running && appletMainLoop()) {
@@ -370,25 +440,32 @@ int main(int argc, char** argv) {
 
         if (pad) send_pad(pad, pad_id);
 
-        uint32_t startup_state = ENGINE_STARTUP_STATE_IDLE;
-        if (engine_get_startup_state(engine, &startup_state) == ENGINE_RESULT_OK &&
-            startup_state == ENGINE_STARTUP_STATE_FAILED && !startup_failed) {
-            startup_failed = true;
-            char logs[8192]{};
-            uint32_t logs_written = 0;
-            engine_drain_startup_logs(engine, logs, sizeof(logs), &logs_written);
-            log_line("engine startup failed. logs:\n%s", logs);
-        }
-
         const uint64_t now = SDL_GetTicks64();
         const uint32_t delta_ms = static_cast<uint32_t>(std::clamp<uint64_t>(now - last_ticks, 1, 100));
         last_ticks = now;
 
         const engine_result_t tick = engine_tick(engine, delta_ms);
-        if (tick != ENGINE_RESULT_OK && tick != ENGINE_RESULT_INVALID_STATE) {
-            log_line("engine_tick failed: %d", tick);
+        if (tick != ENGINE_RESULT_OK) {
+            const char* why = engine_get_last_error(engine);
+            const std::string reason = why ? why : "";
+            log_line("engine_tick: %d %s", tick, reason.c_str());
+            running = false; // the game has ended itself, or cannot go on
+            if (reason.find("terminat") == std::string::npos) {
+                tell("The game had to stop.", reason + "\n\nDetails are in sdmc:/Maitetsu/switch.log");
+            }
+            break;
         }
-        SDL_GL_SwapWindow(window);
+#if defined(KRKR_SWITCH_SHELL_TEST)
+        SDL_GL_SwapWindow(window); // the stub only draws
+        continue;
+#endif
+        // The engine shows a new picture itself, which waits for the screen. Without one nothing waits, so it is done here.
+        uint32_t shown = 0;
+        engine_get_frame_rendered_flag(engine, &shown);
+        if (!shown) {
+            const uint64_t spent = SDL_GetTicks64() - now;
+            if (spent < 15) SDL_Delay(static_cast<Uint32>(15 - spent));
+        }
     }
 
     engine_release_gamepads();

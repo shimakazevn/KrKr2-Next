@@ -38,6 +38,7 @@
 #include "TickCount.h"
 #include "combase.h"
 #include "DataFolder.h"
+#include "PerfSwitch.h"
 
 #include "spdlog/spdlog.h"
 
@@ -420,14 +421,26 @@ void tTVPFileMedia::GetLocallyAccessibleName(ttstr &name) {
     //     pp++;
     // }
 #else // posix
+    ttstr moved;
+    if(DataFolder::active()) { // desktops, Switch: the saves of a game lie in a folder of the app
+        const tjs_char *path = ptr;
+        if(!TJS_strncmp(path, TJS_W("./"), 2)) path += 2;
+        const std::string given = "/" + ttstr(path).AsStdString();
+        const std::string where = DataFolder::place(given);
+        if(where != given) {
+            moved = ttstr(TJS_W(".")) + ttstr(where);
+            ptr = moved.c_str();
+        }
+    }
 #if defined(__APPLE__) && TARGET_OS_IPHONE
     // An app that brings its archives as embedded files knows their exact
     // names, and iOS does not let us list the folders above our own.
     const bool direct = !TVPEmbeddedFiles.empty();
-#elif defined(__ANDROID__)
-    const bool direct = true;
+#elif defined(__ANDROID__) || defined(KRKR_SWITCH)
+    const bool direct = true; // the SD card of a Switch does not tell large letters from small ones either
 #endif
-#if defined(__ANDROID__) || (defined(__APPLE__) && TARGET_OS_IPHONE)
+#if defined(__ANDROID__) || defined(KRKR_SWITCH) ||                            \
+    (defined(__APPLE__) && TARGET_OS_IPHONE)
     // Android sandbox frequently denies directory probing from "/" and we
     // don't need case-insensitive recovery there. Fast-path absolute storage
     // names to a direct POSIX path.
@@ -453,15 +466,6 @@ void tTVPFileMedia::GetLocallyAccessibleName(ttstr &name) {
         ptr += 2; // skip "./"
         newname.Clear();
     }
-    ttstr moved;
-    if(DataFolder::active()) { // on a desktop: the saves of a game lie in a folder of the app
-        const std::string given = "/" + ttstr(ptr).AsStdString();
-        const std::string where = DataFolder::place(given);
-        if(where != given) {
-            moved = ttstr(where);
-            ptr = moved.c_str() + 1;
-        }
-    }
 #if defined(__APPLE__) && TARGET_OS_IPHONE
     {
         std::string prefix = "/";
@@ -479,6 +483,27 @@ void tTVPFileMedia::GetLocallyAccessibleName(ttstr &name) {
                 while(*ptr && *ptr == TJS_W('/'))
                     ++ptr;
                 break;
+            }
+        }
+    }
+#endif
+#if !(defined(__APPLE__) && TARGET_OS_IPHONE)
+    // Most names are written as the disk has them. Then nothing has to be searched: neither the whole path nor, for a file that is not
+    // there, all the folders above it.
+    if(*ptr && *ptr != TJS_W('/') && PERF_SWITCH("exactpath", 1)) {
+        std::string whole = "/" + ttstr(ptr).AsStdString();
+        while(whole.size() > 1 && whole.back() == '/') whole.pop_back();
+        struct stat there;
+        if(whole.find("//") == std::string::npos) {
+            if(stat(whole.c_str(), &there) == 0) {
+                name = ttstr(whole);
+                return;
+            }
+            const size_t last = whole.rfind('/');
+            if(last > 0 && stat(whole.substr(0, last).c_str(), &there) == 0 && S_ISDIR(there.st_mode)) {
+                newname = ttstr(whole.substr(0, last));
+                moved = ttstr(whole.substr(last + 1));
+                ptr = moved.c_str();
             }
         }
     }
@@ -597,7 +622,7 @@ ttstr TVPGetTemporaryName() {
         static_cast<tjs_int>(TVPGetRoughTickCount32());
     tjs_int num = TVPTempUniqueNum++;
     ttstr TVPTempPath = DataFolder::active()
-        ? TVPNormalizeStorageName(ttstr(DataFolder::data() + "/temp/"))
+        ? TVPNormalizeStorageName(ttstr(DataFolder::temp() + "/"))
         : TVPGetAppPath();
 
     unsigned char buf[16];

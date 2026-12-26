@@ -2,7 +2,7 @@
 // "savedata" beside its archives lies in a folder of the app instead, under the same name for the scripts, and every other attempt to write into
 // the folder of the game is refused.
 //
-// Only the desktop hosts set this (engine_mount_patches after "desktop"). Without it, as on the phones, every path stays what it is.
+// Only desktops and the Switch set this (engine_mount_patches after "desktop" or "console"). Without it, as on the phones, every path stays what it is.
 #pragma once
 #include <atomic>
 #include <string>
@@ -11,7 +11,7 @@
 namespace DataFolder {
     struct State {
         std::atomic<bool> on{ false };
-        std::string game, data; // set before the game starts, only read afterwards
+        std::string game, data, saves, temp; // set before the game starts, only read afterwards
     };
     inline State &state() { static State s; return s; }
     inline bool active() { return state().on.load(std::memory_order_acquire); }
@@ -45,17 +45,22 @@ namespace DataFolder {
         return f == "/" || p == f || (p.size() > f.size() && p.compare(0, f.size(), f) == 0 && p[f.size()] == '/');
     }
 
-    inline void open(const std::string &game, const std::string &data) {
+    // saves, temp: inside of data when they are not given
+    inline void open(const std::string &game, const std::string &data, const std::string &saves = {}, const std::string &temp = {}) {
         state().game = tidy(game), state().data = tidy(data);
+        state().saves = saves.empty() ? state().data + "/savedata" : tidy(saves);
+        state().temp = temp.empty() ? state().data + "/temp" : tidy(temp);
         state().on.store(true, std::memory_order_release);
     }
     inline const std::string &data() { return state().data; }
+    inline const std::string &saves() { return state().saves; }
+    inline const std::string &temp() { return state().temp; }
 
     // Where a local path really lies
     inline std::string place(const std::string &path) {
         if(!active()) return path;
         const std::string kept = state().game + "/savedata", p = tidy(path);
-        return under(kept, p) ? state().data + "/savedata" + p.substr(kept.size()) : path;
+        return under(kept, p) ? state().saves + p.substr(kept.size()) : path;
     }
     inline bool mayWrite(const std::string &path) { return !active() || !under(state().game, place(path)); }
 } // namespace DataFolder

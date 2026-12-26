@@ -288,7 +288,11 @@ void EnsureInternalPluginAnchorsLinked() {
 
 void EnsureRuntimeLoggersInitialized() {
   std::call_once(g_loggers_init_once, []() {
+#if defined(KRKR_SWITCH)
+    spdlog::set_level(spdlog::level::info); // goes to a file on the SD card, line by line
+#else
     spdlog::set_level(spdlog::level::debug);
+#endif
     // Flush every log message so crash logs are never lost
     spdlog::flush_on(spdlog::level::debug);
     auto core_logger = EnsureNamedLogger("core");
@@ -1161,7 +1165,7 @@ engine_result_t engine_patches(const char* command_utf8, const char* argument_ut
 engine_result_t engine_mount_patches(char* out_cache, size_t size) {
   if (const auto d = patches::Commands::shared().desktop(); !d.game.empty()) {
     if (!d.error.empty()) return ENGINE_RESULT_INVALID_STATE;
-    DataFolder::open(d.game, d.data);
+    DataFolder::open(d.game, d.data, d.saves, d.temp);
     for (const auto& a : d.archives) TVPAddEmbeddedFile(d.game + "/" + a.name, d.container, static_cast<tjs_int64>(a.offset), static_cast<tjs_int64>(a.size));
   }
   for (const auto& m : patches::Commands::shared().plan()) {
@@ -1590,18 +1594,29 @@ static engine_result_t EngineTickImpl(engine_handle_s* impl,
   }
 
   // Mark that a frame was rendered this tick (for IOSurface mode notification)
+#if defined(KRKR_SWITCH)
+  // The shell waits by itself when no picture went to the screen, for then nothing else keeps the pace.
+  impl->frame.rendered_this_tick = krkr::GetEngineEGLContext().ConsumeShown();
+#else
   impl->frame.rendered_this_tick = true;
+#endif
 
   // In IOSurface mode, the engine renders directly to the shared IOSurface
   // via the FBO — no need for glReadPixels. Skip the expensive readback.
   {
     std::lock_guard<std::mutex> frame_guard(impl->frame.mutex);
-    if (impl->render.native_window_attached) {
+    if (impl->render.native_window_attached || krkr::GetEngineEGLContext().HasNativeWindow()) {
       // Android WindowSurface mode — TVPForceSwapBuffer() (called by
       // TVPDrawSceneOnce above) already performed eglSwapBuffers to deliver
       // the frame to Flutter's SurfaceTexture. Just update frame tracking.
       impl->frame.serial += 1;
       impl->frame.ready = true;
+#if !defined(__ANDROID__) && !(defined(__APPLE__) && TARGET_OS_IPHONE)
+    } else if (!impl->render.iosurface_attached && impl->frame.ready &&
+               !krkr::GetEngineEGLContext().ConsumeFrameDirty()) {
+      // Nothing was drawn: what was read last is still right, and nobody has to fetch it again.
+      impl->frame.rendered_this_tick = false;
+#endif
     } else if (!impl->render.iosurface_attached) {
       // Legacy Pbuffer readback path (slow, for backward compatibility)
       const FrameReadbackLayout layout = GetFrameReadbackLayoutLocked(impl);

@@ -14,6 +14,9 @@
 #include "../../visual/PerfSwitch.h"
 #include "../CloseRequest.h"
 #include "../Gamepads.h"
+#if defined(__APPLE__)
+#include <TargetConditionals.h>
+#endif
 #include <spdlog/spdlog.h>
 #include <string>
 #include <vector>
@@ -198,16 +201,22 @@ public:
         // Scripts that draw while the window is being composed ask for another
         // update, so every frame of an animation comes here twice.
         const bool lost = egl.ConsumePictureLost();
-        if (!TVPWindowPictureChanged && !lost && egl.HasNativeWindow() && !g_postDrawHook &&
-            shown_w_ == egl.GetNativeWindowWidth() &&
-            shown_h_ == egl.GetNativeWindowHeight() &&
+#if defined(__ANDROID__) || (defined(__APPLE__) && TARGET_OS_IPHONE)
+        const bool stays = egl.HasNativeWindow();
+#else
+        const bool stays = !egl.HasIOSurface(); // a desktop: also what is read out of the memory of the graphics card
+#endif
+        const uint32_t w = egl.HasNativeWindow() ? egl.GetNativeWindowWidth() : egl.GetWidth();
+        const uint32_t h = egl.HasNativeWindow() ? egl.GetNativeWindowHeight() : egl.GetHeight();
+        if (!TVPWindowPictureChanged && !lost && stays && !g_postDrawHook &&
+            shown_w_ == w && shown_h_ == h &&
             PERF_SWITCH("skipshow", 1)) {
             return;
         }
         TVPWindowPictureChanged = false;
         ++TVPShownPictures;
-        shown_w_ = egl.GetNativeWindowWidth();
-        shown_h_ = egl.GetNativeWindowHeight();
+        shown_w_ = w;
+        shown_h_ = h;
 
         EnsureBlitResources();
 

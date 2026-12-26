@@ -30,6 +30,10 @@ extern bool TVPEncodeUTF8ToUTF16(ttstr &output, const std::string &source);
 #endif
 #endif
 
+#if defined(KRKR_SWITCH)
+#include <switch.h>
+#endif
+
 tTJSHashTable<ttstr, TVPFontNamePathInfo, tTVPttstrHash> TVPFontNames;
 static ttstr TVPDefaultFontName;
 const ttstr &TVPGetDefaultFontName() { return TVPDefaultFontName; }
@@ -329,6 +333,40 @@ void TVPInitFontNames() {
                 break;
             if(tryLoadFontDirect("/system/fonts/DroidSansFallback.ttf",
                                  "/system/fonts/DroidSansFallback.ttf"))
+                break;
+#endif
+
+#if defined(KRKR_SWITCH)
+            // The font of the console, which stays in memory that all programs share. Japanese and Latin; letters that it does not
+            // have come from the fonts of the game.
+            static PlFontData shared{};
+            if(!shared.address && R_SUCCEEDED(plInitialize(PlServiceType_User)))
+                plGetSharedFontByType(&shared, PlSharedFontType_Standard);
+            if(shared.address &&
+               TVPInternalEnumFonts(static_cast<FT_Byte *>(shared.address), static_cast<int>(shared.size), "switch shared font",
+                                    [](TVPFontNamePathInfo *) -> tTJSBinaryStream * {
+                                        auto *ret = new tTVPMemoryStream();
+                                        ret->WriteBuffer(shared.address, shared.size);
+                                        ret->SetPosition(0);
+                                        return ret;
+                                    }) > 0) {
+                spdlog::info("using the shared font of the console, {} bytes", shared.size);
+                break;
+            }
+#endif
+
+#if defined(__linux__) && !defined(__ANDROID__)
+            // Where the desktops of Linux put a font with Japanese letters; else one that has Latin ones at least.
+            bool found = false;
+            for(const char *file : { "opentype/noto/NotoSansCJK-Regular.ttc", "noto-cjk/NotoSansCJK-Regular.ttc", "google-noto-cjk/NotoSansCJK-Regular.ttc",
+                                     "google-noto-sans-cjk-fonts/NotoSansCJK-Regular.ttc", "truetype/fonts-japanese-gothic.ttf", "opentype/ipafont-gothic/ipag.ttf",
+                                     "truetype/noto/NotoSans-Regular.ttf", "noto/NotoSans-Regular.ttf", "truetype/dejavu/DejaVuSans.ttf", "TTF/DejaVuSans.ttf",
+                                     "dejavu-sans-fonts/DejaVuSans.ttf" }) {
+                const std::string path = std::string("/usr/share/fonts/") + file;
+                if((found = tryLoadFontDirect(path, path)))
+                    break;
+            }
+            if(found)
                 break;
 #endif
 

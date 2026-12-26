@@ -278,6 +278,20 @@ bool EGLContextManager::MakeCurrent() {
     if (display_ == EGL_NO_DISPLAY || context_ == EGL_NO_CONTEXT) {
         return false;
     }
+    if (adopted_context_) {
+        // SDL makes a new surface each time the console is put into the dock or taken out: the one of before is gone. Whatever
+        // it has made current on this thread is the window.
+        const EGLSurface now = eglGetCurrentSurface(EGL_DRAW);
+        if (eglGetCurrentContext() != context_ || now == EGL_NO_SURFACE) {
+            spdlog::error("the graphics context of the shell is not current on this thread");
+            return false;
+        }
+        if (now != window_surface_) {
+            surface_ = window_surface_ = now;
+            MarkPictureLost();
+        }
+        return true;
+    }
     // Prefer WindowSurface if available, otherwise use Pbuffer
     EGLSurface target = (window_surface_ != EGL_NO_SURFACE) ? window_surface_ : surface_;
     if (target == EGL_NO_SURFACE) {
