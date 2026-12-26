@@ -3,7 +3,10 @@
 Looks at every program and library in it with otool: each one it needs has to be in the app or in macOS itself, never in Homebrew or in a folder of the computer it
 was built on; it has to be for Apple Silicon; and it must not need a newer macOS than the app says it runs on.
 
+python3 check_macos.py --settle "KrKr2 Next.app" takes out the folders outside the app in which its programs and libraries would look (before it is signed).
+
 python3 check_macos.py --linked build.ninja tells the same before anything is compiled: whether the engine would be linked to a library of Homebrew."""
+import ctypes
 import os
 import plistlib
 import re
@@ -47,6 +50,32 @@ def place(name, here, main, rpaths, exists):
     return name if name.startswith(SYSTEM) or exists(name) else None        # those of macOS are in its cache, not on the disk
 
 
+def there(path, cache=None):
+    """Whether dyld finds a library there. Those of macOS are no files, only dyld itself knows of them: looking at the disk alone, a search in /usr/lib/swift would seem
+    to fail and to end in the next folder, which can be that of Xcode. For places outside macOS only the disk counts."""
+    if os.path.exists(path):
+        return True
+    if not path.startswith(SYSTEM):
+        return False
+    if cache is None:
+        cache = ctypes.CDLL(None)._dyld_shared_cache_contains_path
+        cache.restype, cache.argtypes = ctypes.c_bool, [ctypes.c_char_p]
+    return bool(cache(path.encode()))
+
+
+def settle(c, bundled):
+    """What to change in one file, as arguments of install_name_tool, one change at a time; none when nothing is left. c: commands(), bundled: names of the libraries in the app.
+    FlutterMacOS comes with /usr/local/lib and Xcode writes down its own folder. On another Mac there is nothing, or something else that would be loaded."""
+    outside = [r for r in c["rpaths"] if not r.startswith("@") and not (r + "/").startswith("/usr/lib/swift/")]
+    if not outside:
+        return None
+    # Swift itself is in macOS, from 12 on with what is needed to wait for things; whoever looks for it has to look there
+    swift = any(n.startswith("@rpath/libswift") and os.path.basename(n) not in bundled for n, _ in c["needs"])
+    if swift and "/usr/lib/swift" not in c["rpaths"]:
+        return ["-rpath", outside[0], "/usr/lib/swift"]
+    return ["-delete_rpath", outside[0]]
+
+
 def version(text):
     return tuple(int(x) for x in (text.split(".") + ["0", "0"])[:2])
 
@@ -63,7 +92,7 @@ def judge(app, files, archs, oldest, exists):
             if at is None:
                 if not weak:
                     wrong.append("%s needs %s, which is not there" % (name, need))
-            elif not at.startswith(SYSTEM) and not at.startswith(app + os.sep):
+            elif not at.replace(os.sep, "/").startswith(SYSTEM) and not at.startswith(app + os.sep):
                 wrong.append("%s takes %s from outside the app: %s" % (name, need, at))
         for r in c["rpaths"]:
             if not r.startswith(("@", "/usr/lib/swift")):
@@ -94,6 +123,30 @@ def run(*args):
     return subprocess.run(args, capture_output=True, text=True, check=True).stdout
 
 
+def binaries(app):
+    for d, _, names in os.walk(app):
+        for n in names:
+            p = os.path.join(d, n)
+            if not os.path.islink(p):
+                with open(p, "rb") as f:
+                    if f.read(4) in MAGIC:
+                        yield p
+
+
+def settle_app(app):
+    files = list(binaries(app))
+    names = {os.path.basename(p) for p in files}
+    for p in files:
+        for _ in range(20):
+            change = settle(commands(run("otool", "-arch", "arm64", "-l", p)), names)
+            if not change:
+                break
+            print("%s: %s" % (os.path.relpath(p, app), " ".join(change)))
+            run("install_name_tool", *change, p)
+        else:
+            raise SystemExit("%s still looks outside the app" % p)
+
+
 def main(app):
     app = os.path.realpath(app)
     with open(os.path.join(app, "Contents/Info.plist"), "rb") as f:
@@ -113,7 +166,7 @@ def main(app):
             c["by name"] = sorted({os.path.basename(x.decode()) for x in re.findall(rb"(?<=\0)(?:@[\w]+/)?lib[A-Za-z0-9_+.-]+?\.dylib(?=\0)", b)} - {os.path.basename(x) for x, _ in c["needs"]} - {os.path.basename(c["id"] or "")})
             print("%s\n  for       %s, macOS %s or newer\n  is        %s\n  needs     %s\n  by name   %s\n  looks in  %s" % (os.path.relpath(p, app), archs[p], c["oldest"], c["id"],
                   "\n            ".join(x + (" (weak)" if w else "") for x, w in c["needs"]), " ".join(c["by name"]) or "-", " ".join(c["rpaths"]) or "-"))
-    wrong = judge(app, files, archs, info["LSMinimumSystemVersion"], os.path.exists)
+    wrong = judge(app, files, archs, info["LSMinimumSystemVersion"], there)
     if not any(os.path.basename(p) == "libengine_api.dylib" for p in files):
         wrong.append("the engine is not in the app")
     for x in unknown(files):
@@ -131,4 +184,6 @@ if __name__ == "__main__":
         for x in found:
             print("WRONG: the engine would be linked to %s" % x)
         sys.exit(1 if found else 0)
+    if sys.argv[1] == "--settle":
+        sys.exit(settle_app(sys.argv[2]))
     sys.exit(main(sys.argv[1]))

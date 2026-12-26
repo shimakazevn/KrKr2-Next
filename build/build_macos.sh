@@ -221,6 +221,9 @@ echo "Source of this build: https://github.com/shimakazevn/KrKr2-Next/tree/$(git
 install_name_tool -id "@executable_path/../Frameworks/libengine_api.dylib" \
     "$FRAMEWORKS_DIR/libengine_api.dylib" 2>/dev/null || true
 
+# Flutter and Xcode leave folders of their own computers to look for libraries in. Before signing, as this changes the files.
+python3 "$PROJECT_ROOT/tests/desktop/check_macos.py" --settle "$APP_BUNDLE"
+
 # Re-sign the .app bundle (ad-hoc signing for local development)
 # Must specify --entitlements to preserve sandbox permissions (e.g. file picker)
 log_info "Re-signing the .app bundle..."
