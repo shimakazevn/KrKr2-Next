@@ -10,6 +10,8 @@
 #include "../tvpgl.h"
 #include "SysInitIntf.h"
 #include <assert.h>
+#include <cstdarg>
+#include <set>
 #include <sstream>
 #include "Platform.h"
 #include "ConfigManager/IndividualConfigManager.h"

@@ -41,7 +41,9 @@ endif()
 target_compile_definitions(CubismFramework PUBLIC CSM_TARGET_ANGLE_ES2)
 
 # ANGLE headers for CubismFramework's OpenGLES2 renderer
-if(NOT ANDROID)
+if(KRKR_SWITCH)
+    target_link_libraries(CubismFramework PRIVATE EGL GLESv2 glapi drm_nouveau nx)
+elseif(NOT ANDROID)
     find_package(unofficial-angle CONFIG QUIET)
     if(unofficial-angle_FOUND)
         target_link_libraries(CubismFramework PRIVATE

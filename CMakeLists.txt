@@ -20,9 +20,21 @@ if(KRKR_NATIVE_TYPE)
     set(CMAKE_BUILD_TYPE "${KRKR_NATIVE_TYPE}" CACHE STRING "" FORCE)
 endif()
 
+option(KRKR_SWITCH "build for Nintendo Switch homebrew (devkitPro/libnx)" OFF)
+if(KRKR_SWITCH)
+    set(SWITCH ON)
+    if(NOT CMAKE_SYSTEM_NAME)
+        set(CMAKE_SYSTEM_NAME NintendoSwitch)
+    endif()
+endif()
+
 # Detect Android build: Gradle may set CMAKE_SYSTEM_NAME=Android or VCPKG_TARGET_ANDROID=ON
 # before project() is called; the ANDROID variable is only set after project().
-if(VCPKG_TARGET_ANDROID OR CMAKE_SYSTEM_NAME STREQUAL "Android")
+if(KRKR_SWITCH)
+    # devkitPro toolchain is supplied by the caller; Switch dependencies come
+    # from portlibs + cmake/switch_deps.cmake, never from vcpkg.
+    message(STATUS "Switch homebrew build: devkitPro toolchain, portlibs profile")
+elseif(VCPKG_TARGET_ANDROID OR CMAKE_SYSTEM_NAME STREQUAL "Android")
     set(VCPKG_TARGET_ANDROID ON)
     # Gradle passes ANDROID_NDK as a CMake -D variable, propagate it to env
     if(DEFINED ANDROID_NDK AND NOT DEFINED ENV{ANDROID_NDK_HOME})
@@ -66,12 +78,24 @@ endif()
 
 project(${APP_NAME})
 
+if(KRKR_SWITCH)
+    set(SWITCH ON)
+    add_compile_definitions(KRKR_SWITCH=1)
+    add_compile_options(-Wno-inconsistent-missing-override -fno-delete-null-pointer-checks)
+    include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/switch_deps.cmake)
+endif()
+
 if(ANDROID)
     add_compile_options(-Wno-inconsistent-missing-override)
 endif()
 
-option(ENABLE_TESTS "enable tests execute build(exclude android)" ON)
-option(BUILD_TOOLS "build tools execute build(exclude android ios)" ON)
+if(KRKR_SWITCH)
+    option(ENABLE_TESTS "enable tests execute build(exclude android)" OFF)
+    option(BUILD_TOOLS "build tools execute build(exclude android ios)" OFF)
+else()
+    option(ENABLE_TESTS "enable tests execute build(exclude android)" ON)
+    option(BUILD_TOOLS "build tools execute build(exclude android ios)" ON)
+endif()
 option(BUILD_ENGINE_API "build engine_api bridge shared library" ON)
 
 set(CMAKE_C_STANDARD 17)
@@ -131,6 +155,8 @@ elseif(IOS)
 elseif(MACOS)
     # macOS uses Flutter as the app shell; only build engine libraries.
     # The standalone krkr2 executable (cocos2dx) is no longer produced.
+elseif(KRKR_SWITCH)
+    # Switch uses platforms/switch as the native shell; added after engine_api.
 endif()
 
 # external lib
@@ -141,6 +167,9 @@ add_subdirectory(${KRKR2CORE_PATH})
 add_subdirectory(${KRKR2PLUGIN_PATH})
 if(BUILD_ENGINE_API)
     add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/bridge/engine_api)
+endif()
+if(KRKR_SWITCH)
+    add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/platforms/switch)
 endif()
 
 # Link the standalone executable target (not needed on macOS where Flutter is the app shell)
@@ -160,21 +189,25 @@ if(TARGET ${PROJECT_NAME})
     endif()
 endif()
 
-if(ENABLE_TESTS AND NOT (IOS OR ANDROID))
+if(ENABLE_TESTS AND NOT (IOS OR ANDROID OR KRKR_SWITCH))
     enable_testing()
     if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/CMakeLists.txt")
         add_subdirectory(tests)
     endif()
 endif()
 
-if(BUILD_TOOLS AND NOT (IOS OR ANDROID))
+if(BUILD_TOOLS AND NOT (IOS OR ANDROID OR KRKR_SWITCH))
     add_subdirectory(tools)
 endif()
 
 # Enable Link Time Optimization (LTO) / Interprocedural Optimization (IPO)
 # This significantly boosts C++ engine performance on mobile devices.
-include(CheckIPOSupported)
-check_ipo_supported(RESULT ipo_supported OUTPUT ipo_error)
+if(KRKR_SWITCH)
+    set(ipo_supported FALSE)
+else()
+    include(CheckIPOSupported)
+    check_ipo_supported(RESULT ipo_supported OUTPUT ipo_error)
+endif()
 if(ipo_supported)
     message(STATUS "IPO / LTO enabled for engine core libraries.")
     if(TARGET krkr2core)

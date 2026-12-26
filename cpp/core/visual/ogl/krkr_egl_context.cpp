@@ -96,6 +96,38 @@ EGLDisplay EGLContextManager::AcquireAngleDisplay(AngleBackend& backend) {
 
 bool EGLContextManager::Initialize(uint32_t width, uint32_t height,
                                    AngleBackend backend) {
+#if defined(KRKR_SWITCH)
+    // The Switch shell creates the SDL/Mesa EGL window + GLES context and
+    // makes it current before engine_create(). Adopt that context and render
+    // to its default framebuffer; the shell swaps after engine_tick().
+    // Creating a second pbuffer context here would render off-screen.
+    {
+        EGLDisplay cur_display = eglGetCurrentDisplay();
+        EGLContext cur_context = eglGetCurrentContext();
+        EGLSurface cur_surface = eglGetCurrentSurface(EGL_DRAW);
+        if (cur_display != EGL_NO_DISPLAY && cur_context != EGL_NO_CONTEXT &&
+            cur_surface != EGL_NO_SURFACE) {
+            if (context_ != EGL_NO_CONTEXT && !adopted_context_)
+                Destroy();
+            display_ = cur_display;
+            context_ = cur_context;
+            surface_ = cur_surface;
+            window_surface_ = cur_surface;
+            width_ = width;
+            height_ = height;
+            window_width_ = width;
+            window_height_ = height;
+            adopted_context_ = true;
+            angle_backend_ = backend;
+            MarkPictureLost();
+            krkr::gl::InvalidateStateCache();
+            spdlog::info("Switch EGL: adopted shell SDL/Mesa context {}x{}",
+                         width, height);
+            return true;
+        }
+        spdlog::warn("Switch EGL: no current shell context, falling back to pbuffer");
+    }
+#endif
     if (context_ != EGL_NO_CONTEXT) {
         spdlog::warn("EGLContextManager::Initialize called but context already exists, destroying first");
         Destroy();
@@ -209,6 +241,20 @@ bool EGLContextManager::Initialize(uint32_t width, uint32_t height,
 }
 
 void EGLContextManager::Destroy() {
+    if (adopted_context_) {
+        // Shell owns display/context/surface; only drop our references.
+        display_ = EGL_NO_DISPLAY;
+        surface_ = EGL_NO_SURFACE;
+        window_surface_ = EGL_NO_SURFACE;
+        context_ = EGL_NO_CONTEXT;
+        config_ = nullptr;
+        width_ = 0;
+        height_ = 0;
+        window_width_ = 0;
+        window_height_ = 0;
+        adopted_context_ = false;
+        return;
+    }
     DestroyNativeWindowResources();
     if (display_ != EGL_NO_DISPLAY) {
         eglMakeCurrent(display_, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
@@ -245,12 +291,22 @@ bool EGLContextManager::MakeCurrent() {
 }
 
 bool EGLContextManager::ReleaseCurrent() {
+    if (adopted_context_) return true; // shell keeps its context current
     if (display_ == EGL_NO_DISPLAY) return false;
     return eglMakeCurrent(display_, EGL_NO_SURFACE, EGL_NO_SURFACE,
                           EGL_NO_CONTEXT) == EGL_TRUE;
 }
 
 bool EGLContextManager::Resize(uint32_t width, uint32_t height) {
+    if (adopted_context_) {
+        // SDL window was resized by the shell (dock/undock); surface follows.
+        width_ = width;
+        height_ = height;
+        window_width_ = width;
+        window_height_ = height;
+        MarkPictureLost();
+        return MakeCurrent();
+    }
     if (width == width_ && height == height_) {
         return true; // No change needed
     }
@@ -456,7 +512,8 @@ void EGLContextManager::BindRenderTarget() {
         glBindFramebuffer(GL_FRAMEBUFFER, iosurface_fbo_);
         glViewport(0, 0, static_cast<GLsizei>(iosurface_width_),
                    static_cast<GLsizei>(iosurface_height_));
-    } else if (native_window_ != nullptr && window_surface_ != EGL_NO_SURFACE) {
+    } else if ((adopted_context_ || native_window_ != nullptr) &&
+               window_surface_ != EGL_NO_SURFACE) {
         // Android WindowSurface mode: render to default FBO (0)
         glBindFramebuffer(GL_FRAMEBUFFER, 0);
         glViewport(0, 0, static_cast<GLsizei>(window_width_),

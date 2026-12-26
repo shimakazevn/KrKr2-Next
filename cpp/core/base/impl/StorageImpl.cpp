@@ -59,7 +59,8 @@ inline unsigned int lseek64(int fileHandle, __int64 offset, int origin) {
 #define lseek64 lseek
 #endif
 
-#if defined(__APPLE__) || defined(__MACH__) || defined(__FreeBSD__)
+#if defined(__APPLE__) || defined(__MACH__) || defined(__FreeBSD__) ||          \
+    defined(KRKR_SWITCH)
 #define lseek64 lseek
 #endif
 

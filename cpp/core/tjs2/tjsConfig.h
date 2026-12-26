@@ -97,6 +97,9 @@ namespace TJS {
 #if defined(_MSC_VER)
 #define TJS_cdecl __cdecl
 #define TJS_timezone _timezone
+#elif defined(KRKR_SWITCH)
+#define TJS_cdecl
+#define TJS_timezone _timezone // newlib; "timezone" is only a struct there
 #else
 #define TJS_cdecl
 #define TJS_timezone timezone

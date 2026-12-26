@@ -748,7 +748,7 @@ tTVPUnpackArchiveImplLibArchive::_onPassphraseCallback(archive *,
     return psw.c_str();
 }
 
-#if 1
+#if !defined(KRKR_SWITCH_NO_UNRAR)
 
 #include <raros.hpp>
 #include <dll.hpp>

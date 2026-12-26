@@ -1,0 +1,99 @@
+name: Build Switch homebrew
+
+# Compile and link check of the engine for Nintendo Switch homebrew. No game data is involved.
+on:
+  push:
+    branches: [ switch-homebrew ]
+    paths-ignore: [ '**.md', 'docs/**' ]
+
+permissions:
+  contents: read
+
+# Every commit gets its own result: one cause is fixed per commit.
+concurrency:
+  group: switch-${{ github.sha }}
+
+env:
+  CCACHE_DIR: ${{ github.workspace }}/ccache
+  CCACHE_MAXSIZE: 400M
+  CCACHE_COMPILERCHECK: content
+  CCACHE_SLOPPINESS: include_file_mtime,include_file_ctime
+
+jobs:
+  switch:
+    runs-on: ubuntu-24.04
+    container: devkitpro/devkita64:20260219
+    timeout-minutes: 90
+    defaults: { run: { shell: bash } }
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install build tools
+        run: |
+          apt-get update -q
+          apt-get install -yq --no-install-recommends ninja-build ccache python3
+          cmake --version | head -1
+          $DEVKITPRO/devkitA64/bin/aarch64-none-elf-g++ --version | head -1
+          cat $DEVKITPRO/portlibs/switch/include/libavutil/ffversion.h | grep VERSION || true
+
+      - uses: actions/cache/restore@v4
+        with:
+          path: ccache
+          key: ccache-switch-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: ccache-switch-
+
+      - name: Configure
+        run: |
+          mkdir -p ccache; ccache --zero-stats
+          cmake -S . -B build-switch-engine -G Ninja \
+            -DCMAKE_TOOLCHAIN_FILE=$DEVKITPRO/cmake/Switch.cmake \
+            -DKRKR_SWITCH=ON -DKRKR_SWITCH_SHELL_TEST=OFF \
+            -DENABLE_TESTS=OFF -DBUILD_TOOLS=OFF -DBUILD_ENGINE_API=ON \
+            -DCMAKE_BUILD_TYPE=Release
+
+      # Goes on after errors, so that one run shows all of them.
+      - name: Build
+        run: |
+          set -o pipefail
+          cmake --build build-switch-engine --target maitetsu_switch -- -k 0 -j 4 > build.log 2>&1 || failed=1
+          if [ -n "$failed" ]; then
+            echo "=== files that failed: $(grep -c '^FAILED: ' build.log || true)"
+            grep '^FAILED: ' build.log | sed 's/^FAILED: //; s/\[code=[0-9]*\] //' | awk '{print $1}' | sort | head -100
+            echo "=== errors by text"
+            grep -E 'error: |undefined reference|cannot find -l|multiple definition' build.log | sed -E 's/^[^ ]*:[0-9]+:[0-9]+: //; s/^.*(undefined reference)/\1/' | sort | uniq -c | sort -rn | head -80
+            echo "=== errors by place"
+            grep -E 'error: |ld: |undefined reference' build.log | sort -u | head -300
+            exit 1
+          fi
+          tail -5 build.log
+          # devkitPro makes the NRO out of the ELF in a target of its own
+          ninja -C build-switch-engine -t targets all | grep -E '^[^ ]*(nro|nacp)[^ ]*:' || true
+          cmake --build build-switch-engine --target maitetsu_switch_nro
+
+      - name: Compiler cache
+        if: always()
+        run: ccache --show-stats || true
+
+      - uses: actions/cache/save@v4
+        if: always()
+        with:
+          path: ccache
+          key: ccache-switch-${{ github.run_id }}-${{ github.run_attempt }}
+
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with: { name: switch-build-log, path: build.log, if-no-files-found: ignore, retention-days: 5 }
+
+      - name: Package
+        run: |
+          mkdir -p dist
+          cp build-switch-engine/platforms/switch/maitetsu_switch.nro dist/
+          cd dist
+          [ "$(dd if=maitetsu_switch.nro bs=1 skip=16 count=4 status=none)" = NRO0 ]
+          sha256sum maitetsu_switch.nro > SHA256SUMS
+          echo "$GITHUB_SHA" > COMMIT
+          cat SHA256SUMS; ls -l
+          $DEVKITPRO/devkitA64/bin/aarch64-none-elf-size ../build-switch-engine/platforms/switch/maitetsu_switch.elf
+
+      - uses: actions/upload-artifact@v4
+        with: { name: maitetsu-switch-nro, path: dist, if-no-files-found: error, retention-days: 14 }

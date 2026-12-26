@@ -34,6 +34,9 @@ struct aligned_allocator : public std::allocator<T> {
 };
 #else
 #include <cstdlib> // for posix_memalign, free
+#if defined(KRKR_SWITCH)
+#include <malloc.h>
+#endif
 
 // STL allocator
 template <class T, int TAlign = 16>
@@ -56,7 +59,12 @@ struct aligned_allocator : public std::allocator<T> {
     // allocate
     T *allocate(std::size_t c, const void *hint = nullptr) {
         void *ptr = nullptr;
+#if defined(KRKR_SWITCH) // newlib only has the older function
+        if(!(ptr = memalign(TAlign < sizeof(void *) ? sizeof(void *) : TAlign,
+                            sizeof(T) * c))) {
+#else
         if(posix_memalign(&ptr, TAlign, sizeof(T) * c)) {
+#endif
             throw std::bad_alloc();
         }
         return static_cast<T *>(ptr);

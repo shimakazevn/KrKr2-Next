@@ -2,8 +2,14 @@
 #include "tjs.h"
 #include "tjsNative.h"
 #include "DrawDevice.h"
-#include <dlfcn.h>
 #include <unordered_map>
+#if defined(KRKR_SWITCH)
+// One program without shared libraries: the function of plugins/krkrgles.cpp by its name
+extern "C" tjs_error TVPKrkrGLESCreateModuleObject(tTJSVariant *result,
+                                                   tjs_int width, tjs_int height);
+#else
+#include <dlfcn.h>
+#endif
 
 namespace DrawDeviceGLES {
 
@@ -13,10 +19,14 @@ using ModuleStore = std::unordered_map<uintptr_t, std::unordered_map<ModuleName,
 
 inline tjs_error TryCreateModuleViaKrkrGLES(tTJSVariant *result, tjs_int width,
                                             tjs_int height) {
+#if defined(KRKR_SWITCH)
+    return ::TVPKrkrGLESCreateModuleObject(result, width, height);
+#else
     void *sym = dlsym(RTLD_DEFAULT, "TVPKrkrGLESCreateModuleObject");
     if(!sym) return TJS_E_MEMBERNOTFOUND;
     auto fn = reinterpret_cast<CreateKrkrGLESModuleObjectFn>(sym);
     return fn(result, width, height);
+#endif
 }
 
 inline tjs_error ReturnTrueCb(tTJSVariant *result, tjs_int, tTJSVariant **,

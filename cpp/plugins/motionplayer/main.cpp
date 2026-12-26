@@ -2,6 +2,7 @@
 // Created by LiDon on 2025/9/13.
 // Port of emoteplayer.dll; what is still missing stands in PORT_STATUS.md.
 //
+#include <type_traits>
 #include <spdlog/spdlog.h>
 #include "tjs.h"
 #include "tjsDictionary.h"
@@ -981,7 +982,9 @@ template <core::Variant (*Converge)(const core::Variant &)>
 static tjs_error EmotePlayer_converge(tTJSVariant *r, tjs_int count, tTJSVariant **p, iTJSDispatch2 *) {
     if(count < 1) return TJS_E_BADPARAMCOUNT;
     if(r) r->Clear();
-    if constexpr(Converge != nullptr) {
+    // The types are compared and not the pointers: with -fno-delete-null-pointer-checks GCC takes it that a function can be at 0.
+    using Nothing = std::integral_constant<decltype(Converge), nullptr>;
+    if constexpr(!std::is_same_v<std::integral_constant<decltype(Converge), Converge>, Nothing>) {
         if(Converge == core::convergePendulum) { // without these lists the original throws
             for(const tjs_char *name : { TJS_W("length"), TJS_W("scale_x"), TJS_W("scale_y") }) {
                 tTJSVariant list;

@@ -20,6 +20,7 @@
 #include "tjsError.h"
 #include "tjsObject.h"
 #include "tjs.tab.hpp"
+#include <functional>
 
 #ifdef _DEBUG
 #include "tjsDebug.h"

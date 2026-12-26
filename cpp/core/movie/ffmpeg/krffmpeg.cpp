@@ -12,6 +12,7 @@ extern "C" {
 #include "libavformat/avformat.h"
 #include "libavfilter/avfilter.h"
 }
+#include "FFmpegCompat.h"
 
 #include <mutex>
 #include "MsgIntf.h"
@@ -22,6 +23,7 @@ extern "C" {
 
 extern std::thread::id TVPMainThreadID;
 
+#if !KRKR_FFMPEG_NEW // it locks and registers by itself now
 static int lockmgr(void **arg, AVLockOp op) {
     auto **mtx = (std::mutex **)arg;
     switch(op) {
@@ -44,12 +46,14 @@ static int lockmgr(void **arg, AVLockOp op) {
     }
     return 0;
 }
+#endif
 
 static bool FFInitilalized = false;
 
 void TVPInitLibAVCodec() {
     if(!FFInitilalized) {
         /* register all codecs, demux and protocols */
+#if !KRKR_FFMPEG_NEW
         if(av_lockmgr_register(lockmgr)) {
             TVPThrowExceptionMessage(
                 TJS_W("Could not initialize lock manager!"));
@@ -58,6 +62,7 @@ void TVPInitLibAVCodec() {
         TVPRegisterDav1dDecoder();
         av_register_all();
         avfilter_register_all();
+#endif
         avformat_network_init();
         //	av_log_set_callback(ff_avutil_log);
         FFInitilalized = true;
@@ -151,7 +156,7 @@ bool TVPCheckIsVideoFile(const char *uri) {
     if(!pIOCtx) {
         return false;
     }
-    AVInputFormat *fmt = nullptr;
+    KRKR_CONST_AV AVInputFormat *fmt = nullptr;
     av_probe_input_buffer2(pIOCtx, &fmt, uri, nullptr, 0, 0);
     bool ret = false;
     if(fmt) {

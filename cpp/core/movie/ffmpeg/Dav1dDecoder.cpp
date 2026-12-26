@@ -17,6 +17,9 @@ extern "C" {
 #include <libavcodec/avcodec.h>
 #include <libavutil/imgutils.h>
 }
+#include "FFmpegCompat.h"
+
+#if !KRKR_FFMPEG_NEW // FFmpeg 7 brings its own decoder for dav1d, and takes no others
 
 namespace {
     struct Dav1dPriv {
@@ -215,3 +218,4 @@ void TVPRegisterDav1dDecoder() {
     codec.flush = decoderFlush;
     avcodec_register(&codec);
 }
+#endif

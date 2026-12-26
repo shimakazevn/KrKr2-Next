@@ -7,6 +7,7 @@
 extern "C" {
 #include "libavcodec/avcodec.h"
 }
+#include "FFmpegCompat.h"
 
 #include "ProcessInfo.h"
 #include "Clock.h"
@@ -103,6 +104,7 @@ int CDVDAudioCodecPassthrough::Decode(uint8_t *pData, int iSize, double dts,
         m_backlogSize -= consumed;
     }
 
+#if !KRKR_FFMPEG_NEW // it is never inside of the data now
     // get rid of potential side data
     if(pData) {
         AVPacket pkt;
@@ -117,6 +119,7 @@ int CDVDAudioCodecPassthrough::Decode(uint8_t *pData, int iSize, double dts,
             av_packet_free_side_data(&pkt);
         }
     }
+#endif
 
     if(pData) {
         if(m_currentPts == DVD_NOPTS_VALUE) {

@@ -25,6 +25,7 @@ extern "C" {
 #include <libavutil/channel_layout.h>
 #include <libswresample/swresample.h>
 }
+#include "FFmpegCompat.h"
 #include <algorithm>
 #include <assert.h>
 #include <iomanip>

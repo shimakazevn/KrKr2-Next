@@ -255,6 +255,7 @@ private:
     // Frame dirty flag — prevents eglSwapBuffers on frames where
     // UpdateDrawBuffer() was not called, avoiding double-buffer
     // flicker (alternating between current and stale back-buffer).
+    bool       adopted_context_     = false; // Switch: SDL shell owns EGL
     bool       frame_dirty_         = false;
     bool       picture_lost_        = true;
 };

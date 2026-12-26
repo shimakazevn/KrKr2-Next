@@ -34,6 +34,7 @@ extern "C" {
 #include "libavfilter/buffersrc.h"
 #include "libavutil/pixdesc.h"
 }
+#include "FFmpegCompat.h"
 
 #include "Clock.h"
 #include "CodecUtils.h"
@@ -268,7 +269,7 @@ bool CDVDVideoCodecFFmpeg::Open(CDVDStreamInfo &hints,
     m_hints = hints;
     m_options = options;
 
-    AVCodec *pCodec;
+    KRKR_CONST_AV AVCodec *pCodec;
 
     m_iOrientation = hints.orientation;
 
@@ -301,7 +302,9 @@ bool CDVDVideoCodecFFmpeg::Open(CDVDStreamInfo &hints,
         return false;
 
     m_pCodecContext->opaque = (void *)this;
+#if !KRKR_FFMPEG_NEW
     m_pCodecContext->debug_mv = 0;
+#endif
     m_pCodecContext->debug = 0;
     m_pCodecContext->workaround_bugs = FF_BUG_AUTODETECT;
     m_pCodecContext->get_format = GetFormat;
@@ -339,7 +342,9 @@ bool CDVDVideoCodecFFmpeg::Open(CDVDStreamInfo &hints,
             int num_threads = TVPGetProcessorNum() * 3 / 2;
             num_threads = std::max(1, std::min(num_threads, 16));
             m_pCodecContext->thread_count = num_threads;
+#if !KRKR_FFMPEG_NEW
             m_pCodecContext->thread_safe_callbacks = 1;
+#endif
             m_decoderState = STATE_SW_MULTI;
             //      CLog::Log(LOGDEBUG, "CDVDVideoCodecFFmpeg - open
             //      frame threaded with %d threads", num_threads);
@@ -392,7 +397,9 @@ bool CDVDVideoCodecFFmpeg::Open(CDVDStreamInfo &hints,
     // avcodec_decode_video2() are reference-counted and are valid
     // indefinitely. Without this frames will get (deep) copied when
     // deinterlace is set to automatic, but file is not deinterlaced.
+#if !KRKR_FFMPEG_NEW // they always are, now
     m_pCodecContext->refcounted_frames = 1;
+#endif
 
     while(avcodec_open2(m_pCodecContext, pCodec, nullptr) < 0) {
         // trying set lowres to 0
@@ -590,7 +597,9 @@ int CDVDVideoCodecFFmpeg::Decode(uint8_t *pData, int iSize, double dts,
     }
 
     m_dts = dts;
+#if !KRKR_FFMPEG_NEW // nobody reads it
     m_pCodecContext->reordered_opaque = pts_dtoi(pts);
+#endif
 
     AVPacket avpkt;
     av_init_packet(&avpkt);
@@ -827,6 +836,11 @@ bool CDVDVideoCodecFFmpeg::GetPictureCommon(DVDVideoPicture *pDvdVideoPicture) {
     else
         pDvdVideoPicture->color_range = 0;
 
+#if KRKR_FFMPEG_NEW // no such table any more, and nobody reads it
+    pDvdVideoPicture->qp_table = nullptr;
+    pDvdVideoPicture->qstride = 0;
+    pDvdVideoPicture->qscale_type = DVP_QSCALE_UNKNOWN;
+#else
     int qscale_type;
     pDvdVideoPicture->qp_table = av_frame_get_qp_table(
         m_pFrame, &pDvdVideoPicture->qstride, &qscale_type);
@@ -844,6 +858,7 @@ bool CDVDVideoCodecFFmpeg::GetPictureCommon(DVDVideoPicture *pDvdVideoPicture) {
         default:
             pDvdVideoPicture->qscale_type = DVP_QSCALE_UNKNOWN;
     }
+#endif
 
     if(pDvdVideoPicture->iRepeatPicture)
         pDvdVideoPicture->dts = DVD_NOPTS_VALUE;
@@ -935,10 +950,24 @@ int CDVDVideoCodecFFmpeg::FilterOpen(const std::string &filters, bool scale) {
         return -1;
     }
 
-    AVFilter *srcFilter = avfilter_get_by_name("buffer");
-    AVFilter *outFilter = avfilter_get_by_name(
+    KRKR_CONST_AV AVFilter *srcFilter = avfilter_get_by_name("buffer");
+    KRKR_CONST_AV AVFilter *outFilter = avfilter_get_by_name(
         "buffersink"); // should be last filter in the graph for now
 
+#if KRKR_FFMPEG_NEW // the values have to be named
+    const AVRational base = m_pCodecContext->time_base.num
+        ? m_pCodecContext->time_base
+        : AVRational{ 1, 1 };
+    const AVRational aspect = m_pCodecContext->sample_aspect_ratio.num
+        ? m_pCodecContext->sample_aspect_ratio
+        : AVRational{ 1, 1 };
+    char args[256];
+    snprintf(args, sizeof(args),
+             "video_size=%dx%d:pix_fmt=%d:time_base=%d/%d:pixel_aspect=%d/%d",
+             m_pCodecContext->width, m_pCodecContext->height,
+             (int)m_pCodecContext->pix_fmt, base.num, base.den, aspect.num,
+             aspect.den);
+#else
     char args[128];
     sprintf(args, "%d:%d:%d:%d:%d:%d:%d", m_pCodecContext->width,
             m_pCodecContext->height, m_pCodecContext->pix_fmt,
@@ -950,6 +979,7 @@ int CDVDVideoCodecFFmpeg::FilterOpen(const std::string &filters, bool scale) {
             m_pCodecContext->sample_aspect_ratio.num != 0
                 ? m_pCodecContext->sample_aspect_ratio.den
                 : 1);
+#endif
 
     if((result = avfilter_graph_create_filter(&m_pFilterIn, srcFilter, "src",
                                               args, nullptr, m_pFilterGraph)) <

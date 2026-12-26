@@ -12,13 +12,14 @@ set(ENVIRON_SOURCE_FILES
     ${ENVIRON_PATH}/DumpSend.cpp
     ${ENVIRON_PATH}/EngineBootstrap.cpp
     ${ENVIRON_PATH}/EngineLoop.cpp
-    $<$<NOT:$<BOOL:${IOS}>>:${ENVIRON_PATH}/XP3ArchiveRepack.cpp>
+    $<$<NOT:$<OR:$<BOOL:${IOS}>,$<BOOL:${KRKR_SWITCH}>>>:${ENVIRON_PATH}/XP3ArchiveRepack.cpp>
 
     $<$<BOOL:${ANDROID}>:${ENVIRON_PATH}/android/AndroidUtils.cpp>
     $<$<BOOL:${ANDROID}>:${ENVIRON_PATH}/android/KrkrJniHelper.cpp>
     $<$<BOOL:${ANDROID}>:${ENVIRON_PATH}/linux/Platform.cpp>
     
     $<$<BOOL:${LINUX}>:${ENVIRON_PATH}/linux/Platform.cpp>
+    $<$<BOOL:${KRKR_SWITCH}>:${ENVIRON_PATH}/switch/Platform.cpp>
 
     $<$<BOOL:${WINDOWS}>:${ENVIRON_PATH}/win32/Platform.cpp>
 
@@ -55,7 +56,9 @@ endif()
 target_include_directories(${PROJECT_NAME} PUBLIC ${ENVIRON_HEADERS_DIR})
 target_link_libraries(${PROJECT_NAME} PUBLIC tjs2 PRIVATE core_base_module core_visual_module core_sound_module core_plugin_module core_movie_module core_utils_module)
 
-if(NOT VCPKG_TARGET_IS_IOS AND NOT IOS)
+if(KRKR_SWITCH)
+    target_compile_definitions(${PROJECT_NAME} PRIVATE TVP_NO_7ZIP)
+elseif(NOT VCPKG_TARGET_IS_IOS AND NOT IOS)
     find_package(7zip CONFIG REQUIRED)
 else()
     target_compile_definitions(${PROJECT_NAME} PRIVATE TVP_NO_7ZIP)
@@ -64,7 +67,7 @@ find_package(tinyxml2 CONFIG REQUIRED)
 find_package(unofficial-minizip CONFIG REQUIRED)
 
 target_link_libraries(${PROJECT_NAME} PRIVATE
-        $<$<NOT:$<BOOL:${IOS}>>:7zip::7zip>
+        $<$<AND:$<NOT:$<BOOL:${IOS}>>,$<NOT:$<BOOL:${KRKR_SWITCH}>>>:7zip::7zip>
         unofficial::minizip::minizip
         tinyxml2::tinyxml2
 )

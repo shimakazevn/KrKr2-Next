@@ -21,6 +21,7 @@ extern "C" {
 #include "libavcodec/avcodec.h"
 #include "libavformat/avformat.h"
 };
+#include "FFmpegCompat.h"
 
 class FFWaveDecoder : public tTVPWaveDecoder // decoder interface
 {
@@ -41,6 +42,9 @@ class FFWaveDecoder : public tTVPWaveDecoder // decoder interface
     tTJSBinaryStream *InputStream; // input stream
     AVFormatContext *FormatCtx;
     AVFrame *frame;
+#if KRKR_FFMPEG_NEW
+    AVCodecContext *CodecCtx = nullptr; // streams have none of their own now
+#endif
 
     int audio_decode_frame();
 
@@ -50,9 +54,13 @@ class FFWaveDecoder : public tTVPWaveDecoder // decoder interface
         if(frame)
             av_frame_free(&frame), frame = nullptr;
         if(FormatCtx) {
+#if KRKR_FFMPEG_NEW
+            avcodec_free_context(&CodecCtx);
+#else
             for(unsigned int i = 0; i < FormatCtx->nb_streams; ++i) {
                 avcodec_close(FormatCtx->streams[i]->codec);
             }
+#endif
             av_free(FormatCtx->pb->buffer);
             av_free(FormatCtx->pb);
             avformat_close_input(&FormatCtx), FormatCtx = nullptr;
@@ -115,7 +123,7 @@ static unsigned char *_CopySmaples(unsigned char *dst, AVFrame *frame,
     int buf_pos = buf_index * sizeof(T);
     T *pDst = (T *)dst;
     for(int i = 0; i < samples; ++i, buf_pos += sizeof(T)) {
-        for(int j = 0; j < frame->channels; ++j) {
+        for(int j = 0; j < KRKR_CHANNELS(frame); ++j) {
             *pDst++ = *(T *)(frame->data[j] + buf_pos);
         }
     }
@@ -140,14 +148,14 @@ static unsigned char *CopySmaples(unsigned char *dst, AVFrame *frame,
     switch(frame->format) {
         case AV_SAMPLE_FMT_FLTP:
         case AV_SAMPLE_FMT_S32P:
-            if(frame->channels == 2)
+            if(KRKR_CHANNELS(frame) == 2)
                 return _CopySmaples2<tjs_uint32>(dst, frame, samples,
                                                  buf_index);
             else
                 return _CopySmaples<tjs_uint32>(dst, frame, samples, buf_index);
             break;
         case AV_SAMPLE_FMT_S16P:
-            if(frame->channels == 2)
+            if(KRKR_CHANNELS(frame) == 2)
                 return _CopySmaples2<tjs_uint16>(dst, frame, samples,
                                                  buf_index);
             else
@@ -227,6 +235,9 @@ bool FFWaveDecoder::SetPosition(tjs_uint64 samplepos) {
                                      seek_temp, AVSEEK_FLAG_BACKWARD);
         if(ret < 0)
             return false;
+#if KRKR_FFMPEG_NEW
+        avcodec_flush_buffers(CodecCtx); // frames from before
+#endif
         if(Packet.data)
             av_free_packet(&Packet);
         if(!ReadPacket())
@@ -269,7 +280,7 @@ bool FFWaveDecoder::SetStream(const ttstr &url) {
         0, // Write callback function (not used in this example)
         AVSeekFunc);
 
-    AVInputFormat *fmt = nullptr;
+    KRKR_CONST_AV AVInputFormat *fmt = nullptr;
     tTJSNarrowStringHolder holder(url.c_str());
     av_probe_input_buffer2(pIOCtx, &fmt, holder, nullptr, 0, 0);
     AVFormatContext *ic = FormatCtx = avformat_alloc_context();
@@ -295,12 +306,21 @@ bool FFWaveDecoder::SetStream(const ttstr &url) {
         return false;
     }
 
+#if KRKR_FFMPEG_NEW
+    AVCodecContext *avctx = CodecCtx = avcodec_alloc_context3(nullptr);
+    if(!avctx ||
+       avcodec_parameters_to_context(avctx, ic->streams[StreamIdx]->codecpar) <
+           0)
+        return false;
+    avctx->pkt_timebase = ic->streams[StreamIdx]->time_base;
+#else
     AVCodecContext *avctx = ic->streams[StreamIdx]->codec;
+#endif
     if(avctx->codec_type != AVMEDIA_TYPE_AUDIO) {
         return false;
     }
 
-    AVCodec *codec = avcodec_find_decoder(avctx->codec_id);
+    KRKR_CONST_AV AVCodec *codec = avcodec_find_decoder(avctx->codec_id);
     if(!codec) {
         return false;
     }
@@ -316,7 +336,7 @@ bool FFWaveDecoder::SetStream(const ttstr &url) {
     }
 
     Format.SamplesPerSec = avctx->sample_rate;
-    Format.Channels = avctx->channels;
+    Format.Channels = KRKR_CHANNELS(avctx);
     Format.Seekable =
         (FormatCtx->iformat->flags &
          (AVFMT_NOBINSEARCH | AVFMT_NOGENSEARCH | AVFMT_NO_BYTE_SEEK)) !=
@@ -362,6 +382,45 @@ bool FFWaveDecoder::SetStream(const ttstr &url) {
     return true;
 }
 
+#if KRKR_FFMPEG_NEW
+int FFWaveDecoder::audio_decode_frame() {
+    for(;;) {
+        if(!frame && !(frame = av_frame_alloc()))
+            return -1;
+        // One packet can contain several frames.
+        const int got = avcodec_receive_frame(CodecCtx, frame);
+        if(got >= 0) {
+            const AVRational tb = { 1, frame->sample_rate };
+            if(frame->pts != AV_NOPTS_VALUE) {
+                frame->pts =
+                    av_rescale_q(frame->pts, AudioStream->time_base, tb);
+            } else if(audio_frame_next_pts != AV_NOPTS_VALUE) {
+                const AVRational a = { 1, (int)Format.SamplesPerSec };
+                frame->pts = av_rescale_q(audio_frame_next_pts, a, tb);
+            }
+            if(frame->pts != AV_NOPTS_VALUE)
+                audio_frame_next_pts = frame->pts + frame->nb_samples;
+            return frame->nb_samples;
+        }
+        if(got == AVERROR_EOF)
+            return -1;
+
+        if(pkt_temp.stream_index == -1) {
+            if(Packet.data)
+                av_packet_unref(&Packet);
+            if(!ReadPacket()) {
+                // the end: only what the decoder still holds
+                if(avcodec_send_packet(CodecCtx, nullptr) < 0)
+                    return -1;
+                continue;
+            }
+        }
+        // a broken packet is skipped
+        avcodec_send_packet(CodecCtx, &Packet);
+        pkt_temp.stream_index = -1;
+    }
+}
+#else
 int FFWaveDecoder::audio_decode_frame() {
     AVStream *audio_st = AudioStream;
     AVCodecContext *dec = audio_st->codec;
@@ -435,6 +494,7 @@ int FFWaveDecoder::audio_decode_frame() {
     }
     return -1;
 }
+#endif
 
 bool FFWaveDecoder::ReadPacket() {
     for(;;) {
