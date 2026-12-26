@@ -49,9 +49,13 @@ if(TARGET krkr2core AND TARGET krkr2plugin)
         endif()
     endforeach()
     
-    if(ANDROID OR KRKR_SWITCH)
-        # On Android, the linker strips unreferenced objects from static libraries.
-        # Since plugins register themselves via static initializers, they appear unreferenced.
+    if(KRKR_SWITCH)
+        # A static library: the program that links it names the plugins as a whole, see platforms/switch/CMakeLists.txt.
+        target_link_libraries(engine_api PRIVATE krkr2core krkr2plugin ${KRKR2_PLUGIN_TARGETS})
+        set_property(GLOBAL PROPERTY KRKR2_PLUGIN_TARGETS krkr2plugin ${KRKR2_PLUGIN_TARGETS})
+    elseif(ANDROID OR (UNIX AND NOT APPLE))
+        # The linker strips unreferenced objects from static libraries.
+        # Since plugins register themselves via static initializers, they appear unreferenced. tests/check_plugins.py looks whether they are there.
         # We must use --whole-archive to force the linker to include all plugin objects.
         target_link_libraries(engine_api PRIVATE krkr2core -Wl,--whole-archive krkr2plugin -Wl,--no-whole-archive)
         foreach(_PLUGIN_TARGET ${KRKR2_PLUGIN_TARGETS})

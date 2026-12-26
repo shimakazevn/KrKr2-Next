@@ -3,7 +3,7 @@ name: Build Switch homebrew
 # Compile and link check of the engine for Nintendo Switch homebrew. No game data is involved.
 on:
   push:
-    branches: [ switch-homebrew ]
+    branches: [ switch-homebrew, all-platforms ]
     paths-ignore: [ '**.md', 'docs/**' ]
 
 permissions:
@@ -88,6 +88,7 @@ jobs:
         run: |
           mkdir -p dist
           cp build-switch-engine/platforms/switch/maitetsu_switch.nro dist/
+          python3 tests/check_plugins.py dist/maitetsu_switch.nro
           cd dist
           [ "$(dd if=maitetsu_switch.nro bs=1 skip=16 count=4 status=none)" = NRO0 ]
           sha256sum maitetsu_switch.nro > SHA256SUMS

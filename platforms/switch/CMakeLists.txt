@@ -49,6 +49,11 @@ if(KRKR_SWITCH_SHELL_TEST)
 endif()
 
 if(TARGET engine_api AND NOT KRKR_SWITCH_SHELL_TEST)
+    # Plugins register themselves before main(); nothing refers to them, so the linker has to be told to keep them.
+    get_property(MAITETSU_PLUGINS GLOBAL PROPERTY KRKR2_PLUGIN_TARGETS)
+    foreach(_plugin ${MAITETSU_PLUGINS})
+        target_link_libraries(maitetsu_switch PRIVATE -Wl,--whole-archive ${_plugin} -Wl,--no-whole-archive)
+    endforeach()
     target_link_libraries(maitetsu_switch PRIVATE engine_api)
 elseif(NOT KRKR_SWITCH_SHELL_TEST)
     message(WARNING

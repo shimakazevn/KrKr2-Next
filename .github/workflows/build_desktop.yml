@@ -4,7 +4,7 @@ name: Build desktop (Linux)
 # macOS is the workflow macos-release in codemagic.yaml.
 on:
   push:
-    branches: [ desktop-build ]
+    branches: [ desktop-build, all-platforms ]
     paths-ignore: [ '**.md', 'docs/**', 'codemagic.yaml', 'build/build_macos.sh' ]
 
 permissions:
@@ -157,13 +157,17 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with: { name: engine-linux, path: parts }
+      - name: Every plugin is in the engine
+        run: python3 tests/check_plugins.py parts/libengine_api.so
       - name: Patch layers and folders
         run: python3 tests/desktop/test_layers.py -v
       - name: The engine from a Windows folder and from a data file
         run: |
           sudo apt-get update -q
-          sudo apt-get install -yq xvfb libegl1 libgl1-mesa-dri libgles2 libvulkan1 mesa-vulkan-drivers libgomp1
+          sudo apt-get install -yq xvfb libegl1 libgl1-mesa-dri libgles2 libvulkan1 mesa-vulkan-drivers libgomp1 fonts-dejavu-core strace ffmpeg
           KRKR_ENGINE_LIB="$PWD/parts/libengine_api.so" xvfb-run -a python3 tests/desktop/test_engine.py
+      - name: Films, text and work, played in the engine
+        run: KRKR_ENGINE_LIB="$PWD/parts/libengine_api.so" xvfb-run -a python3 tests/desktop/test_play.py
 
   bundle:
     needs: [ engine, flutter, test ]
