@@ -1,5 +1,10 @@
 """The engine itself on Linux (libengine_api.so in KRKR_ENGINE_LIB), as the desktop app starts it: a small game made here, once as a folder of Windows that
-cannot be written to and once as a data file. Its startup.tjs asks for files that several patches have, tries to write everywhere, and keeps what it saw."""
+cannot be written to and once as a data file. Its startup.tjs asks for files that several patches have, tries to write everywhere, and keeps what it saw.
+
+There are two ways to ask, and they are not the same in Kirikiri:
+  by name    "deep.txt" for scene/deep.txt, as games do it: the highest layer that has it
+  by place   "scene/deep.txt", or a name that data.xp3 has in no folder: data.xp3 itself goes before the archives beside it, patch3.xp3 and the 4K patch
+             among them, as on Windows and on the phones. Only patch.xp3, patch.dat and the download lie above that."""
 import ctypes
 import json
 import os
@@ -23,8 +28,13 @@ out.add("before=" + first(System.dataPath + "kept.txt"));
 Storages.addAutoPath(System.exePath + "patch_append1.xp3>");
 var names = %s;
 for(var i = 0; i < names.count; i++) out.add(names[i] + "=" + first(names[i]));
-try { out.add("script=" + Scripts.evalStorage("hook.tjs")); } catch(e) { out.add("script=none"); }
-try { out.add("config=" + Scripts.evalStorage("config.tjs").who); } catch(e) { out.add("config=none"); }
+function runs(name) { try { return Scripts.evalStorage(name); } catch(e) { return "none"; } }
+function reads(name) { try { return Scripts.evalStorage(name).who; } catch(e) { return "none"; } }
+out.add("script=" + runs("hook.tjs"));
+out.add("config=" + reads("config.tjs"));
+out.add("script by place=" + runs("system/hook.tjs"));
+out.add("config by place=" + reads("system/config.tjs"));
+out.add("script in the root=" + runs("roothook.tjs"));
 out.add("w_game=" + writes(System.exePath + "evil.txt"));
 out.add("w_sub=" + writes(System.exePath + "sub/evil.txt"));
 out.add("w_over=" + writes(System.exePath + "readme.txt"));
@@ -68,7 +78,7 @@ def child(base, app, large, agreed):
 
 @unittest.skipUnless(LIB, "KRKR_ENGINE_LIB is not set")
 class Engine(unittest.TestCase):
-    NAMES = ["text.txt", "scene/deep.txt", "deep.txt", "all.txt", "append_vn.txt", "append_4k.txt", "append_base.txt", "only4k.txt", "vn_4k.txt", "sub.txt", "dat.txt"]
+    NAMES = ["text.txt", "all.txt", "append_vn.txt", "append_4k.txt", "append_base.txt", "only4k.txt", "vn_4k.txt", "4k_base.txt", "dat.txt", "lists/all.txt", "root.txt"]
 
     def setUp(self):
         self.dir = os.path.realpath(tempfile.mkdtemp(prefix="desktop_engine_"))
@@ -80,20 +90,20 @@ class Engine(unittest.TestCase):
 
     def game(self, vn=True, large=True, xp3=False, dat=False, source="folder"):
         """{path: bytes} of the game, and the sums of what has to be agreed to"""
-        one = lambda who, *names: {n: who.encode() for n in names}  # noqa: E731
-        config = lambda who: b'(const) %%[ "who" => "%s" ]' % who.encode()  # noqa: E731
-        data = archive({"startup.tjs": (SCRIPT % (json.dumps(self.NAMES), source)).encode(), "hook.tjs": b'"base"', "config.tjs": config("base"),
-                        **one("base", "text.txt", "scene/deep.txt", "all.txt", "append_vn.txt", "append_4k.txt", "append_base.txt", "vn_4k.txt", "sub.txt")})
+        one = lambda who, *names: {"lists/" + n: who.encode() for n in names}  # noqa: E731
+        config = lambda who: b'(const) %%[ "who" => "%s" ]'.replace(b"%%", b"%").replace(b"%s", who.encode())  # noqa: E731
+        both = lambda who: {"system/hook.tjs": b'"%s"' % who.encode(), "system/config.tjs": config(who), "roothook.tjs": b'"%s"' % who.encode(), "root.txt": who.encode()}  # noqa: E731
+        data = archive({"startup.tjs": (SCRIPT % (json.dumps(self.NAMES), source)).encode(), **both("base"),
+                        **one("base", "text.txt", "all.txt", "append_vn.txt", "append_4k.txt", "append_base.txt", "vn_4k.txt", "4k_base.txt")})
         append = archive(one("append", "all.txt", "append_vn.txt", "append_4k.txt", "append_base.txt"))
-        patch3 = archive({**one("vn", "all.txt", "append_vn.txt", "vn_4k.txt", "text.txt"), "scene/deep.txt": b"vn", "hook.tjs": b'"vn"', "config.tjs": config("vn")})
         beside = {}
         self.games = getattr(self, "games", 0) + 1       # one that was read-only cannot be written again
         if large:
-            beside["patch_emote4k.xp3"] = archive({**one("4k", "all.txt", "append_4k.txt", "only4k.txt", "vn_4k.txt", "sub.txt"), "hook.tjs": b'"4k"', "config.tjs": config("4k")})
+            beside["patch_emote4k.xp3"] = archive({**one("4k", "all.txt", "append_4k.txt", "only4k.txt", "vn_4k.txt", "4k_base.txt"), **both("4k")})
         if vn:
-            beside["patch3.xp3"] = patch3
+            beside["patch3.xp3"] = archive({**one("vn", "all.txt", "append_vn.txt", "vn_4k.txt", "text.txt"), **both("vn")})
         if xp3:
-            beside["patch.xp3"] = archive(one("xp3", "all.txt", "text.txt"))
+            beside["patch.xp3"] = archive({**one("xp3", "all.txt", "text.txt"), **both("xp3")})
         if dat:
             beside["patch.dat"] = data_file({"One.xp3": archive(one("dat", "all.txt", "text.txt", "dat.txt"))})
         agreed = [sha(beside[n]) for n in ("patch.xp3", "patch.dat") if n in beside]
@@ -132,7 +142,8 @@ class Engine(unittest.TestCase):
     def both(self, large_on=1, **what):
         got = {}
         for source in ("folder", "file"):
-            a, says = self.run_(*self.game(source=source, **what), large=large_on, app="app_" + source)
+            a, says = self.run_(*self.game(source=source, **what), large=large_on, app="app_%s_%d" % (source, self.games))
+            says.pop("before")
             got[source] = (a["active"], says)
         self.assertEqual(got["folder"], got["file"])
         return got["folder"]
@@ -140,20 +151,25 @@ class Engine(unittest.TestCase):
     def test_who_wins(self):
         active, says = self.both()
         self.assertEqual(active, ["patch3", "emote4k", "base"])
-        want = {"text.txt": "vn", "scene/deep.txt": "vn", "deep.txt": "vn", "all.txt": "vn", "append_vn.txt": "vn", "append_4k.txt": "4k", "append_base.txt": "append", "only4k.txt": "4k", "vn_4k.txt": "vn", "sub.txt": "4k", "dat.txt": "none"}
+        want = {"text.txt": "vn", "all.txt": "vn", "append_vn.txt": "vn", "append_4k.txt": "4k", "append_base.txt": "append", "only4k.txt": "4k", "vn_4k.txt": "vn", "4k_base.txt": "4k", "dat.txt": "none"}
         self.assertEqual({k: says[k] for k in want}, want)
+        self.assertEqual((says["lists/all.txt"], says["root.txt"]), ("base", "base"))        # by place
 
     def test_a_script_and_a_configuration_that_both_the_translation_and_the_4k_patch_have(self):
-        for what, on, winner in ((dict(vn=True, large=True), 1, "vn"), (dict(vn=False, large=True), 1, "4k"), (dict(vn=False, large=True), 0, "base"), (dict(vn=True, large=True), 0, "vn")):
-            with self.subTest(what, on=on):
-                _, says = self.both(large_on=on, **what)
-                print("same script and configuration, translation %s, 4K patch %s: %s and %s are used" % ("there" if what["vn"] else "not there", "on" if on else "off", says["script"], says["config"]), file=sys.stderr)
-                self.assertEqual((says["script"], says["config"]), (winner, winner))
+        rows = []
+        for vn, on, xp3, by_name, by_place in ((True, 1, False, "vn", "base"), (True, 0, False, "vn", "base"), (False, 1, False, "4k", "base"), (False, 0, False, "base", "base"), (True, 1, True, "xp3", "xp3")):
+            with self.subTest(vn=vn, on=on, xp3=xp3):
+                _, says = self.both(large_on=on, vn=vn, large=True, xp3=xp3)
+                kinds = ("script", "config", "script by place", "config by place", "script in the root")
+                rows.append("WHO WINS | patch3.xp3 %-3s | 4K patch %-3s | patch.xp3 %-3s | %s" % ("yes" if vn else "no", "on" if on else "off", "yes" if xp3 else "no", " | ".join("%s: %s" % (k, says[k]) for k in kinds)))
+                self.assertEqual([says[k] for k in kinds], [by_name] * 2 + [by_place] * 3)
+        print("\n" + "\n".join(rows), file=sys.stderr, flush=True)
 
     def test_patches_of_the_user(self):
         active, says = self.both(xp3=True, dat=True)
         self.assertEqual(active, ["xp3", "dat", "patch3", "emote4k", "base"])
         self.assertEqual([says[k] for k in ("all.txt", "text.txt", "dat.txt", "vn_4k.txt", "append_4k.txt")], ["xp3", "xp3", "dat", "vn", "4k"])
+        self.assertEqual((says["lists/all.txt"], says["root.txt"]), ("xp3", "xp3"))
 
     def test_one_that_was_not_agreed_to_is_left_out(self):
         for source in ("folder", "file"):
