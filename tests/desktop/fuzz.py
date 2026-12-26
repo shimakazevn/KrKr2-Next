@@ -258,6 +258,7 @@ def known():
     yield "wav: 65535 channels of 65535 bits", "wav", w + U32(16) + struct.pack("<HHIIHH", 1, 65535, 44100, 0xFFFFFFFF, 65535, 65535) + b"data" + U32(0xFFFFFFF0) + bytes(99)
     for rate in (302011938, 536892962, 0xFFFFFFFF):
         yield "wav: a rate of %d" % rate, "wav", w + U32(16) + struct.pack("<HHIIHH", 1, 2, rate, 88200, 4, 16) + b"data" + U32(4000) + bytes(4000)
+    yield "wav: a tag of gigabytes", "wav", w + U32(16) + struct.pack("<HHIIHH", 1, 2, 22050, 88200, 4, 16) + b"LIST" + U32(0xCD00001A) + b"INFOISFT" + U32(0x6676614C) + b"x" * 40 + b"data" + U32(4000) + bytes(4000)
     yield "wav: chunks that lead back", "wav", w + U32(0xFFFFFFF8) + bytes(40)
 
 
@@ -329,6 +330,7 @@ def child(folder, app):
 
 def place(text):
     """Where it ended: the innermost functions of the engine"""
+    text = re.split(r"^Thread T\d+ created by", text, flags=re.M)[0]       # not where its thread began
     frames = re.findall(r"^\s+#\d+ 0x[0-9a-f]+ in (.+?) (?:/\S*/(cpp|bridge)/(\S+)|\(\S+\))", text, re.M)
     own = [re.sub(r"\(.*", "", f) + (" " + p.split("/")[-1] if p else "") for f, _, p in frames if not f.startswith(("__interceptor", "__asan", "operator new", "malloc", "calloc", "realloc", "memcpy", "memmove"))]
     kind = re.search(r"ERROR: AddressSanitizer: (\S+)", text)

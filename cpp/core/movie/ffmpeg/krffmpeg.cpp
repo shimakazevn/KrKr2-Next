@@ -52,6 +52,8 @@ static bool FFInitilalized = false;
 
 void TVPInitLibAVCodec() {
     if(!FFInitilalized) {
+        // It takes, and fills, what a file says of itself: a tag in a small sound can claim gigabytes. No picture and no table of a film needs that much at once.
+        av_max_alloc(256 << 20);
         /* register all codecs, demux and protocols */
 #if !KRKR_FFMPEG_NEW
         if(av_lockmgr_register(lockmgr)) {
