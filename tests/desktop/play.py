@@ -91,7 +91,7 @@ def child(folder, app, plan):
     os._exit(0)
 
 
-def play(script, files=None, touches=(), seconds=20, switches=None, beside=None, under=(), **plan):
+def play(script, files=None, touches=(), seconds=20, switches=None, beside=None, under=(), keep=(), **plan):
     """touches: (second, "down"|"move"|"up", x, y). switches: {name: value} of PerfSwitch.h. under: a program to run it under."""
     with tempfile.TemporaryDirectory(prefix="desktop_play_") as d:
         write(d + "/game/data.xp3", archive({"startup.tjs": (BEFORE + script).encode(), **(files or {})}))
@@ -108,6 +108,12 @@ def play(script, files=None, touches=(), seconds=20, switches=None, beside=None,
         a = json.loads(line[0][6:])
         a["log"] = r.stdout
         a["err"] = r.stderr
+        a["kept"] = {}          # keep: files that the game has saved
+        for folder, _, names in os.walk(d + "/app"):
+            for n in names:
+                if n in keep:
+                    with open(os.path.join(folder, n), "rb") as f:
+                        a["kept"][n] = f.read()
         return a
 
 
