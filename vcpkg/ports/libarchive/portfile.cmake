@@ -6,6 +6,13 @@ vcpkg_from_github(
     HEAD_REF master
 )
 
+# On a Mac it found the libb2 of Homebrew, which is no dependency here: nothing linked it, and an app
+# that needs /opt/homebrew would only run on that Mac. libarchive has the same functions itself.
+set(MACOS_OPTIONS "")
+if(VCPKG_TARGET_IS_OSX)
+    set(MACOS_OPTIONS -DENABLE_LIBB2=OFF)
+endif()
+
 vcpkg_cmake_configure(
     SOURCE_PATH "${SOURCE_PATH}"
     OPTIONS
@@ -15,6 +22,7 @@ vcpkg_cmake_configure(
         -DENABLE_CAT=OFF
         -DENABLE_CPIO=OFF
         -DENABLE_UNZIP=OFF
+        ${MACOS_OPTIONS}
 )
 
 vcpkg_cmake_install()
