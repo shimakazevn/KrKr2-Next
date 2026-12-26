@@ -164,9 +164,9 @@ bool TVP_stat(const char *name, tTVP_stat &s) {
         return false;
     s.st_mode = static_cast<uint16_t>(t.st_mode);
     s.st_size = static_cast<uint64_t>(t.st_size);
-    s.st_atime = static_cast<uint64_t>(t.st_atime);
-    s.st_mtime = static_cast<uint64_t>(t.st_mtime);
-    s.st_ctime = static_cast<uint64_t>(t.st_ctime);
+    s.st_atime = static_cast<uint64_t>(t.st_atim.tv_sec);
+    s.st_mtime = static_cast<uint64_t>(t.st_mtim.tv_sec);
+    s.st_ctime = static_cast<uint64_t>(t.st_ctim.tv_sec);
     return true;
 }
 
