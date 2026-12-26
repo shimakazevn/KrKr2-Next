@@ -12,7 +12,7 @@ set(ENVIRON_SOURCE_FILES
     ${ENVIRON_PATH}/DumpSend.cpp
     ${ENVIRON_PATH}/EngineBootstrap.cpp
     ${ENVIRON_PATH}/EngineLoop.cpp
-    $<$<NOT:$<BOOL:${IOS}>>:${ENVIRON_PATH}/XP3ArchiveRepack.cpp>
+    $<$<NOT:$<OR:$<BOOL:${IOS}>,$<BOOL:${KRKR_SWITCH}>>>:${ENVIRON_PATH}/XP3ArchiveRepack.cpp>
 
     $<$<BOOL:${ANDROID}>:${ENVIRON_PATH}/android/AndroidUtils.cpp>
     $<$<BOOL:${ANDROID}>:${ENVIRON_PATH}/android/KrkrJniHelper.cpp>
