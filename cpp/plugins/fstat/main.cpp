@@ -255,6 +255,7 @@ class StoragesFstat {
     // Whether it has made one. create_directories() says no when the name ends with a slash, though the folder is there then.
     static bool makeDirectories(const std::string &name) {
         std::error_code error;
+        if(!TVPMayWrite(name)) return false;
         const bool before = fs::is_directory(name, error);
         fs::create_directories(name, error);
         return !before && fs::is_directory(name, error);

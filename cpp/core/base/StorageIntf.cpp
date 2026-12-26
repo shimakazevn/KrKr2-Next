@@ -1387,6 +1387,8 @@ static tTJSBinaryStream *_TVPCreateStream(const ttstr &__name,
             ttstr in_arc_name(sharp_pos + 1);
             tTVPArchive::NormalizeInArchiveStorageName(in_arc_name);
             stream = arc->CreateStream(in_arc_name);
+            if(!stream) // damaged; nobody looks whether there is one
+                TVPThrowExceptionMessage(TVPCannotOpenStorage, _name);
         } catch(...) {
             arc->Release();
             if(access >= 1)

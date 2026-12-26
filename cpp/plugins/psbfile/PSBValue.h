@@ -200,61 +200,37 @@ namespace PSB {
         }
     };
 
+    // Whole numbers without sign: how many there are (n bytes), how long each is, then all of them. Nothing is made before it is clear that they are there.
+    inline void readNumbers(int n, TJS::tTJSBinaryStream *stream, std::uint8_t &length, std::vector<std::uint32_t> &out) {
+        if(n < 1 || n > 8)
+            throw std::runtime_error("PSBArray bad length type size");
+        const auto little = [](const std::uint8_t *p, int k) {
+            std::uint64_t v = 0;
+            while(k--) v = v << 8 | p[k];
+            return v;
+        };
+        std::uint8_t head[8];
+        stream->ReadBuffer(head, static_cast<tjs_uint>(n));
+        const std::uint64_t count = little(head, n);
+        length = static_cast<std::uint8_t>(stream->ReadI8LE() - static_cast<std::uint8_t>(PSBObjType::NumberN8));
+        out.clear();
+        if(count == 0) return;
+        const std::uint64_t size = stream->GetSize(), at = stream->GetPosition();
+        if(length < 1 || length > 8 || at > size || count > (size - at) / length)
+            throw std::runtime_error("PSBArray is longer than the file");
+        std::vector<std::uint8_t> raw(static_cast<size_t>(count) * length);
+        stream->ReadBuffer(raw.data(), static_cast<tjs_uint>(raw.size()));
+        out.reserve(static_cast<size_t>(count));
+        for(size_t i = 0; i < count; ++i)
+            out.push_back(static_cast<std::uint32_t>(little(raw.data() + i * length, length)));
+    }
+
     struct PSBArray : IPSBValue {
         std::uint8_t entryLength{ 4 };
         std::vector<std::uint32_t> value{};
         explicit PSBArray() = default;
         explicit PSBArray(int n, TJS::tTJSBinaryStream *stream) {
-            if(n < 0 || n > 8) {
-                throw std::runtime_error("PSBArray bad length type size");
-            }
-
-            std::uint64_t count_64 = 0;
-            stream->ReadBuffer(&count_64, n);
-            std::uint32_t count = static_cast<std::uint32_t>(count_64);
-            if(count_64 > INT32_MAX) {
-                throw std::runtime_error("Long array is not supported yet");
-            }
-
-            entryLength = stream->ReadI8LE() -
-                static_cast<std::uint32_t>(PSBObjType::NumberN8);
-            value.reserve(count);
-
-            const auto shouldBeLength = entryLength * static_cast<int>(count);
-            auto buffer = std::make_unique<std::uint8_t[]>(shouldBeLength);
-
-            stream->Read(buffer.get(),
-                         shouldBeLength); // WARN: the actual buffer.Length >=
-                                          // shouldBeLength
-                                          
-            if (entryLength == 1) {
-                for(int i = 0; i < count; i++) {
-                    value.push_back(buffer[i]);
-                }
-            } else if (entryLength == 2) {
-                auto* ptr16 = reinterpret_cast<const std::uint16_t*>(buffer.get());
-                for(int i = 0; i < count; i++) {
-                    value.push_back(ptr16[i]);
-                }
-            } else if (entryLength == 3) {
-                for(int i = 0; i < count; i++) {
-                    const auto* ptr = buffer.get() + i * 3;
-                    value.push_back(ptr[0] | (ptr[1] << 8) | (ptr[2] << 16));
-                }
-            } else if (entryLength == 4) {
-                auto* ptr32 = reinterpret_cast<const std::uint32_t*>(buffer.get());
-                for(int i = 0; i < count; i++) {
-                    value.push_back(ptr32[i]);
-                }
-            } else {
-                for(int i = 0; i < count; i++) {
-                    std::uint32_t result = 0;
-                    for(std::uint8_t j = 0; j < entryLength; ++j) {
-                        result |= buffer.get()[i * entryLength + j] << j * 8;
-                    }
-                    value.push_back(result);
-                }
-            }
+            readNumbers(n, stream, entryLength, value);
         }
 
         [[nodiscard]] tTJSVariant toTJSVal() const override;
@@ -525,36 +501,9 @@ namespace PSB {
 
         static std::vector<std::uint32_t>
         loadIntoList(int n, TJS::tTJSBinaryStream *stream) {
-            if(n < 0 || n > 8) {
-                throw std::runtime_error("Long array is not supported yet");
-            }
-
-            std::uint32_t count{};
-            stream->ReadBuffer(&count, n);
-            if(count > INT32_MAX) {
-                throw std::runtime_error("Long array is not supported yet");
-            }
-
-            const std::uint8_t entryLength = stream->ReadI8LE() -
-                static_cast<std::uint32_t>(PSBObjType::NumberN8);
+            std::uint8_t entryLength = 0;
             std::vector<std::uint32_t> list;
-            list.reserve(count);
-
-            const auto shouldBeLength = entryLength * static_cast<int>(count);
-            const auto buffer =
-                std::make_unique<std::uint8_t[]>(shouldBeLength);
-
-            stream->Read(buffer.get(),
-                         shouldBeLength); // WARN: the actual buffer.Length >=
-                                          // shouldBeLength
-            for(int i = 0; i < count; i++) {
-                std::uint32_t result = 0;
-                for(std::uint8_t j = 0; j < entryLength; ++j) {
-                    result |= buffer.get()[i * entryLength + j] << j * 8;
-                }
-                list.push_back(result);
-            }
-
+            readNumbers(n, stream, entryLength, list);
             return list;
         }
 
@@ -564,7 +513,10 @@ namespace PSB {
             return nullptr;
         }
 
-        [[nodiscard]] V get(int index) const { return vec()[index]; }
+        [[nodiscard]] V get(int index) const {
+            const Vec &all = vec();
+            return index >= 0 && static_cast<size_t>(index) < all.size() ? all[index] : nullptr;
+        }
 
         Vec &vec() const {
             if(_source) {

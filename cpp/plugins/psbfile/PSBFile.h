@@ -40,6 +40,7 @@ namespace PSB {
          * file type: *.PIMG
          * @param filePath
          */
+        // False for a file that is damaged; it never throws
         bool loadPSBFile(const ttstr &filePath);
         /**
          * Load a string based on index, lift stream Position
@@ -103,6 +104,15 @@ namespace PSB {
         }
 
     private:
+        bool load(const ttstr &filePath);
+        // What a damaged file can not go beyond: lists in each other, values that are used many times over, bytes of all names and of all resources together
+        static constexpr int kDeepest = 256;
+        static constexpr size_t kMostNames = size_t{ 16 } << 20;
+        int _depth = 0;
+        std::uint64_t _values = 0;
+        std::unordered_map<std::uint32_t, std::shared_ptr<PSBResource>> _known[2]; // by index, the extra ones apart
+        std::shared_ptr<IPSBValue> unpackValue(TJS::tTJSBinaryStream *stream, bool lazyLoad);
+        void readResource(PSBResource &res, TJS::tTJSBinaryStream *stream, const PSBArray &offsets, const PSBArray &lengths, std::uint32_t data) const;
         class LazyParser;
         // set only in the parser behind lazily built containers
         std::weak_ptr<PSBLazySource> _lazySource{};

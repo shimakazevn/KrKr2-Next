@@ -12128,9 +12128,13 @@ TVP_GL_FUNC_DECL(void, TVPTLG6DecodeGolombValuesForFirst_c,
             bit_pos &= 7;
 
             bit_count--;
+            if(bit_count > 24) /* damaged: no run is that long */
+                bit_count = 24;
             count = 1 << bit_count;
             count +=
                 ((TVP_TLG6_FETCH_32BITS(bit_pool) >> (bit_pos)) & (count - 1));
+            if(count > (limit - pixelbuf + 3) / 4) /* nor longer than what is left */
+                count = (int)((limit - pixelbuf + 3) / 4);
 
             bit_pos += bit_count;
             bit_pool += bit_pos >> 3;
@@ -12153,6 +12157,8 @@ TVP_GL_FUNC_DECL(void, TVPTLG6DecodeGolombValuesForFirst_c,
             /* fill distination with glomb code */
 
             do {
+                if(a >= TVP_TLG6_GOLOMB_N_COUNT * 2 * 128) /* only when damaged */
+                    a = TVP_TLG6_GOLOMB_N_COUNT * 2 * 128 - 1;
                 int k = TVPTLG6GolombBitLengthTable[a][n], v, sign;
 
                 tjs_uint32 t = TVP_TLG6_FETCH_32BITS(bit_pool) >> bit_pos;
@@ -12248,9 +12254,13 @@ TVP_GL_FUNC_DECL(void, TVPTLG6DecodeGolombValues_c,
             bit_pos &= 7;
 
             bit_count--;
+            if(bit_count > 24) /* damaged: no run is that long */
+                bit_count = 24;
             count = 1 << bit_count;
             count +=
                 ((TVP_TLG6_FETCH_32BITS(bit_pool) >> (bit_pos)) & (count - 1));
+            if(count > (limit - pixelbuf + 3) / 4) /* nor longer than what is left */
+                count = (int)((limit - pixelbuf + 3) / 4);
 
             bit_pos += bit_count;
             bit_pool += bit_pos >> 3;
@@ -12273,6 +12283,8 @@ TVP_GL_FUNC_DECL(void, TVPTLG6DecodeGolombValues_c,
             /* fill distination with glomb code */
 
             do {
+                if(a >= TVP_TLG6_GOLOMB_N_COUNT * 2 * 128) /* only when damaged */
+                    a = TVP_TLG6_GOLOMB_N_COUNT * 2 * 128 - 1;
                 int k = TVPTLG6GolombBitLengthTable[a][n], v, sign;
 
                 tjs_uint32 t = TVP_TLG6_FETCH_32BITS(bit_pool) >> bit_pos;

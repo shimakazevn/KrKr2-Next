@@ -2,6 +2,7 @@
 #include "StorageIntf.h"
 #include "UtilStreams.h"
 #include <algorithm>
+#include <memory>
 
 #ifndef NOUNCRYPT
 #define NOUNCRYPT
@@ -2113,12 +2114,19 @@ tTJSBinaryStream *ZipArchive::CreateStreamByIndex(tjs_uint idx) {
     } else {
         if(unzOpenCurrentFile(uf) != UNZ_OK)
             return nullptr;
-        tTVPMemoryStream *mem = new tTVPMemoryStream();
+        // deflate makes at most 1032 bytes of one
+        if(file_info.uncompressed_size > 0x7FFFFFFF || file_info.uncompressed_size / 1032 > file_info.compressed_size || file_info.compressed_size > _st->GetSize()) {
+            unzCloseCurrentFile(uf);
+            return nullptr;
+        }
+        auto mem = std::make_unique<tTVPMemoryStream>();
         mem->SetSize(file_info.uncompressed_size);
-        unzReadCurrentFile(uf, mem->GetInternalBuffer(),
+        const int got = unzReadCurrentFile(uf, mem->GetInternalBuffer(),
                            file_info.uncompressed_size);
         unzCloseCurrentFile(uf);
-        return mem;
+        if(got < 0 || static_cast<uLong>(got) != file_info.uncompressed_size) // the rest would be whatever the memory held before
+            return nullptr;
+        return mem.release();
     }
 }
 

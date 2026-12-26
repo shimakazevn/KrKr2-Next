@@ -113,6 +113,10 @@ static bool TryDecodeJpeg(const unsigned char *data, size_t size,
     }
     outW = w;
     outH = h;
+    if (w < 1 || h < 1 || (size_t)w * h > 0x6000000) {
+        tjDestroy(dec);
+        return false;
+    }
     outBuf.resize((size_t)w * h * numComponents);
     int ret = tjDecompress2(dec, const_cast<unsigned char *>(data),
                             (unsigned long)size, outBuf.data(), w,
@@ -178,6 +182,9 @@ void TVPLoadAMV(void *formatdata, void *callbackdata,
     int imgH = hdr.height;
     if (imgW <= 0 || imgH <= 0)
         TVPThrowExceptionMessage(TJS_W("AMV: invalid dimensions"));
+    TVPCheckPictureSize(imgW, imgH);
+    if (hdr.qt_size_plus_hdr < sizeof(AMVHeader) || hdr.qt_size_plus_hdr > src->GetSize())
+        TVPThrowExceptionMessage(TJS_W("AMV: invalid header size"));
 
     bool isZlibMode = (hdr.alpha_decode_attr == 2);
     size_t qtSize = hdr.qt_size_plus_hdr - sizeof(AMVHeader);
@@ -239,6 +246,8 @@ void TVPLoadAMV(void *formatdata, void *callbackdata,
         TVPThrowExceptionMessage(TJS_W("AMV: frame data too small"));
 
     size_t payloadLen = sizeOfFrame - extraHdr;
+    if (payloadLen > src->GetSize() - src->GetPosition())
+        TVPThrowExceptionMessage(TJS_W("AMV: frame data too small"));
 
     // --- Read frame payload (only the first frame) ---
     std::vector<unsigned char> payload(payloadLen);
@@ -246,7 +255,7 @@ void TVPLoadAMV(void *formatdata, void *callbackdata,
     const unsigned char *payloadStart = payload.data();
 
     // --- Decode ---
-    std::vector<tjs_uint32> rgba(imgW * imgH, 0);
+    std::vector<tjs_uint32> rgba((size_t)imgW * imgH, 0);
 
     if (isZlibMode) {
         if (rgbBufSize > payloadLen)
@@ -254,6 +263,7 @@ void TVPLoadAMV(void *formatdata, void *callbackdata,
 
         int colorW = alphaW > 0 ? alphaW : imgW;
         int colorH = alphaH > 0 ? alphaH : imgH;
+        TVPCheckPictureSize(colorW, colorH);
 
         if (rgbBufSize > 0) {
             unsigned long destLen =

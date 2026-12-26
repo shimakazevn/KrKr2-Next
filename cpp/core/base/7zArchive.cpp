@@ -4,6 +4,8 @@
 
 #if !defined(TVP_NO_7ZIP)
 #include <algorithm>
+#include <memory>
+#include <mutex>
 
 extern "C" {
 #include <7zip/C/7z.h>
@@ -94,7 +96,10 @@ public:
 
     ttstr GetName(tjs_uint idx) override { return filelist[idx].first; }
 
+    std::mutex _reading; // one place in the archive for all threads that read of it
+
     tTJSBinaryStream *CreateStreamByIndex(tjs_uint idx) override {
+        const std::lock_guard<std::mutex> lock(_reading);
         tjs_uint fileIndex = filelist[idx].second;
         UInt64 fileSize = SzArEx_GetFileSize(&db, fileIndex);
         if(fileSize <= 0)
@@ -126,23 +131,22 @@ public:
             }
         }
 
-        UInt32 blockIndex;
+        UInt32 blockIndex = (UInt32)-1;
         Byte *outBuffer = nullptr;
-        size_t outBufferSize;
-        size_t offset, outSizeProcessed;
-        SRes res = SzArEx_Extract(&db, &lookStream.vt, fileIndex, &blockIndex,
+        size_t outBufferSize = 0;
+        size_t offset = 0, outSizeProcessed = 0;
+        const SRes res = SzAr_GetFolderUnpackSize(p, folderIndex) > 0x7FFFFFFF ? SZ_ERROR_MEM : SzArEx_Extract(&db, &lookStream.vt, fileIndex, &blockIndex,
                                   &outBuffer, &outBufferSize, &offset,
                                   &outSizeProcessed, &allocImp, &allocImp);
-        tTVPMemoryStream *mem;
-        if(offset == 0 && fileSize <= outBufferSize) {
-            mem = new tTVPMemoryStream(outBuffer, outBufferSize);
-        } else {
-            Byte *buf = new Byte[fileSize];
-            memcpy(buf, outBuffer, fileSize);
-            mem = new tTVPMemoryStream(buf, fileSize);
-            delete outBuffer;
+        std::unique_ptr<tTVPMemoryStream> mem;
+        // Several files lie in one block: this one begins at offset
+        if(res == SZ_OK && outBuffer && offset <= outBufferSize && outSizeProcessed <= outBufferSize - offset) {
+            mem = std::make_unique<tTVPMemoryStream>();
+            mem->SetSize(static_cast<tjs_uint>(outSizeProcessed));
+            memcpy(mem->GetInternalBuffer(), outBuffer + offset, outSizeProcessed);
         }
-        return mem;
+        if(outBuffer) ISzAlloc_Free(&allocImp, outBuffer);
+        return mem.release();
     }
 
     bool Open(bool normalizeFileName) {

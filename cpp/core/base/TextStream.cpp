@@ -189,8 +189,11 @@ public:
                 memcpy(&uncompressed, ptr, 8);
                 ptr += 8;
 
-                std::vector<std::uint8_t> compBuf(compressed);
-                memcpy(compBuf.data(), ptr, compressed);
+                // what the file says of itself, held against what is there; zlib makes at most 1032 bytes of one
+                const std::uint64_t left = size - static_cast<size_t>(ptr - raw.data());
+                if(compressed > left || uncompressed / 1032 > compressed || uncompressed % 2)
+                    TVPThrowExceptionMessage(TVPUnsupportedCipherMode, name);
+                std::vector<std::uint8_t> compBuf(ptr, ptr + compressed);
 
                 std::vector<std::uint8_t> uncompBuf(uncompressed);
                 auto destLen = static_cast<unsigned long>(uncompressed);
@@ -392,7 +395,7 @@ public:
         }
     }
 
-    ~tTVPTextWriteStream() override {
+    ~tTVPTextWriteStream() noexcept(false) override {
         if(_cryptMode == 2) {
 
             if(!_compressionFailed) {
@@ -428,6 +431,7 @@ public:
                 deflateEnd(_zStream.get());
             }
         }
+        delete _stream.release(); // here, for a unique_ptr lets no error through
     }
 
     void WriteI64LE(tjs_uint64 v) {

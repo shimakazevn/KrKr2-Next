@@ -69,6 +69,7 @@ public:
                 // delete _instr;
                 return false;
             }
+            if(archiveSize < sizeof(tar_header)) return false;
             _instr->SetPosition(0);
             while(_instr->GetPosition() <= archiveSize - sizeof(tar_header)) {
                 if(_instr->Read(&tar_header, sizeof(tar_header)) !=
@@ -80,6 +81,8 @@ public:
                 if(tar_header.dbuf.typeflag ==
                    LONGLINK) { // tar_header.dbuf.name ==
                                // "././@LongLink"
+                    if(original_size > 65536) // no name of a file
+                        break;
                     unsigned int readsize =
                         (original_size + (TBLOCK - 1)) & ~(TBLOCK - 1);
                     filename.resize(readsize + 1); // TODO:size lost
@@ -106,6 +109,8 @@ public:
                     NormalizeInArchiveStorageName(item.filename);
                 item.size = original_size;
                 item.offset = _instr->GetPosition();
+                if(original_size > archiveSize - std::min<tjs_uint64>(archiveSize, item.offset))
+                    break; // cut off
                 filelist.emplace_back(item);
                 tjs_uint64 readsize =
                     (original_size + (TBLOCK - 1)) & ~(TBLOCK - 1);

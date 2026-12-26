@@ -1719,10 +1719,11 @@ namespace ETCPacker {
                 DecodeBlock(*src++, l);
             }
 
-            l[0] += dpitch * 3;
-            l[1] += dpitch * 3;
-            l[2] += dpitch * 3;
-            l[3] += dpitch * 3;
+            // dpitch is in bytes, and these are pixels
+            l[0] += dpitch / 4 * 3;
+            l[1] += dpitch / 4 * 3;
+            l[2] += dpitch / 4 * 3;
+            l[3] += dpitch / 4 * 3;
         }
         if(h & 3) {
             h &= 3;
@@ -1763,10 +1764,11 @@ namespace ETCPacker {
                 DecodeAlphaBlock(a, la);
             }
 
-            l[0] += dpitch * 3;
-            l[1] += dpitch * 3;
-            l[2] += dpitch * 3;
-            l[3] += dpitch * 3;
+            // dpitch is in bytes, and these are pixels
+            l[0] += dpitch / 4 * 3;
+            l[1] += dpitch / 4 * 3;
+            l[2] += dpitch / 4 * 3;
+            l[3] += dpitch / 4 * 3;
             la[0] += dpitch * 3;
             la[1] += dpitch * 3;
             la[2] += dpitch * 3;

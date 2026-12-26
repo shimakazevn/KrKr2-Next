@@ -4,24 +4,44 @@
 #include "Platform.h"
 #include "UtilStreams.h"
 #include "LocaleConfigManager.h"
+#include "WholeFile.h"
+#include <vector>
+#if defined(__APPLE__)
+#include <TargetConditionals.h>
+#endif
 
 bool TVPWriteDataToFile(const ttstr &filepath, const void *data,
                         unsigned int len);
 class XMLMemPrinter : public tinyxml2::XMLPrinter {
-    tTVPMemoryStream _stream;
+    tTVPMemoryStream _stream; // in the memory: nothing to go wrong at its end
     char _buffer[4096];
 
 public:
+    ~XMLMemPrinter() noexcept override {}
     virtual void Print(const char *format, ...) {
         va_list param;
         va_start(param, format);
-        int n = vsnprintf(_buffer, 4096, format, param);
+        va_list again;
+        va_copy(again, param);
+        const int n = vsnprintf(_buffer, sizeof(_buffer), format, param);
+        if(n >= static_cast<int>(sizeof(_buffer))) { // it says how long it would have been
+            std::vector<char> large(static_cast<size_t>(n) + 1);
+            vsnprintf(large.data(), large.size(), format, again);
+            _stream.Write(large.data(), n);
+        } else if(n > 0) {
+            _stream.Write(_buffer, n);
+        }
+        va_end(again);
         va_end(param);
-        _stream.Write(_buffer, n);
     }
     void SaveFile(const std::string &path) {
+#if defined(KRKR_SWITCH) || (defined(__linux__) && !defined(__ANDROID__)) || (defined(__APPLE__) && !TARGET_OS_IPHONE)
+        // What the app itself keeps lies outside of the folder that a game may write to (DataFolder.h)
+        if(!WriteWholeFile(path, _stream.GetInternalBuffer(), _stream.GetSize())) {
+#else
         if(!TVPWriteDataToFile(path, _stream.GetInternalBuffer(),
                                _stream.GetSize())) {
+#endif
             TVPShowSimpleMessageBox(LocaleConfigManager::GetInstance()->GetText(
                                         "cannot_create_preference"),
                                     LocaleConfigManager::GetInstance()->GetText(

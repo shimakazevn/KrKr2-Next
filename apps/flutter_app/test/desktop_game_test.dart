@@ -69,6 +69,17 @@ void main() {
     expect(<Object>[game.open, game.data, game.layers], <Object>['/g/data.xp3', '/app/games/1', <String>['emote4k', 'base']]);
   });
 
+  test('a folder whose name holds the end of a line is not started from', () async {
+    final FakeEngine engine = FakeEngine(<Map<String, dynamic>>[layer('base')]);
+    for (final String bad in <String>['/g\n/evil', '/g\r', '/g\u0000']) {
+      await expectLater(
+        DesktopGame.prepare(engine, base: bad, appFolder: '/app', large: true, agree: (UnknownPatch _) async => true),
+        throwsA(isA<DesktopGameError>().having((DesktopGameError e) => e.reason, 'reason', 'folder')),
+      );
+    }
+    expect(engine.asked, isEmpty);
+  });
+
   test('the switch for the 4K patch goes to the engine', () async {
     final FakeEngine engine = FakeEngine(<Map<String, dynamic>>[layer('base')]);
     await start(engine, large: false);

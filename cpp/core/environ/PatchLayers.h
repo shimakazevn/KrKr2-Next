@@ -587,7 +587,8 @@ namespace patches {
             const fs::path to = at(stateFile()), part = at(stateFile() + ".new");
             {
                 std::ofstream f(part, std::ios::binary | std::ios::trunc);
-                for(const auto &[k, v] : _state) if(!v.empty()) f << k << '=' << v << '\n';
+                // A path can hold the end of a line, and what follows would be read as a line of this file
+                for(const auto &[k, v] : _state) if(!v.empty() && v.find_first_of("\r\n") == std::string::npos) f << k << '=' << v << '\n';
                 f.flush();
                 if(!f) return false;
             }
@@ -623,6 +624,7 @@ namespace patches {
             if(e) { d.error = "folder"; return d; }
             const fs::path from = fs::canonical(at(base), e);
             if(e) { d.error = "missing"; return d; }
+            for(const std::string &p : { name(all), name(from) }) if(std::any_of(p.begin(), p.end(), [](unsigned char c) { return c < 0x20; })) { d.error = "folder"; return d; }
             Store::Archive first;
             if(fs::is_directory(from, e) || DataFolder::lower(from.extension().u8string()) == ".xp3") {
                 const bool folder = fs::is_directory(from, e);
@@ -720,7 +722,7 @@ namespace patches {
             } else if(command == "console") { // data file, folder on the card, version of the app
                 _desktop = Desktop::console(arg(0), arg(1));
                 if(_desktop.error.empty()) {
-                    Store::Places p{ _desktop.game, _desktop.data + "/cache/patches", { _desktop.data }, _desktop.data + "/cache", _desktop.container, _desktop.packagedAt, _desktop.packagedSize, static_cast<int64_t>(num(2)) };
+                    Store::Places p{ _desktop.game, _desktop.data + "/state", { _desktop.data }, _desktop.data + "/cache", _desktop.container, _desktop.packagedAt, _desktop.packagedSize, static_cast<int64_t>(num(2)) };
                     p.trusted = true, p.layers = _desktop.data + "/layers";
                     _store.open(p), _open = true;
                 }

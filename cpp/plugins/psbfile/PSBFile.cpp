@@ -40,29 +40,41 @@ namespace PSB {
 
         _root.reset();
         _structure.reset();
+        _depth = 0, _values = 0;
+        for(auto &k : _known) k.clear();
         _header = PSBHeader{};
         _type = PSBType::PSB;
     }
 
     void PSBFile::loadKeys(TJS::tTJSBinaryStream *stream) {
         const size_t len = nameIndexes.value.size();
+        std::uint64_t all = 0;
         names.reserve(len);
         for(int i = 0; i < len; i++) {
-            stream->SetPosition(_header.offsetNames + nameIndexes[i]);
+            stream->SetPosition(static_cast<std::uint64_t>(_header.offsetNames) + nameIndexes[i]);
             names.push_back(PSB::Extension::readStringZeroTrim(stream));
+            if((all += stream->GetPosition() - _header.offsetNames - nameIndexes[i]) > kMostNames)
+                throw std::runtime_error("names of a PSB file lie on each other");
         }
     }
 
     void PSBFile::loadNames() {
         const size_t len = nameIndexes.value.size();
+        size_t all = 0;
         names.reserve(len);
         for(int i = 0; i < len; i++) {
             std::string codepoints;
+            const auto of = [](const PSBArray &a, std::uint32_t k) {
+                if(k >= a.value.size()) throw std::runtime_error("a name of a PSB file leads out of its table");
+                return a.value[k];
+            };
             const auto index = nameIndexes[i];
-            auto chr = namesData[index];
+            auto chr = of(namesData, index);
             while(chr != u'\0') {
-                const auto code = namesData[chr];
-                const auto d = charset[code];
+                if(codepoints.size() > namesData.value.size() || ++all > kMostNames)
+                    throw std::runtime_error("a name of a PSB file leads in a circle");
+                const auto code = of(namesData, chr);
+                const auto d = of(charset, code);
                 const auto realChr = chr - d;
                 codepoints.push_back(realChr);
 
@@ -86,11 +98,13 @@ namespace PSB {
             return;
         }
 
-        stream->SetPosition(_header.offsetStringsData +
-                            stringOffsets[static_cast<int>(idx)]);
+        if(idx >= stringOffsets.value.size())
+            throw std::runtime_error("a text of a PSB file that is not there");
+        stream->SetPosition(static_cast<std::uint64_t>(_header.offsetStringsData) + stringOffsets.value[idx]);
         auto strValue = PSB::Extension::readStringZeroTrim(stream);
 
         str->value = strValue;
+        _values += strValue.size() / 16; // long texts that lie on each other
         
         // Save to vector and map cache
         _stringSearchCache[idx] = strings.size();
@@ -203,7 +217,9 @@ namespace PSB {
             stream->SetPosition(pos + offset);
             PSBNumber nameIdx(static_cast<PSBObjType>(stream->ReadI8LE()),
                               stream);
-            auto name = PSBFile::names[static_cast<int>(nameIdx)];
+            const auto nameAt = static_cast<std::uint32_t>(static_cast<int>(nameIdx));
+            if(nameAt >= PSBFile::names.size()) throw std::runtime_error("a name of a PSB file that is not there");
+            auto name = PSBFile::names[nameAt];
             auto obj = unpack(stream, lazyLoad);
             if(obj != nullptr) {
                 if(auto *c = dynamic_cast<IPSBChild *>(obj.get())) {
@@ -235,7 +251,11 @@ namespace PSB {
             _parser._header = file._header;
             _parser.names = file.names;
             _parser.stringOffsets = file.stringOffsets;
+            _parser.chunkLengths = file.chunkLengths;
+            _parser.extraChunkLengths = file.extraChunkLengths;
         }
+
+        ~LazyParser() noexcept override {} // the stream lies in the memory: nothing to go wrong
 
         static std::shared_ptr<IPSBValue>
         root(const std::shared_ptr<LazyParser> &self) {
@@ -264,6 +284,8 @@ namespace PSB {
                 f();
             } catch(const std::exception &e) {
                 LOGGER->error("Bad PSB data at position {}: {}", pos, e.what());
+            } catch(const eTJS &e) {
+                LOGGER->error("Bad PSB data at position {}: {}", pos, e.GetMessage().AsStdString());
             }
         }
 
@@ -273,6 +295,19 @@ namespace PSB {
 
     std::shared_ptr<PSB::IPSBValue>
     PSBFile::unpack(TJS::tTJSBinaryStream *stream, bool lazyLoad) {
+        struct Deeper {
+            int &depth;
+            explicit Deeper(int &d) : depth(d) { ++depth; }
+            ~Deeper() { --depth; }
+        } const deeper(_depth);
+        // Lists can share what is in them. A few of them in each other are 2^n values then, though the file is small.
+        if(_depth > kDeepest || ++_values > stream->GetSize() * 8 + 65536)
+            throw std::runtime_error("lists of a PSB file lie too deep in each other");
+        return unpackValue(stream, lazyLoad);
+    }
+
+    std::shared_ptr<PSB::IPSBValue>
+    PSBFile::unpackValue(TJS::tTJSBinaryStream *stream, bool lazyLoad) {
 
         auto typeByte = stream->ReadI8LE();
 
@@ -353,19 +388,12 @@ namespace PSB {
                         1,
                     stream);
                 res->isExtra = isExtra;
-                const auto foundRes =
-                    std::find_if(resList.begin(), resList.end(),
-                                 [&res](const std::shared_ptr<PSBResource> &r) {
-                                     return r->index == res->index;
-                                 });
-
-                if(foundRes == resList.end()) {
-                    resList.push_back(res);
-                } else {
-                    res = *foundRes;
-                }
-
-                return res;
+                if(res->index.value_or(0) >= (isExtra ? extraChunkLengths : chunkLengths).value.size())
+                    throw std::runtime_error("a resource of a PSB file that is not there");
+                auto &known = _known[isExtra][*res->index];
+                if(!known)
+                    resList.push_back(known = res);
+                return known;
             }
             case PSB::PSBObjType::List:
                 if(auto source = _lazySource.lock()) {
@@ -416,7 +444,21 @@ namespace PSB {
         TJS::tTJSBinaryStream *_loading;
     };
 
-    bool PSBFile::loadPSBFile(const ttstr &_filePath) {
+    bool PSBFile::loadPSBFile(const ttstr &filePath) {
+        std::string why;
+        try {
+            return load(filePath);
+        } catch(const std::exception &e) {
+            why = e.what();
+        } catch(const eTJS &e) {
+            why = e.GetMessage().AsStdString();
+        }
+        LOGGER->warn("damaged PSB file: {} ({})", why, filePath.AsStdString());
+        resetState();
+        return false;
+    }
+
+    bool PSBFile::load(const ttstr &_filePath) {
         ttstr filePath = _filePath;
         if(filePath.StartsWith(TJS_W("lzfs://./"))) {
             filePath = ttstr(filePath.c_str() + 9);
@@ -429,15 +471,14 @@ namespace PSB {
 #endif
         LOGGER->debug("load psb file: {}", filePath.AsStdString());
         resetState();
-        auto *s = TVPCreateStream(filePath);
+        const std::unique_ptr<TJS::tTJSBinaryStream> held(TVPCreateStream(filePath));
+        auto *s = held.get();
         if(!s)
             return false;
 
         size_t readSize = s->GetSize();
-        if(readSize < 9) {
-            delete s;
+        if(readSize < 9 || readSize > 0x7FFFFFFF)
             return false;
-        }
 
         // The resources of a model; its bytes come when they are wanted.
         const auto keep = [&](PSB::Container::Model &model) {
@@ -479,17 +520,14 @@ namespace PSB {
                 const auto source = std::make_shared<StorageSource>(filePath, readSize, s);
                 const bool done = readInParts(source);
                 source->loaded();
-                if(done) {
-                    delete s;
+                if(done)
                     return true;
-                }
             }
             s->SetPosition(0);
         }
 
         PSB::Container::Bytes file(readSize);
-        s->Read(file.data(), static_cast<tjs_uint>(readSize));
-        delete s;
+        s->ReadBuffer(file.data(), static_cast<tjs_uint>(readSize));
 
         const auto unpackStart = std::chrono::steady_clock::now();
         const auto refuse = [&](const char *why) {
@@ -596,6 +634,7 @@ namespace PSB {
             uint32_t uncompressedSize;
             memcpy(&uncompressedSize, fileData + 4, 4);
             psbSize = uncompressedSize;
+            if(psbSize / 1032 > readSize) return refuse("packed PSB says more than zlib can make of it");
         } else {
             psbSize = readSize;
         }
@@ -964,6 +1003,11 @@ namespace PSB {
         if(!obj) {
             LOGGER->error("Can not parse objects");
         }
+        std::uint64_t bytes = 0;
+        for(const auto *a : { &chunkLengths, &extraChunkLengths })
+            for(const auto n : a->value) bytes += n;
+        if(bytes / 16 > stream.GetSize()) // many that are all the same big one
+            throw std::runtime_error("resources of a PSB file lie on each other");
 
         _root = std::move(obj);
         // Load Resource
@@ -981,34 +1025,27 @@ namespace PSB {
         return true;
     }
 
+    void PSBFile::readResource(PSBResource &res, TJS::tTJSBinaryStream *stream, const PSBArray &offsets, const PSBArray &lengths, std::uint32_t data) const {
+        const size_t index = res.index.value_or(UINT32_MAX);
+        if(index >= offsets.value.size() || index >= lengths.value.size())
+            throw std::runtime_error("Resource Index invalid");
+        const std::uint64_t at = static_cast<std::uint64_t>(data) + offsets.value[index], length = lengths.value[index], size = stream->GetSize();
+        if(at > size || length > size - at)
+            throw std::runtime_error("a resource of a PSB file lies outside of it");
+        stream->SetPosition(at);
+        std::vector<std::uint8_t> tmp(static_cast<size_t>(length));
+        stream->ReadBuffer(tmp.data(), static_cast<tjs_uint>(length));
+        res.data = std::move(tmp);
+    }
+
     void PSBFile::loadResource(PSBResource &res,
                                TJS::tTJSBinaryStream *stream) const {
-        if(!res.index.has_value()) {
-            throw std::runtime_error("Resource Index invalid");
-        }
-
-        auto index = static_cast<int>(res.index.value());
-        auto offset = chunkOffsets[index];
-        auto length = chunkLengths[index];
-        stream->SetPosition(_header.offsetChunkData + offset);
-        std::vector<std::uint8_t> tmp(length);
-        stream->ReadBuffer(tmp.data(), length);
-        res.data = std::move(tmp);
+        readResource(res, stream, chunkOffsets, chunkLengths, _header.offsetChunkData);
     }
 
     void PSBFile::loadExtraResource(PSBResource &res,
                                     TJS::tTJSBinaryStream *stream) const {
-        if(!res.index.has_value()) {
-            throw std::runtime_error("Extra Resource Index invalid");
-        }
-
-        auto index = static_cast<int>(res.index.value());
-        auto offset = extraChunkOffsets[index];
-        auto length = extraChunkLengths[index];
-        stream->SetPosition(_header.offsetExtraChunkData + offset);
-        std::vector<std::uint8_t> tmp(length);
-        stream->ReadBuffer(tmp.data(), length);
-        res.data = std::move(tmp);
+        readResource(res, stream, extraChunkOffsets, extraChunkLengths, _header.offsetExtraChunkData);
     }
 
     void PSBFile::afterLoad() {
@@ -1030,6 +1067,6 @@ namespace PSB {
                       return r1->index.value_or(intMax) <
                           r2->index.value_or(intMax);
                   });
-        inferType();
+        if(getObjects()) inferType(); // a file can be just a list or a number
     }
 } // namespace PSB

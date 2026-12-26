@@ -40,6 +40,10 @@ class DesktopGame {
     required bool large,
     required Future<bool> Function(UnknownPatch) agree,
   }) async {
+    // The parts of a command are lines: a folder whose name holds the end of one would be read as several of them.
+    if (<String>[base, appFolder].any((String p) => p.contains(RegExp(r'[\x00-\x1f]')))) {
+      throw const DesktopGameError('folder');
+    }
     final Map<String, dynamic> answer = await _ask(
       bridge,
       'desktop',

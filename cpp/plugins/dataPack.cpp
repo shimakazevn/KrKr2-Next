@@ -238,6 +238,7 @@ struct dataPackStorages {
         std::unique_ptr<tTJSBinaryStream> stream(TVPCreateStream(ttstr(*param[0]), TJS_BS_WRITE));
         if(octet && octet->GetLength() > 0)
             stream->WriteBuffer(octet->GetData(), octet->GetLength());
+        delete stream.release(); // written now; a unique_ptr would let no error through
         return TJS_S_OK;
     }
 

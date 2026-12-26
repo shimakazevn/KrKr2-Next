@@ -429,7 +429,10 @@ void TVPInternalLoadBMP(void *callbackdata,
         bi.biClrUsed = 1 << bi.biBitCount;
     }
 
+    TVPCheckPictureSize(static_cast<tjs_int>(bi.biWidth), std::abs(static_cast<long long>(static_cast<tjs_int>(bi.biHeight))));
     tjs_uint16 orgbitcount = bi.biBitCount;
+    if(orgbitcount != 1 && orgbitcount != 4 && orgbitcount != 8 && orgbitcount != 15 && orgbitcount != 16 && orgbitcount != 24 && orgbitcount != 32)
+        TVPThrowExceptionMessage(TVPImageLoadError, (const tjs_char *)TVPUnsupportedHeaderVersion);
     if(bi.biBitCount == 1 || bi.biBitCount == 4) {
         bi.biBitCount = 8;
     }
@@ -455,10 +458,12 @@ void TVPInternalLoadBMP(void *callbackdata,
     }
 
     // load palette
-    tjs_uint32 palette[256]; // (msb) argb (lsb)
+    tjs_uint32 palette[256] = {}; // (msb) argb (lsb)
     if(orgbitcount <= 8) {
         if(bi.biClrUsed == 0)
             bi.biClrUsed = 1 << orgbitcount;
+        if(bi.biClrUsed > 256)
+            bi.biClrUsed = 256; // no pixel of 8 bits can name more
         if(bi.biSize == 12) {
             // read OS/2 palette
             for(tjs_uint i = 0; i < bi.biClrUsed; i++) {
@@ -717,6 +722,8 @@ void TVPLoadBMP(void *formatdata, void *callbackdata,
     }
 
     // load palette
+    if(bi.biBitCount <= 8 && bi.biClrUsed > 256)
+        bi.biClrUsed = 256; // no pixel of 8 bits can name more; the pixels are found by bfOffBits
     tjs_int palsize = (bi.biBitCount <= 8)
         ? ((bi.biClrUsed == 0 ? (1 << bi.biBitCount) : bi.biClrUsed) *
            ((bi.biSize == 12) ? 3 : 4))
@@ -1004,9 +1011,15 @@ struct tTVPLoadGraphicData {
     std::vector<tTVPGraphicMetaInfoPair> *MetaInfo;
 };
 //---------------------------------------------------------------------------
+void TVPCheckPictureSize(long long width, long long height) {
+    if(width < 1 || height < 1 || width > 65535 || height > 65535 || width * height > 0x6000000)
+        TVPThrowExceptionMessage(TVPImageLoadError, TJS_W("this is no size of a picture"));
+}
+
 static int TVPLoadGraphic_SizeCallback(void *callbackdata, tjs_uint w,
                                        tjs_uint h, tTVPGraphicPixelFormat fmt) {
     tTVPLoadGraphicData *data = (tTVPLoadGraphicData *)callbackdata;
+    TVPCheckPictureSize(w, h);
 
     // check size
     data->OrgW = w;

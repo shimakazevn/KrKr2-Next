@@ -18,6 +18,9 @@
 #include "TVPDecodeArena.h"
 
 #include <stdlib.h>
+#include <string.h>
+#include <algorithm>
+#include <cstddef>
 
 static inline void *TLGArenaAlloc(size_t size, int align) {
     if(TVPDecodeArenaActive()) {
@@ -49,6 +52,34 @@ static inline void TLGArenaDealloc(void *ptr) {
                 (in Japanese).
 */
 
+static tjs_uint64 TLGLeft(tTJSBinaryStream *src) {
+    const tjs_uint64 size = src->GetSize(), at = src->GetPosition();
+    return at < size ? size - at : 0;
+}
+// Whether TVPTLG5DecompressSlide() makes at most room bytes of these: the same steps without the bytes. It knows no end of what it writes to.
+static bool TLGSlideFits(const tjs_uint8 *in, tjs_int insize, tjs_int64 room) {
+    const tjs_uint8 *const end = in + insize;
+    while(in < end) {
+        tjs_uint flags = *in++;
+        if(flags == 0) { // eight bytes as they are, or what is left
+            const ptrdiff_t n = std::min<ptrdiff_t>(8, end - in);
+            in += n, room -= n;
+        } else for(int i = 0; i < 8 && in < end; ++i, flags >>= 1) {
+            if(flags & 1) {
+                if(end - in < 2) return false;
+                const int n = (in[1] >> 4) + 3;
+                in += 2, room -= n;
+                if(n == 18) {
+                    if(in >= end) return false;
+                    room -= *in++;
+                }
+            } else ++in, --room;
+        }
+        if(room < 0) return false;
+    }
+    return room >= 0;
+}
+
 //---------------------------------------------------------------------------
 // TLG5 loading handler
 //---------------------------------------------------------------------------
@@ -75,6 +106,11 @@ void TVPLoadTLG5(void *formatdata, void *callbackdata,
         TVPThrowExceptionMessage(TVPTLGLoadError,
                                  (const tjs_char *)TVPUnsupportedColorType);
 
+    TVPCheckPictureSize(width, height);
+    if(blockheight < 1)
+        TVPThrowExceptionMessage(TVPTLGLoadError, (const tjs_char *)TVPInvalidTlgHeaderOrVersion);
+    if(blockheight > height)
+        blockheight = height;
     int blockcount = (int)((height - 1) / blockheight) + 1;
 
     // skip block size section
@@ -87,8 +123,8 @@ void TVPLoadTLG5(void *formatdata, void *callbackdata,
     tjs_uint8 *outbuf[4];
     tjs_uint8 *text = nullptr;
     tjs_int r = 0;
-    for(int i = 0; i < colors; i++)
-        outbuf[i] = nullptr;
+    for(auto &o : outbuf)
+        o = nullptr;
 
     try {
         text = (tjs_uint8 *)TLGArenaAlloc(4096 + 32, 4) + 16;
@@ -96,8 +132,13 @@ void TVPLoadTLG5(void *formatdata, void *callbackdata,
 
         inbuf = (tjs_uint8 *)TLGArenaAlloc(blockheight * width + 10 + 16, 4);
         for(tjs_int i = 0; i < colors; i++)
+        {
             outbuf[i] =
                 (tjs_uint8 *)TLGArenaAlloc(blockheight * width + 10 + 16, 4);
+            if(!outbuf[i] || !inbuf)
+                TVPThrowExceptionMessage(TVPInsufficientMemory);
+            memset(outbuf[i], 0, blockheight * width + 10 + 16); // a block that is too short leaves nothing of others to be seen
+        }
 
         tjs_uint8 *prevline = nullptr;
         for(tjs_int y_blk = 0; y_blk < height; y_blk += blockheight) {
@@ -106,9 +147,13 @@ void TVPLoadTLG5(void *formatdata, void *callbackdata,
                 src->ReadBuffer(mark, 1);
                 tjs_int size;
                 size = src->ReadI32LE();
+                if(size < 0 || size > blockheight * width + 10)
+                    TVPThrowExceptionMessage(TVPTLGLoadError, (const tjs_char *)TVPInvalidTlgHeaderOrVersion);
                 if(mark[0] == 0) {
                     // modified LZSS compressed data
                     src->ReadBuffer(inbuf, size);
+                    if(!TLGSlideFits(inbuf, size, blockheight * width + 10))
+                        TVPThrowExceptionMessage(TVPTLGLoadError, (const tjs_char *)TVPInvalidTlgHeaderOrVersion);
                     r = TVPTLG5DecompressSlide(outbuf[c], inbuf, size, text, r);
                 } else {
                     // raw data
@@ -257,6 +302,7 @@ void TVPLoadTLG6(void *formatdata, void *callbackdata,
     tjs_int max_bit_length;
 
     max_bit_length = src->ReadI32LE();
+    TVPCheckPictureSize(width, height);
 
     // set destination size
     sizecallback(callbackdata, width, height, colors == 3 ? gpfRGB : gpfRGBA);
@@ -278,7 +324,14 @@ void TVPLoadTLG6(void *formatdata, void *callbackdata,
     tjs_uint8 *grayline;
     try {
         // allocate memories
-        bit_pool = (tjs_uint8 *)TLGArenaAlloc(max_bit_length / 8 + 5, 4);
+        // The decoder of the bits stops when it has all pixels and not at the end of the bits. Behind them lie ones: of these it takes some for every pixel.
+        const size_t pool_size = static_cast<size_t>(std::min<tjs_uint64>(static_cast<tjs_uint>(std::max(max_bit_length, 0)) / 8 + 5, TLGLeft(src))),
+                     pool_rest = static_cast<size_t>(width) * TVP_TLG6_H_BLOCK_SIZE * 2 + 64;
+        size_t pool_used = pool_size;
+        bit_pool = (tjs_uint8 *)TLGArenaAlloc(pool_size + pool_rest, 4);
+        if(!bit_pool)
+            TVPThrowExceptionMessage(TVPInsufficientMemory);
+        memset(bit_pool, 0xFF, pool_size + pool_rest);
         pixelbuf = (tjs_uint32 *)TLGArenaAlloc(
             sizeof(tjs_uint32) * width * TVP_TLG6_H_BLOCK_SIZE + 1, 4);
         filter_types =
@@ -304,9 +357,14 @@ void TVPLoadTLG6(void *formatdata, void *callbackdata,
         // TLG5.
         {
             tjs_int inbuf_size = src->ReadI32LE();
+            if(inbuf_size < 0 || static_cast<tjs_uint64>(inbuf_size) > TLGLeft(src))
+                TVPThrowExceptionMessage(TVPTLGLoadError, (const tjs_char *)TVPInvalidTlgHeaderOrVersion);
+            memset(filter_types, 0, x_block_count * y_block_count + 16);
             tjs_uint8 *inbuf = (tjs_uint8 *)TLGArenaAlloc(inbuf_size + 16, 4);
             try {
                 src->ReadBuffer(inbuf, inbuf_size);
+                if(!TLGSlideFits(inbuf, inbuf_size, x_block_count * y_block_count + 16))
+                    TVPThrowExceptionMessage(TVPTLGLoadError, (const tjs_char *)TVPInvalidTlgHeaderOrVersion);
                 TVPTLG5DecompressSlide(filter_types, inbuf, inbuf_size,
                                        LZSS_text, 0);
             } catch(...) {
@@ -340,7 +398,12 @@ void TVPLoadTLG6(void *formatdata, void *callbackdata,
                     byte_length++;
 
                 // read source from input
+                if(static_cast<size_t>(byte_length) > pool_size)
+                    TVPThrowExceptionMessage(TVPTLGLoadError, (const tjs_char *)TVPInvalidTlgHeaderOrVersion);
                 src->ReadBuffer(bit_pool, byte_length);
+                if(static_cast<size_t>(byte_length) < pool_used)
+                    memset(bit_pool + byte_length, 0xFF, pool_used - byte_length);
+                pool_used = byte_length;
 
                 // decode values
                 // two most significant bits of bitlength are
@@ -525,6 +588,8 @@ void TVPLoadTLG(void *formatdata, void *callbackdata,
                 char *name = nullptr;
                 char *value = nullptr;
                 try {
+                    if(chunksize > TLGLeft(src))
+                        TVPThrowExceptionMessage(TVPTLGLoadError, (const tjs_char *)TVPInvalidTlgHeaderOrVersion);
                     tag = new char[chunksize + 1];
                     src->ReadBuffer(tag, chunksize);
                     tag[chunksize] = 0;
@@ -541,6 +606,8 @@ void TVPLoadTLG(void *formatdata, void *callbackdata,
                                     (const tjs_char *)
                                         TVPTlgMalformedTagMissionColonAfterNameLength);
                             tagp++;
+                            if(namelen > static_cast<tjs_uint64>(tagp_lim - tagp))
+                                TVPThrowExceptionMessage(TVPTLGLoadError, (const tjs_char *)TVPInvalidTlgHeaderOrVersion);
                             name = new char[namelen + 1];
                             memcpy(name, tagp, namelen);
                             name[namelen] = '\0';
@@ -560,6 +627,8 @@ void TVPLoadTLG(void *formatdata, void *callbackdata,
                                     (const tjs_char *)
                                         TVPTlgMalformedTagMissionColonAfterVaueLength);
                             tagp++;
+                            if(valuelen > static_cast<tjs_uint64>(std::max<ptrdiff_t>(tagp_lim - tagp, 0)))
+                                TVPThrowExceptionMessage(TVPTLGLoadError, (const tjs_char *)TVPInvalidTlgHeaderOrVersion);
                             value = new char[valuelen + 1];
                             memcpy(value, tagp, valuelen);
                             value[valuelen] = '\0';

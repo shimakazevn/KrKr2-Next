@@ -12,6 +12,9 @@
 #ifndef GraphicsLoaderIntfH
 #define GraphicsLoaderIntfH
 
+// Before memory is taken for a picture whose size a file has told: throws when it is none. 100 million pixels are 400 MB.
+void TVPCheckPictureSize(long long width, long long height);
+
 #include "drawable.h"
 
 class tTVPBaseBitmap;

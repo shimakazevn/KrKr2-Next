@@ -21,6 +21,7 @@
 #include "SysInitImpl.h"
 #include "DataFolder.h"
 #include "GapClock.h"
+#include "WholeFile.h"
 #include "krkr_egl_context.h"
 #include <spdlog/spdlog.h>
 
@@ -105,11 +106,7 @@ bool TVPWriteDataToFile(const ttstr &filepath, const void *data,
                         unsigned int len) {
     if(!TVPMayWrite(filepath.AsStdString()))
         return false;
-    FILE *handle = std::fopen(filepath.AsStdString().c_str(), "wb");
-    if(!handle)
-        return false;
-    const bool written = std::fwrite(data, 1, len, handle) == len;
-    return std::fclose(handle) == 0 && written;
+    return WriteWholeFile(filepath.AsStdString(), data, len);
 }
 
 std::string TVPGetPackageVersionString() { return "switch"; }

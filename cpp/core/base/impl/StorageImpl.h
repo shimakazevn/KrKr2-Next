@@ -54,7 +54,7 @@ public:
     tTVPLocalFileStream(const ttstr &origname, const ttstr &localname,
                         tjs_uint32 flag);
 
-    ~tTVPLocalFileStream() override;
+    ~tTVPLocalFileStream() noexcept(false) override;
 
     tjs_uint64 Seek(tjs_int64 offset, tjs_int whence) override;
 

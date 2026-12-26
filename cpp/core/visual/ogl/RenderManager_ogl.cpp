@@ -4583,15 +4583,16 @@ public:
         }
 
         if(header.width > GetMaxTextureWidth() ||
-           header.height > GetMaxTextureHeight()) {
+           header.height > GetMaxTextureHeight() || header.width == 0 || header.height == 0) {
             return nullptr;
         }
+        const tjs_uint64 filesize = src->GetSize(); // no memory is taken for more than is there
 
         // skip metainfo
         src->SetPosition(src->GetPosition() + header.metadataLength);
 
         // normal texture
-        TVPTextureFormat::e texfmt;
+        TVPTextureFormat::e texfmt = TVPTextureFormat::RGBA;
         GLenum fmt = 0, pixtype = 0;
         tjs_uint pixsize = 0;
         switch((PVR3TexturePixelFormat)header.pixelFormat) {
@@ -4656,6 +4657,8 @@ public:
         if(fmt) {
             tjs_uint pitch = header.width * pixsize;
             pixsize = pitch * header.height;
+            if(static_cast<tjs_uint64>(pitch) * header.height > filesize)
+                return nullptr;
             std::vector<unsigned char> buf;
             buf.resize(pixsize);
             if(src->Read(&buf.front(), pixsize) != pixsize)
@@ -4746,9 +4749,11 @@ public:
             unsigned int blkw = (header.width + eachblkw - 1) / eachblkw;
             unsigned int blkh = (header.height + eachblkh - 1) / eachblkh;
             unsigned int size = blkw * blkh * blksize;
+            if(size > filesize)
+                return nullptr;
             std::vector<unsigned char> buf;
             buf.resize(size);
-            if(src->Read(&buf.front(), pixsize) != pixsize)
+            if(src->Read(&buf.front(), size) != size) // pixsize is 0 here: nothing was read at all
                 return nullptr;
             tTVPOGLTexture2D_static *ret = new tTVPOGLTexture2D_static(
                 texfmt, header.width, header.height, 1, 1);

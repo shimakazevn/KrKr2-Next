@@ -26,7 +26,7 @@ public:
     tTVPStreamHolder(const ttstr &name, tjs_uint32 mode = 0) :
         Stream{ TVPCreateStream(name, mode) } {}
 
-    ~tTVPStreamHolder() { delete Stream; }
+    ~tTVPStreamHolder() noexcept(false) { delete Stream; }
 
     tTJSBinaryStream *operator->() const { return Stream; }
 

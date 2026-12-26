@@ -21,6 +21,7 @@
 
 #include <zlib.h>
 #include <algorithm>
+#include <atomic>
 
 #include "TVPMmapAlloc.h"
 
@@ -320,6 +321,8 @@ bool TVPIsXP3Archive(const ttstr &name) {
 }
 
 //---------------------------------------------------------------------------
+static constexpr tjs_uint64 kMostOfZlib = 1032; // it makes of one byte at most
+
 void tTVPXP3Archive::Init(tTJSBinaryStream *st, tjs_int64 off,
                           bool normalizeName) {
     tjs_uint64 offset = off;
@@ -347,10 +350,17 @@ void tTVPXP3Archive::Init(tTJSBinaryStream *st, tjs_int64 off,
         // read index position and seek
         st->SetPosition(11 + offset);
 
+        // Nothing that the file says of itself is taken for granted: sizes are held against what is there, and against what zlib can make of it at most
+        const tjs_uint64 filesize = st->GetSize();
+        const auto left = [&] { const tjs_uint64 at = st->GetPosition(); return at < filesize ? filesize - at : 0; };
+
         // read all XP3 indices
-        while(true) {
+        for(int indices = 0;; ++indices) {
+            if(indices == 1024) // one that leads back to itself
+                TVPThrowExceptionMessage(TVPReadError);
             if(indexdata)
                 delete[] indexdata;
+            indexdata = nullptr;
 
             tjs_uint64 index_ofs = st->ReadI64LE();
             st->SetPosition(index_ofs + offset);
@@ -367,10 +377,11 @@ void tTVPXP3Archive::Init(tTJSBinaryStream *st, tjs_int64 off,
                 tjs_uint64 r_index_size = st->ReadI64LE();
 
                 if((tjs_uint)compressed_size != compressed_size ||
-                   (tjs_uint)r_index_size != r_index_size)
+                   (tjs_uint)r_index_size != r_index_size ||
+                   compressed_size > left() || r_index_size / kMostOfZlib > compressed_size)
                     TVPThrowExceptionMessage(TVPReadError);
                 // too large to handle, or corrupted
-                index_size = (tjs_int)r_index_size;
+                index_size = (tjs_uint)r_index_size;
                 indexdata = new tjs_uint8[index_size];
                 tjs_uint8 *compressed =
                     new tjs_uint8[(tjs_uint)compressed_size];
@@ -395,7 +406,7 @@ void tTVPXP3Archive::Init(tTJSBinaryStream *st, tjs_int64 off,
                       TVP_XP3_INDEX_ENCODE_RAW) {
                 // uncompressed index
                 tjs_uint64 r_index_size = st->ReadI64LE();
-                if((tjs_uint)r_index_size != r_index_size)
+                if((tjs_uint)r_index_size != r_index_size || r_index_size > left())
                     TVPThrowExceptionMessage(TVPReadError);
                 // too large to handle or corrupted
                 index_size = (tjs_uint)r_index_size;
@@ -418,7 +429,7 @@ void tTVPXP3Archive::Init(tTJSBinaryStream *st, tjs_int64 off,
                 // find 'info' sub-chunk
                 tjs_uint ch_info_start = ch_file_start;
                 tjs_uint ch_info_size = ch_file_size;
-                if(!FindChunk(indexdata, cn_info, ch_info_start, ch_info_size))
+                if(!FindChunk(indexdata, cn_info, ch_info_start, ch_info_size) || ch_info_size < 22)
                     TVPThrowExceptionMessage(TVPReadError);
 
                 // read info sub-chunk
@@ -432,7 +443,9 @@ void tTVPXP3Archive::Init(tTJSBinaryStream *st, tjs_int64 off,
                 item.OrgSize = ReadI64FromMem(indexdata + ch_info_start + 4);
                 item.ArcSize = ReadI64FromMem(indexdata + ch_info_start + 12);
 
-                tjs_int len = ReadI16FromMem(indexdata + ch_info_start + 20);
+                const tjs_uint len = (tjs_uint16)ReadI16FromMem(indexdata + ch_info_start + 20);
+                if(len > (ch_info_size - 22) / 2)
+                    TVPThrowExceptionMessage(TVPReadError);
                 ttstr name = TVPStringFromBMPUnicode(
                     (const tjs_uint16 *)(indexdata + ch_info_start + 22), len);
                 item.Name = name;
@@ -479,13 +492,17 @@ void tTVPXP3Archive::Init(tTJSBinaryStream *st, tjs_int64 off,
                                                  20); // archived size
                     item.Segments.push_back(seg);
                     offset_in_archive += seg.OrgSize;
+                    if(offset_in_archive < seg.OrgSize || seg.Start < offset) // the sums run over
+                        TVPThrowExceptionMessage(TVPReadError);
                     segmentcount++;
                 }
+                if(item.OrgSize > offset_in_archive) // there is no more than the segments hold
+                    item.OrgSize = offset_in_archive;
 
                 // find 'aldr' sub-chunk
                 tjs_uint ch_adlr_start = ch_file_start;
                 tjs_uint ch_adlr_size = ch_file_size;
-                if(!FindChunk(indexdata, cn_adlr, ch_adlr_start, ch_adlr_size))
+                if(!FindChunk(indexdata, cn_adlr, ch_adlr_start, ch_adlr_size) || ch_adlr_size < 4)
                     TVPThrowExceptionMessage(TVPReadError);
 
                 // read 'aldr' sub-chunk
@@ -591,12 +608,14 @@ bool tTVPXP3Archive::FindChunk(const tjs_uint8 *data, const tjs_uint8 *name,
 
     tjs_uint pos = 0;
     while(pos < size) {
+        if(size - pos < 4 + 8) // no room for one more
+            break;
         bool found = !memcmp(data + start, name, 4);
         start += 4;
         tjs_uint64 r_size = ReadI64FromMem(data + start);
         start += 8;
         tjs_uint size_chunk = (tjs_uint)r_size;
-        if(size_chunk != r_size)
+        if(r_size > size - pos - (4 + 8)) // it does not lie in the one around it
             TVPThrowExceptionMessage(TVPReadError);
         if(found) {
             // found
@@ -668,7 +687,7 @@ public:
 
 //---------------------------------------------------------------------------
 class tTVPSegmentData {
-    tjs_int RefCount;
+    std::atomic<tjs_int> RefCount; // sounds and pictures are read by threads of their own
     tjs_uint Size;
     tjs_uint8 *Data;
 
@@ -697,7 +716,7 @@ public:
         tjs_uint8 *indata = new tjs_uint8[insize];
 #endif
         try {
-            instream->Read(indata, insize);
+            instream->ReadBuffer(indata, insize);
 
 #ifdef TVP_USE_MMAP_TEMP
             Data = (tjs_uint8 *)TVPMmapAlloc(outsize);
@@ -732,11 +751,8 @@ public:
     void AddRef() { RefCount++; }
 
     void Release() {
-        if(RefCount == 1) {
+        if(--RefCount == 0)
             delete this;
-        } else {
-            RefCount--;
-        }
     }
 };
 
@@ -838,7 +854,8 @@ tTVPXP3ArchiveStream::tTVPXP3ArchiveStream(
     std::vector<tTVPXP3ArchiveSegment> *segments, tTJSBinaryStream *stream,
     tjs_uint64 orgsize) {
     StorageIndex = storageindex;
-    Segments = segments;
+    static std::vector<tTVPXP3ArchiveSegment> none(1, tTVPXP3ArchiveSegment{}); // a file of no bytes can have no segment
+    Segments = segments->empty() ? &none : segments;
     SegmentData = nullptr;
     CurSegmentNum = 0;
     CurSegment = &(Segments->operator[](0));
@@ -882,6 +899,10 @@ void tTVPXP3ArchiveStream::EnsureSegment() {
     // is compressed segment ?
     if(CurSegment->IsCompressed) {
         // a compressed segment
+        const tjs_uint64 filesize = Stream->GetSize();
+        if(CurSegment->OrgSize > 0x7FFFFFFF || CurSegment->Start > filesize || CurSegment->ArcSize > filesize - CurSegment->Start ||
+           CurSegment->OrgSize / kMostOfZlib > CurSegment->ArcSize)
+            TVPThrowExceptionMessage(TVPReadError);
 
         if(CurSegment->OrgSize >= TVP_SEGCACHE_ONE_LIMIT) {
             // too large to cache
@@ -950,7 +971,7 @@ void tTVPXP3ArchiveStream::SeekToPosition(tjs_uint64 pos) {
     SegmentOpened = false;
 
     SegmentPos = pos - CurSegment->Offset;
-    SegmentRemain = CurSegment->OrgSize - SegmentPos;
+    SegmentRemain = SegmentPos < CurSegment->OrgSize ? CurSegment->OrgSize - SegmentPos : 0;
     CurPos = pos;
 }
 

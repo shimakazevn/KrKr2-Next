@@ -146,9 +146,10 @@ tjs_uint64 tTVPMemoryStream::Seek(tjs_int64 offset, tjs_int whence) {
 
 //---------------------------------------------------------------------------
 tjs_uint tTVPMemoryStream::Read(void *buffer, tjs_uint read_size) {
-    if(CurrentPos + read_size >= Size) {
+    if(read_size > Size - CurrentPos) { // CurrentPos is never above Size; the sum of the two can run over
         read_size = Size - CurrentPos;
     }
+    if(read_size == 0) return 0;
 
     memcpy(buffer, (tjs_uint8 *)Block + CurrentPos, read_size);
 
@@ -163,6 +164,8 @@ tjs_uint tTVPMemoryStream::Write(const void *buffer, tjs_uint write_size) {
     if(Reference)
         TVPThrowExceptionMessage(TVPWriteError);
 
+    if(write_size > 0xFFFFFFFFu - CurrentPos)
+        TVPThrowExceptionMessage(TVPInsufficientMemory);
     tjs_uint newpos = CurrentPos + write_size;
     if(newpos >= AllocSize) {
         // exceeds AllocSize

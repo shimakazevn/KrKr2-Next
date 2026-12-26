@@ -1,6 +1,7 @@
 //
 // Created by LiDong on 2025/8/24.
 //
+#include "WholeFile.h"
 #include <string>
 #include <filesystem>
 #include <vector>
@@ -214,13 +215,7 @@ bool TVPWriteDataToFile(const ttstr &filepath, const void *data,
                         unsigned int len) {
     if(!TVPMayWrite(filepath.AsStdString()))
         return false;
-    FILE *handle = fopen(filepath.AsStdString().c_str(), "wb");
-    if(handle) {
-        bool ret = fwrite(data, 1, len, handle) == len;
-        fclose(handle);
-        return ret;
-    }
-    return false;
+    return WriteWholeFile(filepath.AsStdString(), data, len);
 }
 
 bool TVPCheckStartupPath(const std::string &path) { return true; }

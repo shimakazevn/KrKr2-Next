@@ -216,7 +216,7 @@ namespace TJS {
     //---------------------------------------------------------------------------
     class iTJSTextWriteStream {
     public:
-        virtual ~iTJSTextWriteStream() = default;
+        virtual ~iTJSTextWriteStream() noexcept(false) {}
         virtual void Write(const tTJSString &targ) = 0;
 
         virtual void Destruct() = 0; // must delete itself
@@ -283,7 +283,8 @@ namespace TJS {
         //-- should re-implement for higher performance
         virtual tjs_uint64 GetSize() = 0;
 
-        virtual ~tTJSBinaryStream() = default;
+        // One that writes does so at its end, and tells when that fails
+        virtual ~tTJSBinaryStream() noexcept(false) {}
 
         tjs_uint64 GetPosition();
 

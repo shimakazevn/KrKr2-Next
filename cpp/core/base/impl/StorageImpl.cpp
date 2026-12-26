@@ -15,6 +15,7 @@
 #include <cstring>
 #include <filesystem>
 #include <algorithm>
+#include <exception>
 #include <map>
 #include <set>
 #include <string>
@@ -674,7 +675,7 @@ ttstr TVPGetWritablePath() {
 //---------------------------------------------------------------------------
 bool TVPMayWrite(const std::string &path) {
     if(DataFolder::mayWrite(path)) return true;
-    spdlog::warn("the folder of the game is only read, not written to: {}", path);
+    spdlog::warn("not written, for it is outside of the folder for saves: {}", path);
     return false;
 }
 //---------------------------------------------------------------------------
@@ -905,7 +906,10 @@ tTVPLocalFileStream::tTVPLocalFileStream(const ttstr &origname,
                 if(size < 4 * 1024 * 1024) { // only support file size <= 4M
                     MemBuffer = new tTVPMemoryStream();
                     MemBuffer->SetSize(size);
-                    read(Handle, MemBuffer->GetInternalBuffer(), size);
+                    if(read(Handle, MemBuffer->GetInternalBuffer(), size) != static_cast<tjs_int64>(size)) { // else it would be written back with a hole
+                        delete MemBuffer;
+                        MemBuffer = nullptr;
+                    }
                 }
                 close(Handle);
                 Handle = -1;
@@ -925,20 +929,18 @@ bool TVPWriteDataToFile(const ttstr &filepath, const void *data,
                         unsigned int len);
 
 tTVPLocalFileStream::~tTVPLocalFileStream() {
-    if(MemBuffer) {
-        TVPSystemVariablesStale = true;
-        if(!TVPWriteDataToFile(FileName, MemBuffer->GetInternalBuffer(),
-                               MemBuffer->GetSize())) {
-            delete MemBuffer;
-            ttstr filename(FileName);
-            FileName.~tTJSString();
-            free(this);
-            TVPThrowExceptionMessage(TJS_W("File Writing Error: %1"), filename);
-        }
-        delete MemBuffer;
-    }
     if(Handle >= 0) {
         close(Handle);
+    }
+    if(MemBuffer) {
+        TVPSystemVariablesStale = true;
+        const bool written = TVPWriteDataToFile(FileName, MemBuffer->GetInternalBuffer(), MemBuffer->GetSize());
+        delete MemBuffer;
+        MemBuffer = nullptr;
+        if(!written) { // the script is told, as when the file cannot be opened; not while another error is on its way
+            if(std::uncaught_exceptions() == 0) TVPThrowExceptionMessage(TJS_W("File Writing Error: %1"), FileName);
+            spdlog::error("File Writing Error: {}", FileName.AsStdString());
+        }
     }
 
     // push current tick as an environment noise
@@ -973,7 +975,8 @@ tjs_uint tTVPLocalFileStream::Read(void *buffer, tjs_uint read_size) {
         read_size = static_cast<tjs_uint>(
             std::max<tjs_int64>(0, std::min<tjs_int64>(read_size, left)));
     }
-    return read(Handle, buffer, read_size);
+    const auto got = read(Handle, buffer, read_size);
+    return got < 0 ? 0 : static_cast<tjs_uint>(got); // an error is no number of bytes
 }
 
 //---------------------------------------------------------------------------
@@ -1593,6 +1596,7 @@ bool TVPSaveStreamToFile(tTJSBinaryStream *st, tjs_uint64 offset,
     while(size > 0) {
         unsigned int readsize = size > buffer.size() ? buffer.size() : size;
         readsize = st->Read(&buffer.front(), readsize);
+        if(readsize == 0) break; // the file ends before it should
         fwrite(&buffer.front(), 1, readsize, fp);
         size -= readsize;
     }
@@ -1716,6 +1720,8 @@ void TVPAutoMountSiblingXP3Archives() {
         // Skip desktop-only 4K E-mote DLC archives (~28 GB, 4096x4096+ textures)
         // so mobile/emulator uses standard emotedx.xp3 without RAM/CPU thrashing.
         if(baseLower.find("emote4k") != std::string::npos) continue;
+        // On a desktop a patch counts as a layer, once the user has agreed to it (PatchLayers.h). One with the same name in other letters beside it is none.
+        if(DataFolder::active() && (baseLower == "patch" || baseLower == "patch3")) continue;
 
         xp3Names.push_back(name);
     }

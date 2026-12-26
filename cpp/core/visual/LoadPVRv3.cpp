@@ -115,13 +115,19 @@ iTVPTexture2D *TVPLoadPVRv3(
     src->SetPosition(0);
     PVRv3Header hdr;
     src->ReadBuffer(&hdr, sizeof(hdr));
-    if(hdr.metadataLength > 8) {
+    if(hdr.metadataLength > 8 && hdr.metadataLength < src->GetSize()) {
         tTVPMemoryStream metadata;
         metadata.SetSize(hdr.metadataLength);
         src->ReadBuffer(metadata.GetInternalBuffer(), hdr.metadataLength);
         TVPUnserializePVRv3Metadata(&metadata, cb);
     }
     return ret;
+}
+
+// PVRTC only knows sides that are powers of two; the decoder reads and writes as if they were
+static void CheckPVRTC(tjs_uint width, tjs_uint height, tjs_uint least) {
+    if(width < least || height < 8 || (width & (width - 1)) || (height & (height - 1)))
+        TVPThrowExceptionMessage(TJS_W("PVR Load Error/Invalid image"));
 }
 
 void TVPLoadPVRv3(void *formatdata, void *callbackdata,
@@ -140,7 +146,10 @@ void TVPLoadPVRv3(void *formatdata, void *callbackdata,
         TVPThrowExceptionMessage(TJS_W("PVR Load Error/Invalid image"));
     }
 
+    TVPCheckPictureSize(hdr.width, hdr.height);
     tjs_uint64 dataoff = src->GetPosition() + hdr.metadataLength;
+    if(dataoff > src->GetSize())
+        TVPThrowExceptionMessage(TJS_W("PVR Load Error/Invalid image"));
 
     if(hdr.metadataLength > 8) {
         tTVPMemoryStream metadata;
@@ -221,35 +230,41 @@ void TVPLoadPVRv3(void *formatdata, void *callbackdata,
     // ignore mipmap
     unsigned int blkh = hdr.height / eachblkh + !!(hdr.height & (eachblkh - 1));
     unsigned int blkw = hdr.width / eachblkw + !!(hdr.width & (eachblkw - 1));
-    size_t size = blkw * blkh * blksize;
-    tjs_int pitch = sizecallback(callbackdata, hdr.width, hdr.height, fmt);
-    std::vector<unsigned char> buf;
-    buf.resize(size);
+    const size_t size = static_cast<size_t>(blkw) * blkh * blksize;
+    if(size > src->GetSize() - dataoff)
+        TVPThrowExceptionMessage(TJS_W("PVR Load Error/Invalid image"));
+    sizecallback(callbackdata, hdr.width, hdr.height, fmt);
+    std::vector<unsigned char> buf(size);
+    // All of it first, in whole blocks, then line by line: for a mask the memory of the caller is only one line
+    const tjs_uint wide = blkw * eachblkw, high = blkh * eachblkh;
+    const tjs_int pitch = static_cast<tjs_int>(wide * 4);
+    std::vector<tjs_uint32> picture(static_cast<size_t>(wide) * high);
     unsigned char *psrc = &buf.front();
     src->SetPosition(dataoff);
     src->ReadBuffer(psrc, size);
-    void *pixel = scanlinecallback(callbackdata, 0);
+    void *pixel = picture.data();
     unsigned char *pdst = (unsigned char *)pixel;
     switch((PVR3TexturePixelFormat)hdr.pixelFormat) {
         case PVR3TexturePixelFormat::PVRTC2BPP_RGB:
         case PVR3TexturePixelFormat::PVRTC2BPP_RGBA:
-            PVRTDecompressPVRTC(psrc, pitch / 4, hdr.height, pixel, true);
+            CheckPVRTC(hdr.width, hdr.height, 16);
+            PVRTDecompressPVRTC(psrc, hdr.width, hdr.height, pixel, true);
             break;
         case PVR3TexturePixelFormat::PVRTC4BPP_RGB:
         case PVR3TexturePixelFormat::PVRTC4BPP_RGBA:
-            PVRTDecompressPVRTC(psrc, pitch / 4, hdr.height, pixel, false);
+            CheckPVRTC(hdr.width, hdr.height, 8);
+            PVRTDecompressPVRTC(psrc, hdr.width, hdr.height, pixel, false);
             break;
         case PVR3TexturePixelFormat::ETC1:
         case PVR3TexturePixelFormat::ETC2_RGB:
-            ETCPacker::decode(psrc, pixel, pitch, hdr.height, blkw, blkh);
+            ETCPacker::decode(psrc, pixel, pitch, high, blkw, blkh);
             break;
         case PVR3TexturePixelFormat::ETC2_RGBA:
-            ETCPacker::decodeWithAlpha(psrc, pixel, pitch, hdr.height, blkw,
-                                       blkh);
+            ETCPacker::decodeWithAlpha(psrc, pixel, pitch, high, blkw, blkh);
             break;
         case PVR3TexturePixelFormat::BGRA8888:
             for(uint32_t y = 0; y < hdr.height; ++y) {
-                TVPReverseRGB((tjs_uint32 *)pixel, (const tjs_uint32 *)psrc,
+                TVPReverseRGB((tjs_uint32 *)pdst, (const tjs_uint32 *)psrc,
                               hdr.width);
                 pdst += pitch;
                 psrc += hdr.width * 4;
@@ -257,14 +272,14 @@ void TVPLoadPVRv3(void *formatdata, void *callbackdata,
             break;
         case PVR3TexturePixelFormat::RGBA8888:
             for(uint32_t y = 0; y < hdr.height; ++y) {
-                memcpy(pixel, psrc, hdr.width * 4);
+                memcpy(pdst, psrc, hdr.width * 4);
                 pdst += pitch;
                 psrc += hdr.width * 4;
             }
             break;
         case PVR3TexturePixelFormat::RGB888:
             for(uint32_t y = 0; y < hdr.height; ++y) {
-                TVPConvert24BitTo32Bit((tjs_uint32 *)pixel,
+                TVPConvert24BitTo32Bit((tjs_uint32 *)pdst,
                                        (const tjs_uint8 *)psrc, hdr.width);
                 pdst += pitch;
                 psrc += hdr.width * 3;
@@ -272,7 +287,7 @@ void TVPLoadPVRv3(void *formatdata, void *callbackdata,
             break;
         case PVR3TexturePixelFormat::L8:
             for(uint32_t y = 0; y < hdr.height; ++y) {
-                TVPExpand8BitTo32BitGray((tjs_uint32 *)pixel,
+                TVPExpand8BitTo32BitGray((tjs_uint32 *)pdst,
                                          (const tjs_uint8 *)psrc, hdr.width);
                 pdst += pitch;
                 psrc += hdr.width;
@@ -289,7 +304,19 @@ void TVPLoadPVRv3(void *formatdata, void *callbackdata,
                 ttstr((tjs_int)hdr.pixelFormat));
             break;
     }
-    scanlinecallback(callbackdata, -1);
+    for(tjs_uint y = 0; y < hdr.height; ++y) {
+        void *line = scanlinecallback(callbackdata, static_cast<tjs_int>(y));
+        if(!line)
+            break;
+        const tjs_uint32 *from = picture.data() + static_cast<size_t>(wide) * y;
+        if(mode == glmGrayscale) {
+            for(tjs_uint x = 0; x < hdr.width; ++x)
+                static_cast<tjs_uint8 *>(line)[x] = static_cast<tjs_uint8>(((from[x] & 0xFF) * 77 + (from[x] >> 8 & 0xFF) * 150 + (from[x] >> 16 & 0xFF) * 29) >> 8);
+        } else {
+            memcpy(line, from, hdr.width * sizeof(tjs_uint32));
+        }
+        scanlinecallback(callbackdata, -1);
+    }
 }
 
 void TVPLoadHeaderPVRv3(void *formatdata, tTJSBinaryStream *src,
@@ -328,7 +355,7 @@ void TVPLoadHeaderPVRv3(void *formatdata, tTJSBinaryStream *src,
                 TJS_W("PVR Load Error/Unsupport format [%1]"),
                 ttstr((tjs_int)hdr.pixelFormat));
     }
-    if(hdr.metadataLength > 8) {
+    if(hdr.metadataLength > 8 && hdr.metadataLength < src->GetSize()) {
         tTVPMemoryStream metadata;
         metadata.SetSize(hdr.metadataLength);
         src->ReadBuffer(metadata.GetInternalBuffer(), hdr.metadataLength);

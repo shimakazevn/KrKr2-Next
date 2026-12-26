@@ -255,7 +255,11 @@ void tTVPLogStreamHolder::Open(const tjs_nchar *mode) {
             // no log location specified
             filename = TVPNativeLogLocation + TJS_W("/krkr.console.log");
             TVPEnsureDataPathDirectory();
-            std::string _filename = filename.AsStdString();
+            std::string _filename = filename.AsStdString(); // of a script, too: Debug.logLocation
+            if(!TVPMayWrite(_filename)) {
+                OpenFailed = true;
+                return;
+            }
             Stream = fopen(_filename.c_str(), mode);
             if(!Stream)
                 OpenFailed = true;

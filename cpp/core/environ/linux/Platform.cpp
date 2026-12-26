@@ -6,6 +6,7 @@
 #include <sys/time.h>
 #include "EventIntf.h"
 #include "Platform.h"
+#include "WholeFile.h"
 
 void TVPGetMemoryInfo(TVPMemoryInfo &m) {
     /* to read /proc/meminfo */
@@ -347,13 +348,7 @@ bool TVPWriteDataToFile(const ttstr &filepath, const void *data,
                         unsigned int len) {
     if(!TVPMayWrite(filepath.AsStdString()))
         return false;
-    FILE *handle = fopen(filepath.AsStdString().c_str(), "wb");
-    if(handle) {
-        bool ret = fwrite(data, 1, len, handle) == len;
-        fclose(handle);
-        return ret;
-    }
-    return false;
+    return WriteWholeFile(filepath.AsStdString(), data, len);
 }
 
 #endif

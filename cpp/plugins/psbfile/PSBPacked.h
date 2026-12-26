@@ -80,7 +80,7 @@ namespace PSB::PSBPacked {
             const size_t count = readU32(data + 12);
             const size_t restSize = readU32(data + 16);
             const size_t restPacked = readU32(data + 20);
-            if(count > (size - kHeaderSize) / kStripSize || restSize > p->_size)
+            if(count > (size - kHeaderSize) / kStripSize || restSize > p->_size || p->_size > 0x7FFFFFFF)
                 return nullptr;
             size_t pos = kHeaderSize + count * kStripSize;
             if(restPacked > size - pos)
