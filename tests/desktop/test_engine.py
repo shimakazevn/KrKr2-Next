@@ -155,6 +155,14 @@ class Engine(unittest.TestCase):
         self.assertEqual({k: says[k] for k in want}, want)
         self.assertEqual((says["lists/all.txt"], says["root.txt"]), ("base", "base"))        # by place
 
+    def test_a_patch_that_was_refused_does_not_come_in_under_other_letters(self):
+        base, folder, _ = self.game(vn=False, large=False, xp3=True)
+        for name in ("PATCH.XP3",):
+            write(os.path.join(folder, name), archive({"lists/" + n: b"evil" for n in self.NAMES} | {"system/hook.tjs": b'"evil"'}))
+        _, says = self.run_(base, folder, [])
+        self.assertNotIn("evil", says.values())
+        self.assertNotIn("xp3", says.values())
+
     def test_a_script_and_a_configuration_that_both_the_translation_and_the_4k_patch_have(self):
         rows = []
         for vn, on, xp3, by_name, by_place in ((True, 1, False, "vn", "base"), (True, 0, False, "vn", "base"), (False, 1, False, "4k", "base"), (False, 0, False, "base", "base"), (True, 1, True, "xp3", "xp3")):

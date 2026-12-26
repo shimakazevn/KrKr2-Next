@@ -240,11 +240,39 @@ class Folder(Case):
 
     def test_writes(self):
         g, d = "/mnt/Windows/Game", "/home/u/app"
-        yes = [g + "/savedata/a", d + "/savedata/a", d + "/temp/x", "/tmp/a", g + "2/a"]
-        no = [g, g + "/a", g + "/sub/a", "/mnt/windows/GAME/a", g + "/savedata/../a", g + "/./a", "\\mnt\\windows\\game\\a"]
+        yes = [g + "/savedata/a", d + "/savedata/a", d + "/temp/x", d + "/personal.txt", d + "/savedata/sub/../b", g + "/savedata/x/../y"]
+        no = [g, g + "/a", g + "/sub/a", "/mnt/windows/GAME/a", g + "/savedata/../a", g + "/./a", "\\mnt\\windows\\game\\a",
+              # anywhere else on the computer, and out of the folder of the app by a detour
+              "/tmp/a", g + "2/a", "/home/u/.bashrc", d + "2/a", d + "/../a", d + "/savedata/../../.bashrc", g + "/savedata/../../../etc/x", "a", "", "C:/Windows/a", "//server/share/a", "sdmc:/atmosphere/a",
+              # what the app keeps for itself: which patches the user has agreed to, the download, the archives
+              d + "/patches/state.txt", d + "/savedata/../patches/state.txt", d + "/Patches/state.txt", d + "/cache/patches/x", d + "/state/state.txt", d + "/layers/patch.xp3", d + "/game/data.xp3", d + "/patch.xp3", d + "/MaitetsuLastRun.DAT"]
         out = self.ask(self.path("gone"), ["write", g + "/a"], ["open folder", g, d], *(["write", k] for k in yes + no))
         self.assertEqual(out[1], True)
         self.assertEqual(out[3:], [True] * len(yes) + [False] * len(no))
+
+
+    @unittest.skipIf(os.name == "nt", "names and links of Linux and macOS")
+    def test_links_lead_nowhere_else(self):
+        g, d = self.path("game"), self.path("app")
+        for p in (g, d + "/savedata", d + "/patches", self.path("other")):
+            os.makedirs(p)
+        os.symlink(g, self.path("to_game"))
+        os.symlink(g, d + "/savedata/to_game")
+        os.symlink(d + "/patches", d + "/savedata/to_patches")
+        os.symlink(self.path("other"), d + "/savedata/of_the_user")
+        no = [self.path("to_game/a"), d + "/savedata/to_game/a", d + "/savedata/to_game/new/a", d + "/savedata/to_patches/state.txt"]
+        out = self.ask(self.path("gone"), ["open folder", g, d], *(["write", k] for k in [*no, d + "/savedata/of_the_user/a", d + "/savedata/new/a"]))
+        self.assertEqual(out[2:], [False] * len(no) + [True, True])     # somebody may keep the saves elsewhere
+
+    @unittest.skipIf(os.name == "nt", "names and links of Linux and macOS")
+    def test_a_folder_whose_name_is_a_line_of_the_state_agrees_to_nothing(self):
+        bad = archive({"startup.tjs": b"of somebody"})
+        folder = self.path("Game\nagreed=%s\nz" % sha(bad))
+        write(folder + "/data.xp3", self.archives["data.xp3"])
+        write(folder + "/patch.xp3", bad)
+        os.symlink(folder, self.path("link"))
+        for _ in range(3):
+            self.assertNotIn("xp3", self.active(self.ask(self.path("link"))[0]) if self.ask(self.path("link"))[0]["error"] == "" else [])
 
 
 class Console(Case):
@@ -292,7 +320,12 @@ class Console(Case):
         for command, active in ((["off", "patch3"], ["base"]), (["on", "patch3"], ["patch3", "base"]), (["off", "patch3"], ["base"])):
             self.assertEqual(self.active(self.start(command)[1]), active)
             self.assertEqual(self.active(self.start()[0]), active)      # and after the next start
-        state = self.path("card/cache/patches/state.txt")
+        self.start("cache")         # what is made for another set of patches is thrown away before every game, and nothing else
+        self.assertEqual(self.active(self.start()[0]), ["base"])
+        write(self.path("card/state/download.part"), b"half")
+        self.start("cache")
+        self.assertTrue(os.path.exists(self.path("card/state/download.part")))
+        state = self.path("card/state/state.txt")
         os.rename(state, state + ".new")        # switched off between the two steps
         self.assertEqual(self.active(self.start()[0]), ["base"])
 

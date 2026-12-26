@@ -116,6 +116,26 @@ class Text(unittest.TestCase):
 
 
 @unittest.skipUnless(LIB, "KRKR_ENGINE_LIB is not set")
+class Rough(unittest.TestCase):
+    """Input, sizes, pauses and an end that come at any time (rough() in play.py), while the game makes, changes and drops layers and a film runs"""
+
+    def test_it_stays_up(self):
+        game = r"""
+var v = new VideoOverlay(win); v.mode = vomLayer; var f = new TestLayer(win, base); f.setImageSize(320, 180); f.visible = true; v.layer1 = f; v.loop = true; v.open("film.mp4"); v.play();
+var some = [], n = 0; win.onKeyDown = function(k, s) { n += k; }; win.onKeyPress = function(k) { n++; };
+told = function(l, what, x, y) { if (some.count > 20) { invalidate some[0]; some.erase(0); } var c = new TestLayer(win, base); c.setImageSize(60, 40); c.setSizeToImageSize(); c.type = ltAlpha; c.fillRect(0, 0, 60, 40, 0x80FF0000); c.setPos(x, y); c.visible = true; some.add(c); };
+System.addContinuousHandler(function(t) { base.fillRect(n % 1000, 10, 20, 20, 0xFF000000 | n); n++; });
+"""
+        if not hasattr(Film, "film"):
+            Film.setUpClass()
+        runs = [(seed, thread) for seed in range(3) for thread in (1, 0)]
+        with ThreadPoolExecutor(3) as pool:
+            for (seed, thread), a in zip(runs, pool.map(lambda x: play(game, {"film.mp4": Film.film["320x180"]}, seconds=40, noise=x[0], switches={"tickthread": x[1]}), runs)):
+                with self.subTest(seed=seed, thread=thread):
+                    self.assertIn("ROUGH over", a["log"])
+
+
+@unittest.skipUnless(LIB, "KRKR_ENGINE_LIB is not set")
 class Work(unittest.TestCase):
     def test_a_picture_that_stands_is_neither_drawn_nor_read_again(self):
         still = 'var n = 0; function tick(t) { if (++n == 20) base.fillRect(100, 100, 50, 50, 0xFFFF0000); if (n == 200) { base.fillRect(300, 100, 50, 50, 0xFF00FF00); } if (n == 320) { System.removeContinuousHandler(tick); done(); } } System.addContinuousHandler(tick);'
@@ -149,6 +169,29 @@ class Work(unittest.TestCase):
         self.assertEqual(got[1][0], ["4500", "55none"])
         if got[0][1]:
             self.assertLess(got[1][1].get("getdents64", 0), got[0][1]["getdents64"] / 2)
+
+    def test_a_save_that_fails_is_told_and_leaves_the_old_one(self):
+        a = play(r"""
+function tried(f) { try { f(); return "nothing"; } catch(e) { return "an error"; } }
+function read(n) { var a = []; try { a.load(System.dataPath + n); } catch(e) { return "gone"; } return a[0]; }
+["old"].save(System.dataPath + "kept.txt"); ["x"].save(System.dataPath + "folder/x.txt"); base.saveLayerImage(System.dataPath + "kept.bmp", "bmp24");
+var big = []; for (var i = 0; i < 400000; i++) big[i] = "" + Math.random();
+lines.add("text on a folder: " + tried(function { ["x"].save(System.dataPath + "folder"); }));
+lines.add("picture on a folder: " + tried(function { base.saveLayerImage(System.dataPath + "folder", "bmp24"); }));
+lines.add("values on a folder: " + tried(function { (Dictionary.saveStruct incontextof %[a: 1])(System.dataPath + "folder"); }));
+lines.add("too large: " + tried(function { big.save(System.dataPath + "kept.txt"); })); lines.add("before: " + read("kept.txt"));
+lines.add("after: " + tried(function { ["new"].save(System.dataPath + "kept.txt"); }) + " " + read("kept.txt")); done();""", disk=3000000)
+        print("SAVE", a["lines"], file=sys.stderr)
+        self.assertEqual(a["lines"], ["text on a folder: an error", "picture on a folder: an error", "values on a folder: an error", "too large: an error", "before: old", "after: nothing new"])
+
+    def test_a_script_makes_no_file_and_no_folder_elsewhere(self):
+        with tempfile.TemporaryDirectory(prefix="desktop_elsewhere_") as d:
+            a = play(r"""
+var to = "%s/"; function tried(f) { try { f(); } catch(e) {} }
+tried(function { Debug.logLocation = to; Debug.startLogToFile(true); Debug.message("a line"); }); tried(function { Storages.createDirectory(to + "made"); }); tried(function { ["x"].save(to + "a.txt"); });
+tried(function { base.saveLayerImage(to + "a.bmp", "bmp24"); }); tried(function { Storages.copyFile(System.exePath + "data.xp3", to + "copy"); }); tried(function { Storages.exportFile(System.exePath + "data.xp3>startup.tjs", to + "export"); });
+tried(function { ["x"].save(System.dataPath + "../../../../../a.txt"); }); done();""" % d)
+            self.assertEqual(os.listdir(d), [], a["log"][-1500:])
 
     def test_a_game_that_ends_itself_is_told(self):
         for thread in (0, 1):

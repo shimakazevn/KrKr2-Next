@@ -279,14 +279,15 @@ list.load(System.exePath + "cases.txt");
 function look(v, deep) { if (seen++ > 400 || deep > 12 || typeof v != "Object") return; var c = 0; try { c = v.count; } catch(e) {}
   if (c !== void) for (var i = 0; i < c && i < 30; i++) { try { look(v[i], deep + 1); } catch(e) {} }
   var k = ["layers", "width", "text", "name", "list", "left", "data"]; for (var i = 0; i < k.count; i++) { try { look(v[k[i]], deep + 1); } catch(e) {} } }
-function one(n) { var name = System.exePath + "cases/" + n, kind = n.substr(n.lastIndexOf(".") + 1);
+var good = 0; function one(n) { good = 0; var name = System.exePath + "cases/" + n, kind = n.substr(6);
   if (kind == "xp3" || kind == "zip" || kind == "tar" || kind == "7z") {
-    for (var i = 0; i < names.count; i++) { var f = name + ">" + names[i]; try { Storages.isExistentStorage(f); } catch(e) {} try { var a = []; a.load(f); } catch(e) {} try { img.loadImages(f); } catch(e) {} } }
-  else if (kind == "psb") { seen = 0; try { var p = new PSBFile(); if (p.load(name)) look(p.root, 0); } catch(e) {} try { var q = new PSBFile(name); look(q.root, 0); } catch(e) {} }
-  else if (kind == "txt") { try { var a = []; a.load(name); } catch(e) {} }
-  else if (kind == "wav" || kind == "ogg" || kind == "opus") { var s; try { s = new WaveSoundBuffer(win); s.open(name); s.play(); s.stop(); } catch(e) {} if (s !== void) invalidate s; }
-  else if (kind == "mp4") { var v; try { v = new VideoOverlay(win); v.mode = vomLayer; v.layer1 = img; v.open(name); v.play(); v.stop(); v.close(); } catch(e) {} if (v !== void) invalidate v; }
-  else { try { img.loadImages(name); } catch(e) {} } }
+    for (var i = 0; i < names.count; i++) { var f = name + ">" + names[i]; try { Storages.isExistentStorage(f); } catch(e) {} try { var a = []; a.load(f); good = a.count > 0; } catch(e) {} try { img.loadImages(f); } catch(e) {} } }
+  else if (kind == "psb") { seen = 0; try { var p = new PSBFile(); if (p.load(name)) { good = 1; look(p.root, 0); } } catch(e) {} try { var q = new PSBFile(name); look(q.root, 0); } catch(e) {} }
+  else if (kind == "txt") { try { var a = []; a.load(name); good = a.count > 0; } catch(e) {} }
+  else if (kind == "wav" || kind == "ogg" || kind == "opus") { var s; try { s = new WaveSoundBuffer(win); s.open(name); good = 1; s.play(); s.stop(); } catch(e) {} if (s !== void) invalidate s; }
+  else if (kind == "mp4") { var v; try { v = new VideoOverlay(win); v.mode = vomLayer; v.layer1 = img; v.open(name); good = 1; v.play(); v.stop(); v.close(); } catch(e) {} if (v !== void) invalidate v; }
+  else { try { img.loadImages(name); good = 1; } catch(e) {} }
+  if (good) Debug.message("GOOD " + n); }
 var at = from; function tick(t) { var end = System.getTickCount() + 200; while (at < list.count && System.getTickCount() < end) { Debug.message("CASE " + at); one(list[at]); at++; } if (at >= list.count) { System.removeContinuousHandler(tick); Debug.message("CASES DONE"); } }
 System.addContinuousHandler(tick);
 """
@@ -321,8 +322,8 @@ def place(text):
     return (kind.group(1) if kind else "signal " + signal.group(1) if signal else "ended") + " in " + " < ".join(own[:4])
 
 
-def run(cases, patience=25):
-    """[(index, what)] of the cases that end the engine or keep it"""
+def run(cases, good, patience=25):
+    """[(index, what)] of the cases that end the engine or keep it. good: gets the index of those that it could read"""
     bad, start = [], 0
     with tempfile.TemporaryDirectory(prefix="desktop_fuzz_") as d:
         for i, (_, kind, b) in enumerate(cases):
@@ -343,6 +344,9 @@ def run(cases, patience=25):
                     if m:
                         last[0], moved[0] = int(m.group(1)), time.monotonic()
                         tail.clear()
+                    m = re.search(r"GOOD (\d+)\.", x)
+                    if m:
+                        good.add(int(m.group(1)))
                     done[0] = done[0] or "CASES DONE" in x
                     tail.append(x)
             t = threading.Thread(target=read, daemon=True)
@@ -361,6 +365,8 @@ def run(cases, patience=25):
             if last[0] < start:
                 raise AssertionError("it never came to a case\n" + "\n".join(tail[-40:]))
             text = "\n".join(tail)
+            if "xception in" in text and "AddressSanitizer" not in text:
+                raise AssertionError("the script of this test is wrong\n" + text[-2500:])
             bad.append((last[0], "does not come back in %d s" % patience if kept else place(text), text[-6000:]))
             start = last[0] + 1
     return bad
@@ -369,8 +375,7 @@ def run(cases, patience=25):
 def saved_pictures():
     """TLG files that the engine writes itself"""
     from play import play
-    a = play('var m = %[]; base.fillRect(0, 0, 640, 720, 0x80FF2010); base.setImageSize(60, 44); base.saveLayerImage(System.dataPath + "x5.tlg", "tlg5"); base.saveLayerImage(System.dataPath + "x6.tlg", "tlg6");'
-             'function hex(n) { var s = Storages.getLocalName(System.dataPath + n); lines.add(n + " " + s); } hex("x5.tlg"); hex("x6.tlg"); done();', keep=["x5.tlg", "x6.tlg"])
+    a = play('var m = %[]; base.fillRect(0, 0, 640, 720, 0x80FF2010); base.setImageSize(60, 44); base.saveLayerImage(System.dataPath + "x5.tlg", "tlg5"); base.saveLayerImage(System.dataPath + "x6.tlg", "tlg6"); done();', keep=["x5.tlg", "x6.tlg"])
     return {"tlg5": [a["kept"][n] for n in ("x5.tlg",) if n in a["kept"]], "tlg6": [a["kept"][n] for n in ("x6.tlg",) if n in a["kept"]]}
 
 
@@ -399,8 +404,12 @@ def main():
     a, b = map(int, o.part.split("/"))
     cases = cases[a::b]
     began = time.monotonic()
-    bad = run(cases)
+    good = set()
+    bad = run(cases, good)
+    whole = [i for i, c in enumerate(cases) if c[0].startswith("whole ")]
+    unread = [cases[i][0] for i in whole if i not in good and i not in {x for x, _, _ in bad}]
     print("FUZZ part %s: %d cases (%d made for one fault each in all parts), %d bad, %.0f s" % (o.part, len(cases), made, len(bad), time.monotonic() - began), flush=True)
+    print("WHOLE %d of %d files that are not damaged were read%s; and %d damaged ones" % (len(whole) - len(unread), len(whole), "" if not unread else ", not: " + ", ".join(unread), len(good - set(whole))), flush=True)
     places = {}
     for i, what, text in bad:
         places.setdefault(what, []).append((cases[i][0], i, text))
@@ -411,7 +420,8 @@ def main():
             n, i, text = all_[0]
             write(os.path.join(o.out, "%02d_%s.%s" % (k, o.part.replace("/", "of"), cases[i][1])), cases[i][2])
             write(os.path.join(o.out, "%02d_%s.txt" % (k, o.part.replace("/", "of"))), (n + "\n" + what + "\n" + text).encode())
-    return 1 if bad else 0
+    # Files that nobody can read test nothing. Some kinds are not in every build (see NOTE), AMV has no whole file here.
+    return 1 if bad or [n for n in unread if not n.startswith(("whole amv", "whole pvr", "whole psb 1", "whole psb 2", "whole bmp"))] else 0
 
 
 if __name__ == "__main__":

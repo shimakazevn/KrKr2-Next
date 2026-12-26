@@ -3,6 +3,7 @@ as numbers: a sum of the picture and what the script has written down."""
 import ctypes
 import json
 import os
+import random
 import subprocess
 import sys
 import tempfile
@@ -40,7 +41,44 @@ class Frame(ctypes.Structure):
     _fields_ = [("size", ctypes.c_uint32), ("w", ctypes.c_uint32), ("h", ctypes.c_uint32), ("stride", ctypes.c_uint32), ("format", ctypes.c_uint32), ("serial", ctypes.c_uint64), ("r", ctypes.c_uint64 * 4), ("p", ctypes.c_void_p * 4)]
 
 
+def rough(lib, handle, r, at):
+    """What no host should do and one does some day: input of any kind, other sizes, away and back between two frames. False when it is over."""
+    strange = (0, 1, -1, 5, 700, 1e4, -1e4, 1e9, -1e9, 1e300, float("inf"), float("nan"))
+    whole = (0, 1, -1, 2, 7, 13, 27, 112, 255, 256, 65535, 65536, 2**31 - 1, -2**31)
+    for _ in range(r.randrange(12)):
+        e = Event(ctypes.sizeof(Event), r.choice((0, 1, 1, 2, 2, 3, 3, 4, 5, 6, 7, 8, 99)), r.getrandbits(63), *(r.choice(strange) if r.random() < 0.3 else r.uniform(0, 1300) for _ in range(4)),
+                  r.choice(whole), r.choice(whole), r.choice(whole), r.choice(whole), r.choice((0, 13, 65, 0x3042, 0xD800, 0xFFFF, 0x1F600, 0xFFFFFFFF)))
+        lib.engine_send_input(handle, ctypes.byref(e))
+    if r.random() < 0.1:
+        lib.engine_set_surface_size(handle, r.choice((0, 1, 2, 300, 1280, 4000)), r.choice((0, 1, 2, 300, 720, 3000)))
+    if r.random() < 0.05:
+        lib.engine_pause(handle)
+        lib.engine_tick(handle, 16)
+        lib.engine_resume(handle)
+    if r.random() < 0.1:
+        axes = (ctypes.c_float * 6)(*(r.choice((0, 1, -1, 5, float("nan"), float("inf"))) for _ in range(6)))
+        lib.engine_set_gamepad(r.choice(whole), r.getrandbits(32), axes)
+        lib.engine_remove_gamepad(r.choice(whole))
+    small = ctypes.create_string_buffer(r.choice((1, 2, 40)))
+    lib.engine_get_renderer_info(handle, small, len(small))
+    lib.engine_drain_startup_logs(handle, small, len(small), ctypes.byref(ctypes.c_uint32()))
+    if at < 5:
+        return True
+    assert lib.engine_destroy(handle) == 0
+    assert lib.engine_tick(handle, 16) != 0      # nothing is there any more, and nothing falls over
+    lib.engine_destroy(handle)
+    print("ROUGH over", flush=True)
+    print("ANSWER" + json.dumps({"lines": [], "ticks": 0, "ms": 0, "shown": 0, "sums": [], "cpu": 0}), flush=True)
+    sys.stdout.flush()
+    os._exit(0)
+
+
 def child(folder, app, plan):
+    if plan.get("disk"):        # no file can be larger than that: what a full disk looks like
+        import resource
+        import signal
+        signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
+        resource.setrlimit(resource.RLIMIT_FSIZE, (plan["disk"], plan["disk"]))
     lib = ctypes.CDLL(LIB, mode=os.RTLD_NOW)
     lib.engine_get_last_error.restype = ctypes.c_char_p
     out, version, handle = ctypes.create_string_buffer(1 << 20), ctypes.c_uint32(), ctypes.c_void_p()
@@ -56,6 +94,7 @@ def child(folder, app, plan):
     assert r == 0, lib.engine_get_last_error(handle)
     saves, touches, times, shown, sums = game["data"] + "/savedata/", sorted(plan["touches"]), [], 0, []
     begin = time.monotonic()
+    noise = random.Random(plan["noise"]) if "noise" in plan else None
     pixels = None
     while time.monotonic() - begin < plan["seconds"] and not os.path.exists(saves + "done.txt"):
         t = time.monotonic()
@@ -65,6 +104,8 @@ def child(folder, app, plan):
             assert lib.engine_send_input(handle, ctypes.byref(e)) == 0
         if plan.get("resize") and t - begin >= plan["resize"][0]:
             assert lib.engine_set_surface_size(handle, *plan.pop("resize")[1:]) == 0
+        if noise and not rough(lib, handle, noise, t - begin):
+            break
         a = time.perf_counter()
         r = lib.engine_tick(handle, 16)
         times.append(time.perf_counter() - a)
@@ -98,6 +139,8 @@ def play(script, files=None, touches=(), seconds=20, switches=None, beside=None,
         for n, b in (beside or {}).items():
             write(d + "/game/" + n, b)
         env = {**os.environ, "HOME": d, "XDG_DATA_HOME": d + "/share", **{"KRKR2_" + k: str(v) for k, v in {"log": 1, **(switches or {})}.items()}}
+        if os.environ.get("KRKR_ASAN"):
+            env.update(LD_PRELOAD=os.environ["KRKR_ASAN"], ASAN_OPTIONS="detect_leaks=0:detect_odr_violation=0:handle_segv=2:handle_abort=2")
         r = subprocess.run([*under, sys.executable, os.path.abspath(__file__), d + "/game", d + "/app", json.dumps({"touches": list(touches), "seconds": seconds, **plan})],
                            capture_output=True, text=True, errors="replace", timeout=seconds + 60, env=env, cwd=d)
         line = [x for x in r.stdout.splitlines() if x.startswith("ANSWER")]
