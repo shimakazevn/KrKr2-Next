@@ -37,7 +37,7 @@ target_compile_definitions(${PROJECT_NAME} INTERFACE
     -DUSE_UNICODE_FSTRING
 )
 
-if(NOT (APPLE OR ANDROID))
+if(NOT (APPLE OR ANDROID OR KRKR_SWITCH))
     # 启用 OpenMP 支持
     find_package(OpenMP)
     if(OpenMP_CXX_FOUND)
@@ -54,7 +54,10 @@ if(ANDROID)
     )
 endif()
 
-if(NOT ANDROID)
+if(KRKR_SWITCH)
+    target_link_libraries(${PROJECT_NAME} INTERFACE EGL GLESv2 glapi drm_nouveau nx)
+    message(STATUS "Switch — using Mesa EGL/GLESv2 from portlibs")
+elseif(NOT ANDROID)
     find_package(unofficial-angle CONFIG QUIET)
     if(unofficial-angle_FOUND)
         target_compile_definitions(${PROJECT_NAME} INTERFACE KRKR_USE_ANGLE=1)

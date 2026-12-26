@@ -20,7 +20,8 @@ set(VISUAL_SOURCE_FILES
     ${VISUAL_PATH}/GraphicsLoaderIntf.cpp
     ${VISUAL_PATH}/SaveTLG6.cpp
     ${VISUAL_PATH}/FreeType.cpp
-    ${VISUAL_PATH}/LoadJXR.cpp
+    $<$<NOT:$<BOOL:${KRKR_SWITCH}>>:${VISUAL_PATH}/LoadJXR.cpp>
+    $<$<BOOL:${KRKR_SWITCH}>:${CMAKE_SOURCE_DIR}/platforms/switch/compat/src/jxr_stub.cpp>
     ${VISUAL_PATH}/ImageFunction.cpp
     ${VISUAL_PATH}/tvpgl.cpp
     ${VISUAL_PATH}/LoadTLG.cpp
@@ -92,7 +93,10 @@ find_package(libavif CONFIG REQUIRED)
 target_link_libraries(${PROJECT_NAME} PRIVATE avif)
 
 # ANGLE (EGL + GLES2) — provides GL context and rendering.
-if(NOT ANDROID)
+if(KRKR_SWITCH)
+    target_link_libraries(${PROJECT_NAME} PRIVATE EGL GLESv2 glapi drm_nouveau nx)
+    message(STATUS "Switch — using Mesa EGL/GLESv2 from portlibs")
+elseif(NOT ANDROID)
     find_package(unofficial-angle CONFIG QUIET)
     if(unofficial-angle_FOUND)
         target_link_libraries(${PROJECT_NAME} PRIVATE
@@ -119,7 +123,9 @@ target_link_libraries(${PROJECT_NAME} PUBLIC
     $<IF:$<TARGET_EXISTS:libjpeg-turbo::turbojpeg>,libjpeg-turbo::turbojpeg,libjpeg-turbo::turbojpeg-static>
 )
 
-set(OpenCV_ROOT "${VCPKG_INSTALLED_DIR}/${VCPKG_TARGET_TRIPLET}/share/opencv4")
+if(NOT KRKR_SWITCH)
+    set(OpenCV_ROOT "${VCPKG_INSTALLED_DIR}/${VCPKG_TARGET_TRIPLET}/share/opencv4")
+endif()
 find_package(OpenCV REQUIRED)
 target_link_libraries(${PROJECT_NAME} PUBLIC
     opencv_imgproc

@@ -2,7 +2,7 @@ cmake_minimum_required(VERSION 3.16)
 
 project(engine_api LANGUAGES C CXX)
 
-if(IOS)
+if(IOS OR KRKR_SWITCH)
     add_library(engine_api STATIC
         src/engine_api.cpp
     )
@@ -23,7 +23,7 @@ endif()
 
 target_compile_features(engine_api PRIVATE cxx_std_17)
 
-if(IOS)
+if(IOS OR KRKR_SWITCH)
     # iOS static library: ensure symbols are visible so Dart FFI
     # DynamicLibrary.process() can find them when linked into Runner
     target_compile_definitions(engine_api PRIVATE ENGINE_API_EXPORT_SYMBOLS)
@@ -49,7 +49,7 @@ if(TARGET krkr2core AND TARGET krkr2plugin)
         endif()
     endforeach()
     
-    if(ANDROID)
+    if(ANDROID OR KRKR_SWITCH)
         # On Android, the linker strips unreferenced objects from static libraries.
         # Since plugins register themselves via static initializers, they appear unreferenced.
         # We must use --whole-archive to force the linker to include all plugin objects.
@@ -127,6 +127,10 @@ set_target_properties(engine_api PROPERTIES
 if(ANDROID)
     target_link_libraries(engine_api PRIVATE EGL GLESv3 log android)
     message(STATUS "engine_api: Android using system EGL/GLES3")
+endif()
+if(KRKR_SWITCH)
+    target_link_libraries(engine_api PRIVATE EGL GLESv2 glapi drm_nouveau nx)
+    message(STATUS "engine_api: Switch using Mesa EGL/GLESv2")
 endif()
 
 if("$ENV{KRKR_COUNT_ALLOCATIONS}")

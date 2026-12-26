@@ -40,22 +40,31 @@ set(PARSE_TAB_CPP_FILES)
 foreach(BISON_FILE ${BISON_FILES})
     get_filename_component(FILE_NAME ${BISON_FILE} NAME_WE)
 
-    execute_process(
-        TIMEOUT 5000
-        COMMAND ${BISON_EXECUTABLE} ${BISON_FILE}
-        WORKING_DIRECTORY ${GEN_CODE_BINARY_DIR}
-        COMMAND_ECHO STDOUT
-    )
+    if(KRKR_SWITCH AND NOT BISON_EXECUTABLE)
+        # devkitPro image has no bison; use the pre-generated parser checked
+        # into bison/ (same files the vcpkg build regenerates).
+        file(COPY_FILE ${CMAKE_CURRENT_LIST_DIR}/bison/${FILE_NAME}.tab.cpp
+             ${GEN_CODE_BINARY_DIR}/${FILE_NAME}.tab.cpp ONLY_IF_DIFFERENT)
+        file(COPY_FILE ${CMAKE_CURRENT_LIST_DIR}/bison/${FILE_NAME}.tab.hpp
+             ${GEN_CODE_BINARY_DIR}/${FILE_NAME}.tab.hpp ONLY_IF_DIFFERENT)
+    else()
+        execute_process(
+            TIMEOUT 5000
+            COMMAND ${BISON_EXECUTABLE} ${BISON_FILE}
+            WORKING_DIRECTORY ${GEN_CODE_BINARY_DIR}
+            COMMAND_ECHO STDOUT
+        )
 
-    add_custom_command(
-        OUTPUT
-            ${GEN_CODE_BINARY_DIR}/${FILE_NAME}.tab.cpp
-            ${GEN_CODE_BINARY_DIR}/${FILE_NAME}.tab.hpp
-        DEPENDS ${BISON_FILE}
-        COMMAND ${BISON_EXECUTABLE} ${BISON_FILE}
-        WORKING_DIRECTORY ${GEN_CODE_BINARY_DIR}
-        COMMENT "Generate Bison File From ${BISON_FILE}"
-    )
+        add_custom_command(
+            OUTPUT
+                ${GEN_CODE_BINARY_DIR}/${FILE_NAME}.tab.cpp
+                ${GEN_CODE_BINARY_DIR}/${FILE_NAME}.tab.hpp
+            DEPENDS ${BISON_FILE}
+            COMMAND ${BISON_EXECUTABLE} ${BISON_FILE}
+            WORKING_DIRECTORY ${GEN_CODE_BINARY_DIR}
+            COMMENT "Generate Bison File From ${BISON_FILE}"
+        )
+    endif()
 
     list(APPEND PARSE_TAB_CPP_FILES ${GEN_CODE_BINARY_DIR}/${FILE_NAME}.tab.cpp)
 endforeach()
