@@ -221,19 +221,8 @@ echo "Source of this build: https://github.com/shimakazevn/KrKr2-Next/tree/$(git
 install_name_tool -id "@executable_path/../Frameworks/libengine_api.dylib" \
     "$FRAMEWORKS_DIR/libengine_api.dylib" 2>/dev/null || true
 
-# Flutter/Xcode can leave absolute build-machine rpaths (for example
-# /usr/local/Frameworks or an Xcode toolchain Swift folder) ahead of the
-# bundled Frameworks folder. Remove every absolute rpath except macOS's own
-# Swift folder before signing, so the shipped app resolves FlutterMacOS and
-# libswift_Concurrency from inside the bundle or from macOS itself.
-while IFS= read -r -d '' macho; do
-    while IFS= read -r rpath; do
-        case "$rpath" in
-            @*|/usr/lib/swift|/usr/lib/swift/*) ;;
-            /*) install_name_tool -delete_rpath "$rpath" "$macho" 2>/dev/null || true ;;
-        esac
-    done < <(otool -l "$macho" 2>/dev/null | awk '/cmd LC_RPATH/{getline; getline; sub(/^[[:space:]]*path /, ""); sub(/ \(offset [0-9]+\)$/, ""); print}')
-done < <(find "$APP_BUNDLE/Contents" -type f -perm -111 -print0)
+# Flutter and Xcode leave folders of their own computers to look for libraries in. Before signing, as this changes the files.
+python3 "$PROJECT_ROOT/tests/desktop/check_macos.py" --settle "$APP_BUNDLE"
 
 # Re-sign the .app bundle (ad-hoc signing for local development)
 # Must specify --entitlements to preserve sandbox permissions (e.g. file picker)
