@@ -5,7 +5,8 @@ import re
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-NOT_BUILT = {"json.dll", "krkrsteam.dll", "steam_api.dll", "DrawDeviceForSteam.dll"}  # left out on purpose, bridge/engine_api/CMakeLists.txt
+NOT_BUILT = {"json.dll", "krkrsteam.dll", "steam_api.dll", "DrawDeviceForSteam.dll",  # left out on purpose, bridge/engine_api/CMakeLists.txt
+             "krkrlive2d.dll"}  # only with ENABLE_CUBISM, on no platform now
 
 
 def names():
