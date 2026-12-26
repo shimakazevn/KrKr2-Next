@@ -417,10 +417,18 @@ namespace TJS {
 
     //---------------------------------------------------------------------------
     void tTJSCustomObject::Finalize() {
-        // call this object's "finalize"
+        // Call this object's "finalize".  Cleanup must not abort the game:
+        // a script finalize that touches a member already gone (seen on iOS
+        // when a WIN32Dialog form closed: 'Member "allBitmaps" does not
+        // exist') would otherwise surface as a fatal script exception and
+        // skip the member cleanup below.  Swallow script errors here and
+        // always finish invalidating the object.
         if(CallFinalize) {
-            FuncCall(0, finalize_name.c_str(), finalize_name.GetHint(), nullptr,
-                     0, nullptr, this);
+            try {
+                FuncCall(0, finalize_name.c_str(), finalize_name.GetHint(),
+                         nullptr, 0, nullptr, this);
+            } catch(const eTJSError &) {
+            }
         }
 
         for(tjs_int i = TJS_MAX_NATIVE_CLASS - 1; i >= 0; i--) {
