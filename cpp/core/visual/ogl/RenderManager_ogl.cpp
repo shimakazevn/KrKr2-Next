@@ -1120,9 +1120,11 @@ protected:
                 return;
         }
         bool rearranged = false;
-        if(GL_CHECK_unpack_subimage) {
-            glPixelStorei(GL_UNPACK_ROW_LENGTH, pitch / pixsize);
-        } else if(pitch != w * pixsize) {
+        const bool use_unpack = GL_CHECK_unpack_subimage && pitch > 0 &&
+            (pitch % (int)pixsize) == 0;
+        if(use_unpack) {
+            glPixelStorei(GL_UNPACK_ROW_LENGTH, pitch / (int)pixsize);
+        } else if(pitch != (int)(w * pixsize)) {
             rearranged = true;
             unsigned int arrpitch = w * pixsize;
             unsigned char *arr = new unsigned char[arrpitch * h], *p = arr;
@@ -1133,7 +1135,7 @@ protected:
         TVPUploadedBytes += 4ull * w * h;
         glTexSubImage2D(GL_TEXTURE_2D, 0, x, y, w, h, pixfmt, GL_UNSIGNED_BYTE,
                         src);
-        if(GL_CHECK_unpack_subimage)
+        if(use_unpack)
             glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
         if(rearranged)
             delete[] src;
@@ -1736,13 +1738,13 @@ public:
         if(pitch == iw * pixsize ||
            ((pitch & 7) == 0 && pitch - iw * pixsize < 8)) {
             InternalInit(pixel, iw, ih, pitch);
-        } else if(GL_CHECK_unpack_subimage) {
+        } else if(GL_CHECK_unpack_subimage && pitch > 0 && (pitch % pixsize) == 0) {
             InternalInit(nullptr, iw, ih, 0);
             InternalUpdate(pixel, pitch, 0, 0, iw, ih);
         } else { // rearrange
             InternalInit(nullptr, iw, ih, 0);
-            PixelData = new unsigned char[internalW * internalH * 4];
-            int linesize = internalW * pixsize, dstpitch = internalW * 4;
+            int linesize = internalW * pixsize, dstpitch = internalW * pixsize;
+            PixelData = new unsigned char[dstpitch * internalH];
             unsigned char *src = (unsigned char *)pixel;
             unsigned char *dst = (unsigned char *)PixelData;
             for(unsigned int y = 0; y < internalH; ++y) {
