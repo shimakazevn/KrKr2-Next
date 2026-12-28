@@ -24,6 +24,7 @@
 #include "tjsArray.h"
 #include "SysInitIntf.h"
 #include "XP3Archive.h"
+#include "Xp3HnpLookup.h"
 #include "TickCount.h"
 #include "ncbind.hpp"
 
@@ -613,11 +614,47 @@ void tTVPArchive::AddToHash() {
     tjs_uint Count = GetCount();
     tjs_uint i;
     Hash.reserve(Count);
+    HasHashedEntries = false;
     for(i = 0; i < Count; i++) {
         ttstr name = GetName(i);
         NormalizeInArchiveStorageName(name);
+        if(!HasHashedEntries && xp3hnp::IsHashedEntryPath(name)) {
+            HasHashedEntries = true;
+        }
         Hash[name] = i;
     }
+}
+
+//---------------------------------------------------------------------------
+bool tTVPArchive::HasHnpEntries() {
+    if(!Init) {
+        Init = true;
+        AddToHash();
+    }
+    return HasHashedEntries;
+}
+
+//---------------------------------------------------------------------------
+bool tTVPArchive::FindWithHnpFallback(const ttstr &name, tjs_uint &out_idx) {
+    if(!HasHashedEntries) return false;
+    ttstr dir, leaf;
+    xp3hnp::SplitDirAndFile(name, dir, leaf);
+    if(leaf.IsEmpty()) return false;
+    const ttstr fhash = xp3hnp::FileHashHexLower(leaf);
+
+    // 1. Plaintext dir + hashed leaf (e.g. image/sys/<64hex>)
+    auto p = Hash.find(dir + fhash);
+    if(p != Hash.end()) { out_idx = p->second; return true; }
+
+    // 2. Hashed dir + hashed leaf (e.g. <16hex>/<64hex>)
+    if(!dir.IsEmpty()) {
+        const ttstr dhash = xp3hnp::PathHashHexLower(dir);
+        p = Hash.find(dhash + TJS_W("/") + fhash);
+        if(p != Hash.end()) { out_idx = p->second; return true; }
+        p = Hash.find(dhash + TJS_W("/") + leaf);
+        if(p != Hash.end()) { out_idx = p->second; return true; }
+    }
+    return false;
 }
 
 //---------------------------------------------------------------------------
@@ -631,11 +668,16 @@ tTJSBinaryStream *tTVPArchive::CreateStream(const ttstr &name) {
     }
 
     const auto p = Hash.find(name);
-    if(p == Hash.end())
-        TVPThrowExceptionMessage(TVPStorageInArchiveNotFound, name,
-                                 ArchiveName);
+    if(p != Hash.end())
+        return CreateStreamByIndex(p->second);
 
-    return CreateStreamByIndex(p->second);
+    tjs_uint hnp_idx = 0;
+    if(FindWithHnpFallback(name, hnp_idx))
+        return CreateStreamByIndex(hnp_idx);
+
+    TVPThrowExceptionMessage(TVPStorageInArchiveNotFound, name,
+                             ArchiveName);
+    return nullptr;
 }
 
 //---------------------------------------------------------------------------
@@ -648,7 +690,11 @@ bool tTVPArchive::IsExistent(const ttstr &name) {
         AddToHash();
     }
 
-    return Hash.find(name) != Hash.end();
+    if(Hash.find(name) != Hash.end())
+        return true;
+
+    tjs_uint hnp_idx = 0;
+    return FindWithHnpFallback(name, hnp_idx);
 }
 
 //---------------------------------------------------------------------------
@@ -1109,6 +1155,46 @@ static tjs_uint TVPIndexAutoPathIntoTable(const ttstr &path, tTVPAutoPathTable &
                     }
                 }
             }
+
+            // xp3hnp fallback: index hashed subdirectories and hashed leaves when present
+            if(arc->HasHnpEntries()) {
+                const ttstr arcBase(path, (int)(sharp_pos - path.c_str()) + 1);
+                if(in_arc_name_len > 0) {
+                    const ttstr dhashPrefix = xp3hnp::PathHashHexLower(in_arc_name) + TJS_W("/");
+                    tjs_int hi = arc->GetFirstIndexStartsWith(dhashPrefix);
+                    if(hi != -1) {
+                        const ttstr dhashPath = arcBase + dhashPrefix;
+                        for(; hi < (tjs_int)storagecount; hi++) {
+                            ttstr name = arc->GetName(hi);
+                            if(!name.StartsWith(dhashPrefix)) break;
+                            if(!TJS_strchr(name.c_str() + dhashPrefix.GetLen(), TJS_W('/'))) {
+                                ttstr sname = TVPExtractStorageName(name);
+                                tTVPArchive::NormalizeInArchiveStorageName(sname);
+                                table.Add(sname, dhashPath);
+                                count++;
+                            }
+                        }
+                    }
+                } else {
+                    // Indexing archive root: also expose leaves inside 16-hex hashed subdirs
+                    // (e.g. syslangtext_*.ini in 0c691c2b20712471/)
+                    for(tjs_uint hi = 0; hi < storagecount; hi++) {
+                        ttstr name = arc->GetName(hi);
+                        const tjs_char *np = name.c_str();
+                        const tjs_char *sl = TJS_strchr(np, TJS_W('/'));
+                        if(sl && !TJS_strchr(sl + 1, TJS_W('/'))) {
+                            const size_t dirLen = static_cast<size_t>(sl - np);
+                            if(xp3hnp::IsHexLen(np, dirLen, 16)) {
+                                ttstr dhashPath = arcBase + ttstr(np, static_cast<tjs_int>(dirLen + 1));
+                                ttstr sname(sl + 1);
+                                tTVPArchive::NormalizeInArchiveStorageName(sname);
+                                table.Add(sname, dhashPath);
+                                count++;
+                            }
+                        }
+                    }
+                }
+            }
         } catch(...) {
             throw;
         }
@@ -1260,6 +1346,18 @@ ttstr TVPGetPlacedPath(const ttstr &_name) {
         ttstr found = *result + storagename;
         TVPAutoPathCache.Add(name, found);
         return found;
+    }
+
+    // xp3hnp fallback: lookup BLAKE2s-256(leaf + "xp3hnp") in overlay/autopath tables
+    if(!storagename.IsEmpty() && !xp3hnp::IsHexLen(storagename.c_str(), static_cast<size_t>(storagename.GetLen()), 64)) {
+        const ttstr fhash = xp3hnp::FileHashHexLower(storagename);
+        ttstr *hres = TVPOverlayTable.Find(fhash);
+        if(!hres) hres = TVPAutoPathTable.Find(fhash);
+        if(hres) {
+            ttstr found = *hres + fhash;
+            TVPAutoPathCache.Add(name, found);
+            return found;
+        }
     }
 
     // Transparent alias fallback: try dx_ and dxlow_ prefixes (common in E-mote / emotedx archives)
