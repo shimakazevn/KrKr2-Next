@@ -545,7 +545,8 @@ bool ReadCurrentFrameRgba(const FrameReadbackLayout& layout, void* out_pixels) {
   }
 #endif
 
-  glFinish();
+  // glReadPixels waits for the drawing it reads; a glFinish before it
+  // only stalls the pipeline twice.
   glPixelStorei(GL_PACK_ALIGNMENT, 4);
   glReadPixels(static_cast<GLint>(layout.read_x),
                static_cast<GLint>(layout.read_y),
@@ -558,17 +559,22 @@ bool ReadCurrentFrameRgba(const FrameReadbackLayout& layout, void* out_pixels) {
     return false;
   }
 
-  auto* bytes = static_cast<uint8_t*>(out_pixels);
-  const size_t row_bytes = static_cast<size_t>(layout.stride_bytes);
-  std::vector<uint8_t> row_buffer(row_bytes);
-  const uint32_t half_rows = layout.height / 2u;
-  for (uint32_t y = 0; y < half_rows; ++y) {
-    uint8_t* row_top = bytes + static_cast<size_t>(y) * row_bytes;
-    uint8_t* row_bottom =
-        bytes + static_cast<size_t>(layout.height - 1u - y) * row_bytes;
-    std::memcpy(row_buffer.data(), row_top, row_bytes);
-    std::memcpy(row_top, row_bottom, row_bytes);
-    std::memcpy(row_bottom, row_buffer.data(), row_bytes);
+  // Without a native window the present blit already flipped the picture
+  // (pbuffer/IOSurface), so the readback is top-down as Dart wants it.
+  // A native window presents bottom-up and still needs the row flip.
+  if (egl.HasNativeWindow()) {
+    auto* bytes = static_cast<uint8_t*>(out_pixels);
+    const size_t row_bytes = static_cast<size_t>(layout.stride_bytes);
+    std::vector<uint8_t> row_buffer(row_bytes);
+    const uint32_t half_rows = layout.height / 2u;
+    for (uint32_t y = 0; y < half_rows; ++y) {
+      uint8_t* row_top = bytes + static_cast<size_t>(y) * row_bytes;
+      uint8_t* row_bottom =
+          bytes + static_cast<size_t>(layout.height - 1u - y) * row_bytes;
+      std::memcpy(row_buffer.data(), row_top, row_bytes);
+      std::memcpy(row_top, row_bottom, row_bytes);
+      std::memcpy(row_bottom, row_buffer.data(), row_bytes);
+    }
   }
 
   return true;

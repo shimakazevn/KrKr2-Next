@@ -99,6 +99,23 @@ class EngineFfiBridge {
 
   final EngineBindings _bindings;
   Pointer<Void> _handle = nullptr;
+
+  // One readback buffer, grown as needed and reused every frame. A fresh
+  // multi-megabyte calloc plus a full copy into a Dart list per frame was
+  // a large part of the Linux lag. The pixels handed out are a view of
+  // this buffer: valid until the next readFrame call, which is how every
+  // caller already uses them (decode/upload finishes before polling on).
+  Pointer<Uint8> _frameBuffer = nullptr;
+  int _frameBufferSize = 0;
+
+  Pointer<Uint8> _frameBufferFor(int size) {
+    if (_frameBufferSize < size) {
+      if (_frameBuffer != nullptr) calloc.free(_frameBuffer);
+      _frameBuffer = calloc<Uint8>(size);
+      _frameBufferSize = size;
+    }
+    return _frameBuffer;
+  }
   static String _lastCreateError = '';
   static String get lastCreateError => _lastCreateError;
 
@@ -183,6 +200,11 @@ class EngineFfiBridge {
     final result = _bindings.engineDestroy(current);
     if (result == kEngineResultOk) {
       _handle = nullptr;
+      if (_frameBuffer != nullptr) {
+        calloc.free(_frameBuffer);
+        _frameBuffer = nullptr;
+        _frameBufferSize = 0;
+      }
     }
     return result;
   }
@@ -360,20 +382,16 @@ class EngineFfiBridge {
       return Uint8List(0);
     }
 
-    final buffer = calloc<Uint8>(bufferSize);
-    try {
-      final result = _bindings.engineReadFrameRgba(
-        _handle,
-        buffer.cast<Void>(),
-        bufferSize,
-      );
-      if (result != kEngineResultOk) {
-        return null;
-      }
-      return Uint8List.fromList(buffer.asTypedList(bufferSize));
-    } finally {
-      calloc.free(buffer);
+    final buffer = _frameBufferFor(bufferSize);
+    final result = _bindings.engineReadFrameRgba(
+      _handle,
+      buffer.cast<Void>(),
+      bufferSize,
+    );
+    if (result != kEngineResultOk) {
+      return null;
     }
+    return buffer.asTypedList(bufferSize);
   }
 
   EngineFrameData? readFrameRgbaWithDesc({int maxRetries = 1}) {
@@ -388,27 +406,23 @@ class EngineFfiBridge {
         return EngineFrameData(info: frameDesc, pixels: Uint8List(0));
       }
 
-      final Pointer<Uint8> buffer = calloc<Uint8>(bufferSize);
-      try {
-        final int result = _bindings.engineReadFrameRgba(
-          _handle,
-          buffer.cast<Void>(),
-          bufferSize,
+      final Pointer<Uint8> buffer = _frameBufferFor(bufferSize);
+      final int result = _bindings.engineReadFrameRgba(
+        _handle,
+        buffer.cast<Void>(),
+        bufferSize,
+      );
+      if (result == kEngineResultOk) {
+        return EngineFrameData(
+          info: frameDesc,
+          pixels: buffer.asTypedList(bufferSize),
         );
-        if (result == kEngineResultOk) {
-          return EngineFrameData(
-            info: frameDesc,
-            pixels: Uint8List.fromList(buffer.asTypedList(bufferSize)),
-          );
-        }
-        // Surface size can race with frame read; retry once with fresh desc.
-        if (result == kEngineResultInvalidArgument && attempt < maxRetries) {
-          continue;
-        }
-        return null;
-      } finally {
-        calloc.free(buffer);
       }
+      // Surface size can race with frame read; retry once with fresh desc.
+      if (result == kEngineResultInvalidArgument && attempt < maxRetries) {
+        continue;
+      }
+      return null;
     }
     return null;
   }

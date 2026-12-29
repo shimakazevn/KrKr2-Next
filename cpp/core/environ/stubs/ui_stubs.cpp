@@ -358,7 +358,11 @@ public:
         // When using a native OGL texture from the engine (GPU path), the
         // texture is already in OGL convention (bottom-up), so we may need
         // to flip when rendering to IOSurface but not to Pbuffer/WindowSurface.
-        glUniform1f(blit_flipy_uniform_, egl.HasIOSurface() ? 1.0f : 0.0f);
+        // A pbuffer is read back with glReadPixels, which returns the
+        // bottom row first. Flipping here makes the readback come out
+        // top-down directly, so no CPU row-flip is needed afterwards
+        // (see ReadCurrentFrameRgba). A native window presents as-is.
+        glUniform1f(blit_flipy_uniform_, egl.HasNativeWindow() ? 0.0f : 1.0f);
 
         // Compute UV scale to handle power-of-two textures.
         // The engine texture's logical size (tw x th) may be smaller
@@ -398,15 +402,12 @@ public:
         // In IOSurface/WindowSurface mode, glFlush() is sufficient —
         // IOSurface has GPU-GPU sync, and WindowSurface (SurfaceTexture)
         // is synchronized by eglSwapBuffers in TVPForceSwapBuffer.
-        // In Pbuffer mode, glFinish() is required because the legacy
-        // path uses glReadPixels which needs GPU to be done.
+        // glReadPixels synchronises by itself, so a pbuffer needs no
+        // glFinish here; that was a second full GPU stall per frame.
         // A window needs neither: eglSwapBuffers follows right away and submits
         // everything at once.
-        if (egl.HasNativeWindow()) {
-        } else if (egl.HasIOSurface()) {
+        if (!egl.HasNativeWindow()) {
             glFlush();
-        } else {
-            glFinish();
         }
 
         // Mark the frame as dirty so TVPForceSwapBuffer() knows there is

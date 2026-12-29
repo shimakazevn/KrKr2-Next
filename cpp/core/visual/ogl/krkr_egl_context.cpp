@@ -9,6 +9,7 @@
 #include <GLES2/gl2.h>
 #include <GLES3/gl3.h>
 #include <spdlog/spdlog.h>
+#include <string>
 #if defined(__linux__) && !defined(__ANDROID__)
 #include <EGL/eglext.h>
 #include <vector>
@@ -263,6 +264,16 @@ bool EGLContextManager::Initialize(uint32_t width, uint32_t height,
     };
     spdlog::info("GL_RENDERER: {}", safeGlString(GL_RENDERER));
     spdlog::info("GL_VERSION: {}", safeGlString(GL_VERSION));
+    {
+        // Software rendering is silent and looks exactly like "the game is
+        // extremely laggy". Say so plainly in the log when it happens.
+        const std::string renderer = safeGlString(GL_RENDERER);
+        if (renderer.find("llvmpipe") != std::string::npos ||
+            renderer.find("SwiftShader") != std::string::npos ||
+            renderer.find("softpipe") != std::string::npos) {
+            spdlog::warn("GL_RENDERER is software rendering ({}): no GPU is being used, frames will be slow. Check the graphics driver / EGL display.", renderer);
+        }
+    }
     spdlog::default_logger()->flush();
 
     // Check for GL errors after context creation

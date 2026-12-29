@@ -224,6 +224,19 @@ class EngineSurfaceState extends State<EngineSurface> {
       return;
     }
     _devicePixelRatio = devicePixelRatio <= 0 ? 1.0 : devicePixelRatio;
+    if (defaultTargetPlatform == TargetPlatform.linux) {
+      // Linux has no Flutter texture target yet, so every frame is read
+      // back through the CPU. Rendering past 1080p only multiplies that
+      // readback; the picture is scaled up by Flutter instead. The capped
+      // ratio is also what pointer coordinates are scaled by, so input
+      // stays in step with the surface.
+      final double physW = size.width * _devicePixelRatio;
+      final double physH = size.height * _devicePixelRatio;
+      double scale = 1.0;
+      if (physW > 1920) scale = 1920 / physW;
+      if (physH * scale > 1080) scale = 1080 / physH;
+      if (scale < 1.0) _devicePixelRatio *= scale;
+    }
     final int width = (size.width * _devicePixelRatio).round().clamp(1, 16384);
     final int height = (size.height * _devicePixelRatio).round().clamp(
       1,
@@ -326,6 +339,8 @@ class EngineSurfaceState extends State<EngineSurface> {
         return;
       }
     } catch (error) {
+      // Do not retry a target that cannot be made on every resize.
+      _withoutTarget = true;
       if (mounted) _reportError('surface setup failed: $error');
     } finally {
       _settling = false;
@@ -373,6 +388,11 @@ class EngineSurfaceState extends State<EngineSurface> {
           await target.dispose();
         }
       }
+    }
+    if (defaultTargetPlatform == TargetPlatform.linux) {
+      // The Linux plugin has no texture registrar; asking only throws and
+      // spams the log. The readback path below is the Linux path for now.
+      return null;
     }
     final int? textureId = await bridge.createTexture(
       width: width,
