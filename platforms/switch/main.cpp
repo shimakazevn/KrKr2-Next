@@ -41,6 +41,7 @@ constexpr const char* kSavePath = "/Maitetsu/save";
 constexpr const char* kCachePath = "/Maitetsu/cache";
 constexpr const char* kLogPath = "/Maitetsu/switch.log";
 constexpr const char* kLogBefore = "/Maitetsu/switch.previous.log";
+constexpr const char* kControlsSeen = "/Maitetsu/.controls_seen";
 constexpr int kAppVersion = 1;
 
 FILE* g_log = nullptr;
@@ -67,6 +68,28 @@ void tell(const char* what, const std::string& more) {
     log_line("%s | %s", what, more.c_str());
     ErrorApplicationConfig box;
     if (R_SUCCEEDED(errorApplicationCreate(&box, what, more.c_str()))) errorApplicationShow(&box);
+}
+
+// The button table, shown once on first launch and again whenever Plus is
+// pressed. Without this the mapping existed but was invisible, so playing
+// meant groping for buttons. Keep this text in step with the table set in
+// main() and with the B interception in send_pad().
+void show_controls(engine_handle_t engine) {
+    engine_release_gamepads();
+    engine_pause(engine);
+    tell("Controls",
+         "A: next / confirm\n"
+         "B: back / menu (right-click)\n"
+         "X: backlog (previous text)\n"
+         "Y: auto-play\n"
+         "L: quick save    ZL: quick load\n"
+         "R / ZR: hold to skip\n"
+         "- : game settings\n"
+         "+ : this help\n"
+         "D-pad / left stick: move focus\n"
+         "Touch: tap = click, two fingers = top bar\n\n"
+         "Press + any time to see this again.");
+    engine_resume(engine);
 }
 
 // A text in an answer of the engine. Only for texts without quotes in them, as its own words are.
@@ -176,7 +199,12 @@ float trigger_norm(Sint16 value) {
     return std::clamp(static_cast<float>(value) / 32767.0f, 0.0f, 1.0f);
 }
 
-void send_pad(SDL_GameController* pad, int32_t id) {
+struct PadState {
+    uint32_t buttons = 0;
+};
+
+void send_pad(SDL_GameController* pad, int32_t id, engine_handle_t engine,
+              const SurfaceSize& surface, PadState& state) {
     std::array<float, 6> axes{};
     if (pad) {
         axes[0] = axis_norm(SDL_GameControllerGetAxis(pad, SDL_CONTROLLER_AXIS_LEFTX));
@@ -186,7 +214,26 @@ void send_pad(SDL_GameController* pad, int32_t id) {
         axes[4] = trigger_norm(SDL_GameControllerGetAxis(pad, SDL_CONTROLLER_AXIS_TRIGGERLEFT));
         axes[5] = trigger_norm(SDL_GameControllerGetAxis(pad, SDL_CONTROLLER_AXIS_TRIGGERRIGHT));
     }
-    engine_set_gamepad(id, xinput_buttons(pad), axes.data());
+    const uint32_t buttons = xinput_buttons(pad);
+    // Log every change, so a real-device log proves whether SDL's A/B are
+    // the printed Nintendo A/B or swapped by position.
+    if (buttons != state.buttons) {
+        log_line("pad buttons %04x -> %04x", state.buttons, buttons);
+    }
+    // B is back/menu: a right-click, which every KAG screen takes as
+    // cancel. Escape (the old table entry) is not understood everywhere.
+    constexpr uint32_t kB = 0x2000;
+    if ((buttons & kB) && !(state.buttons & kB)) {
+        engine_input_event_t back{};
+        back.struct_size = sizeof(back);
+        back.type = ENGINE_INPUT_EVENT_BACK;
+        back.timestamp_micros = static_cast<uint64_t>(SDL_GetTicks64()) * 1000ull;
+        back.x = surface.width / 2.0;
+        back.y = surface.height / 2.0;
+        engine_send_input(engine, &back);
+    }
+    state.buttons = buttons;
+    engine_set_gamepad(id, buttons & ~kB, axes.data());
 }
 
 void send_pointer(engine_handle_t engine, uint32_t type, double x, double y,
@@ -321,6 +368,13 @@ int main(int argc, char** argv) {
     engine_set_surface_size(engine, static_cast<uint32_t>(surface.width),
                             static_cast<uint32_t>(surface.height));
 
+    // A B X Y L R ZL ZR Minus Plus L3 R3. B does nothing in the table
+    // because the shell turns it into a right-click (see send_pad); Plus
+    // asks for the menu, which the shell answers with the controls box.
+    const int32_t button_codes[12] = {0x0D, 0, 0x21, 0x75, 0x71, 0x11,
+                                      0x72, 0x11, 0x77, -1, 0, 0};
+    engine_set_gamepad_buttons(button_codes);
+
     const AppletType kind = appletGetAppletType();
     if (kind != AppletType_Application && kind != AppletType_SystemApplication) {
         tell("Not enough memory in this mode.", "Started from the album, a program only gets a small part of the memory. Hold R while starting an installed game to open the homebrew menu, and start Maitetsu from there.");
@@ -345,7 +399,19 @@ int main(int argc, char** argv) {
         }
     }
 
+    if (running) {
+        struct stat seen {};
+        if (stat(kControlsSeen, &seen) != 0) {
+            show_controls(engine);
+            if (FILE* flag = std::fopen(kControlsSeen, "w")) std::fclose(flag);
+        }
+    }
+
+    PadState pad_state;
     uint64_t last_ticks = SDL_GetTicks64();
+    uint64_t stat_since = last_ticks;
+    uint32_t stat_frames = 0, stat_shown = 0;
+    uint64_t stat_tick_ms = 0, stat_tick_max = 0;
 
     while (running && appletMainLoop()) {
         const SurfaceSize wanted = desired_surface();
@@ -438,7 +504,15 @@ int main(int argc, char** argv) {
             }
         }
 
-        if (pad) send_pad(pad, pad_id);
+        if (pad) send_pad(pad, pad_id, engine, surface, pad_state);
+
+        // Plus (or Minus+Plus held) asks for the menu: show the buttons.
+        uint32_t menu_asked = 0;
+        if (engine_take_gamepad_menu(&menu_asked) == ENGINE_RESULT_OK && menu_asked) {
+            show_controls(engine);
+            pad_state.buttons = 0;
+            last_ticks = SDL_GetTicks64();
+        }
 
         const uint64_t now = SDL_GetTicks64();
         const uint32_t delta_ms = static_cast<uint32_t>(std::clamp<uint64_t>(now - last_ticks, 1, 100));
@@ -462,6 +536,27 @@ int main(int argc, char** argv) {
         // The engine shows a new picture itself, which waits for the screen. Without one nothing waits, so it is done here.
         uint32_t shown = 0;
         engine_get_frame_rendered_flag(engine, &shown);
+        {
+            const uint64_t tick_ms = SDL_GetTicks64() - now;
+            ++stat_frames;
+            if (shown) ++stat_shown;
+            stat_tick_ms += tick_ms;
+            if (tick_ms > stat_tick_max) stat_tick_max = tick_ms;
+            const uint64_t stat_now = SDL_GetTicks64();
+            if (stat_now - stat_since >= 10000 && stat_frames) {
+                log_line("frames: %u ticks in %llu ms (%.1f/s), %u shown, tick avg %.2f ms max %llu ms, surface %dx%d docked=%d",
+                         stat_frames,
+                         static_cast<unsigned long long>(stat_now - stat_since),
+                         stat_frames * 1000.0 / static_cast<double>(stat_now - stat_since),
+                         stat_shown,
+                         static_cast<double>(stat_tick_ms) / stat_frames,
+                         static_cast<unsigned long long>(stat_tick_max),
+                         surface.width, surface.height, surface.docked ? 1 : 0);
+                stat_since = stat_now;
+                stat_frames = stat_shown = 0;
+                stat_tick_ms = stat_tick_max = 0;
+            }
+        }
         if (!shown) {
             const uint64_t spent = SDL_GetTicks64() - now;
             if (spent < 15) SDL_Delay(static_cast<Uint32>(15 - spent));

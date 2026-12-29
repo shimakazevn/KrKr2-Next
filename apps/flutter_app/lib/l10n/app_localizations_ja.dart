@@ -429,4 +429,7 @@ class AppLocalizationsJa extends AppLocalizations {
 
   @override
   String get scrapeAfterAddYes => 'はい';
+
+  @override
+  String get gameDetails => 'ゲーム詳細';
 }

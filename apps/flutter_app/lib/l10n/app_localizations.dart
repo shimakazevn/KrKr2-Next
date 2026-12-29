@@ -891,6 +891,12 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Yes'**
   String get scrapeAfterAddYes;
+
+  /// No description provided for @gameDetails.
+  ///
+  /// In en, this message translates to:
+  /// **'Game details'**
+  String get gameDetails;
 }
 
 class _AppLocalizationsDelegate

@@ -155,5 +155,6 @@
 
   "scrapeAfterAddPrompt": "是否刮削该游戏？选择「是」将搜索并填写名称与封面。",
   "scrapeAfterAddNo": "否",
-  "scrapeAfterAddYes": "是"
+  "scrapeAfterAddYes": "是",
+  "gameDetails": "游戏详情"
 }

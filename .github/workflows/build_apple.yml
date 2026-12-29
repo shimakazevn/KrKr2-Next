@@ -162,6 +162,42 @@ jobs:
           codesign -d --entitlements - "$RUNNER_TEMP/package/KrKr2 Next.app" 2>&1 | grep -A1 app-sandbox || true
           python3 tests/desktop/smoke.py "$RUNNER_TEMP/package/KrKr2 Next.app" dist/smoke 2>&1 | tee dist/smoke/smoke.log
 
+      # The zip is the CI artifact; testers get a DMG. A zip invites
+      # extracting with a tool (or onto a filesystem) that flattens the
+      # framework symlinks, which is how a real Mac ended up with an app
+      # that could not find flutter_assets/icudtl.dat and crashed on open.
+      # A DMG has no extraction step and one obvious install place.
+      - name: Package the macOS app as a DMG for testers
+        run: |
+          set -e
+          app="apps/flutter_app/build/macos/Build/Products/Release/KrKr2 Next.app"
+          staging="$RUNNER_TEMP/dmg"
+          rm -rf "$staging" && mkdir -p "$staging"
+          ditto "$app" "$staging/KrKr2 Next.app"
+          ln -s /Applications "$staging/Applications"
+          printf '%s\n' \
+            'Maitetsu for macOS (Apple Silicon)' \
+            '' \
+            '1. Drag "KrKr2 Next.app" onto the Applications folder.' \
+            '2. First launch: right-click the app in Applications, choose Open, then Open again.' \
+            '   (The app is not notarized yet, so macOS asks once.)' \
+            '3. In the app, select your Windows game folder - the folder that' \
+            '   contains data.xp3. Do not use the phone DAT file on Mac.' \
+            '4. After that the app opens straight into the game.' \
+            > "$staging/README.txt"
+          hdiutil create -volname Maitetsu -srcfolder "$staging" -ov -format UDZO \
+            dist/Maitetsu-macOS-arm64.dmg
+          (cd dist && shasum -a 256 Maitetsu-macOS-arm64.dmg | tee Maitetsu-macOS-arm64.dmg.sha256)
+          mount="$RUNNER_TEMP/dmg-mount"
+          rm -rf "$mount" && mkdir -p "$mount"
+          hdiutil attach dist/Maitetsu-macOS-arm64.dmg -nobrowse -mountpoint "$mount"
+          test -L "$mount/Applications"
+          test -d "$mount/KrKr2 Next.app/Contents/Frameworks/App.framework/Resources/flutter_assets"
+          test -f "$mount/KrKr2 Next.app/Contents/Frameworks/FlutterMacOS.framework/Resources/icudtl.dat"
+          codesign --verify --deep --strict "$mount/KrKr2 Next.app"
+          hdiutil detach "$mount"
+          ls -l dist
+
       - uses: actions/upload-artifact@v4
         if: always()
         with:

@@ -426,4 +426,7 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get scrapeAfterAddYes => '是';
+
+  @override
+  String get gameDetails => '游戏详情';
 }

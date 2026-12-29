@@ -196,5 +196,6 @@
 
   "scrapeAfterAddPrompt": "Scrape this game? Choose Yes to search and fill in name and cover.",
   "scrapeAfterAddNo": "No",
-  "scrapeAfterAddYes": "Yes"
+  "scrapeAfterAddYes": "Yes",
+  "gameDetails": "Game details"
 }

@@ -103,7 +103,10 @@ public:
                 if(down) _last = key, _since = now, _times = 0;
                 else if(key == _last) _last = -1;
             }
-            if(_last >= 0 && now - _since >= kHold && (now - _since - kHold) / kAgain >= _times) _times = (now - _since - kHold) / kAgain + 1, again = 1u << _last;
+            // Save and load never repeat while held: groping for a button
+            // must not save or load over and over.
+            const int last_code = _last < 0 ? 0 : (_last < kArrows ? 0x25 + _last : codes[static_cast<size_t>(_last - kArrows)]);
+            if(_last >= 0 && last_code != 0x71 && last_code != 0x72 && now - _since >= kHold && (now - _since - kHold) / kAgain >= _times) _times = (now - _since - kHold) / kAgain + 1, again = 1u << _last;
         }
         const auto code = [&](int key) { return key < kArrows ? 0x25 + key : codes[static_cast<size_t>(key - kArrows)]; };
         if(!changes.empty()) _steers = true;

@@ -442,4 +442,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get scrapeAfterAddYes => 'Yes';
+
+  @override
+  String get gameDetails => 'Game details';
 }

@@ -17,6 +17,10 @@ class PrefsKeys {
   static const String themeMode = 'krkr2_theme_mode';
   static const String forceLandscape = 'krkr2_force_landscape';
 
+  /// Desktop: open the most recently played game straight away, like the
+  /// phone apps, instead of stopping at the library. On unless turned off.
+  static const String desktopAutoLaunch = 'krkr2_desktop_auto_launch';
+
   /// Desktop: use patch_emote4k.xp3 of the user when it is there. On unless it was turned off.
   static const String largePictures = 'krkr2_emote4k';
 

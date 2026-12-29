@@ -47,6 +47,14 @@ class _HomePageState extends State<HomePage> {
   String _renderer = PrefsKeys.rendererOpengl;
   String _angleBackend = PrefsKeys.angleBackendGles;
   bool _forceLandscape = true;
+  bool _desktopAutoLaunch = true;
+  bool _autoLaunched = false;
+
+  /// macOS/Linux/Windows. The desktop builds play the Windows game folder
+  /// directly; the DAT container is the phone packaging and is not offered
+  /// here any more (existing library entries pointing at one still launch).
+  static bool get _isDesktop =>
+      Platform.isMacOS || Platform.isLinux || Platform.isWindows;
 
   static String? _resolveBuiltInDylibPath() {
     if (Platform.isIOS) {
@@ -105,6 +113,7 @@ class _HomePageState extends State<HomePage> {
     _renderer = prefs.getString(PrefsKeys.renderer) ?? PrefsKeys.rendererOpengl;
     _angleBackend = prefs.getString(PrefsKeys.angleBackend) ?? PrefsKeys.angleBackendGles;
     _forceLandscape = prefs.getBool(PrefsKeys.forceLandscape) ?? true;
+    _desktopAutoLaunch = prefs.getBool(PrefsKeys.desktopAutoLaunch) ?? true;
     await _gameManager.load();
     await _gameManager.applyPendingPlaySession();
 
@@ -113,6 +122,27 @@ class _HomePageState extends State<HomePage> {
     }
 
     if (mounted) setState(() => _loading = false);
+    _maybeAutoLaunch();
+  }
+
+  /// Desktop only, once per process: go straight into the most recently
+  /// played game, as the phone apps do, instead of stopping at the library.
+  /// Returning from the game lands on the library and does not relaunch.
+  void _maybeAutoLaunch() {
+    if (!_isDesktop || !_desktopAutoLaunch || _autoLaunched || !mounted) {
+      return;
+    }
+    if (Platform.environment['KRKR2_DESKTOP_SMOKE'] == '1') return;
+    final games = _sortedGames;
+    if (games.isEmpty) return;
+    final game = games.first;
+    final exists = Directory(game.path).existsSync() ||
+        File(game.path).existsSync();
+    if (!exists) return;
+    _autoLaunched = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _launchGame(game);
+    });
   }
 
   Future<void> _initIosGamesDir() async {
@@ -184,6 +214,11 @@ class _HomePageState extends State<HomePage> {
         setState(() {});
         _showIosImportGuide();
       }
+      return;
+    }
+
+    if (_isDesktop) {
+      await _addGameDirectory();
       return;
     }
 
@@ -275,11 +310,11 @@ class _HomePageState extends State<HomePage> {
     'flutter_engine_bridge',
   );
 
-  /// An archive of the game for Windows, or the data file of the phones; never a patch.
+  /// An archive of the game for Windows; never a patch, and never the
+  /// phone DAT container, which desktop no longer offers.
   static bool _isDesktopBase(String path) {
     final String name = p.basename(path).toLowerCase();
-    return (name.endsWith('.xp3') || name.endsWith('.dat')) &&
-        !name.startsWith('patch');
+    return name.endsWith('.xp3') && !name.startsWith('patch');
   }
 
   Future<void> _addGameArchive() async {
@@ -377,7 +412,7 @@ class _HomePageState extends State<HomePage> {
       () => FilePicker.platform.pickFiles(
         dialogTitle: l10n.selectGameArchive,
         type: FileType.custom,
-        allowedExtensions: ['xp3', 'XP3', 'dat', 'DAT'],
+        allowedExtensions: ['xp3', 'XP3'],
         allowMultiple: true,
       ),
     );
@@ -690,6 +725,11 @@ class _HomePageState extends State<HomePage> {
     final idx = _gameManager.games.indexWhere((g) => g.path == addedPath);
     if (idx < 0 || !mounted) return;
     final game = _gameManager.games[idx];
+    if (_isDesktop) {
+      _autoLaunched = true;
+      _launchGame(game);
+      return;
+    }
     final shouldScrape = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
@@ -983,7 +1023,7 @@ class _HomePageState extends State<HomePage> {
           : FloatingActionButton.extended(
               onPressed: _addGame,
               icon: const Icon(Icons.add),
-              label: Text(l10n.addGame),
+              label: Text(_isDesktop ? l10n.selectGameDirectory : l10n.addGame),
             ),
     );
   }
@@ -1039,7 +1079,9 @@ class _HomePageState extends State<HomePage> {
                 return _CoverCard(
                   game: game,
                   l10n: l10n,
-                  onTap: () => _openGameDetail(game),
+                  onTap: () =>
+                      _isDesktop ? _launchGame(game) : _openGameDetail(game),
+                  onDetail: () => _openGameDetail(game),
                   onRename: () => _renameGame(game),
                   onRemove: () => _removeGame(game),
                   onSetCover: () => _setCoverImage(game),
@@ -1060,6 +1102,7 @@ class _CoverCard extends StatelessWidget {
     required this.game,
     required this.l10n,
     required this.onTap,
+    required this.onDetail,
     required this.onRename,
     required this.onRemove,
     required this.onSetCover,
@@ -1069,6 +1112,7 @@ class _CoverCard extends StatelessWidget {
   final GameInfo game;
   final AppLocalizations l10n;
   final VoidCallback onTap;
+  final VoidCallback onDetail;
   final VoidCallback onRename;
   final VoidCallback onRemove;
   final VoidCallback onSetCover;
@@ -1091,6 +1135,8 @@ class _CoverCard extends StatelessWidget {
         offset.dy + box.size.height,
       ),
       items: [
+        PopupMenuItem(
+            value: 'detail', child: _menuTile(Icons.info_outline, l10n.gameDetails)),
         PopupMenuItem(value: 'cover', child: _menuTile(Icons.image, l10n.setCover)),
         PopupMenuItem(value: 'rename', child: _menuTile(Icons.edit, l10n.rename)),
         PopupMenuItem(
@@ -1108,6 +1154,8 @@ class _CoverCard extends StatelessWidget {
     ).then((value) {
       if (value == null) return;
       switch (value) {
+        case 'detail':
+          onDetail();
         case 'cover':
           onSetCover();
         case 'rename':

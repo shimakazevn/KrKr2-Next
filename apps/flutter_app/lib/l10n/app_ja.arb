@@ -155,5 +155,6 @@
 
   "scrapeAfterAddPrompt": "このゲームの情報を取得しますか？「はい」で検索して名前とカバーを設定します。",
   "scrapeAfterAddNo": "いいえ",
-  "scrapeAfterAddYes": "はい"
+  "scrapeAfterAddYes": "はい",
+  "gameDetails": "ゲーム詳細"
 }
