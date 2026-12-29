@@ -941,7 +941,7 @@ bool tTVPBaseBitmap::CopyRect(tjs_int x, tjs_int y, const iTVPBaseBitmap *ref,
         TVPEndThreadTask();
 #endif
     // Always use this bitmap's own render manager.
-    iTVPRenderManager *mgr = TVPGetRenderManager();
+    iTVPRenderManager *mgr = GetRenderManager();
     iTVPRenderMethod *method;
     switch(plane) {
         case TVP_BB_COPY_MAIN: {
@@ -967,7 +967,7 @@ bool tTVPBaseBitmap::CopyRect(tjs_int x, tjs_int y, const iTVPBaseBitmap *ref,
         if (srcpix) {
             converted_src = mgr->CreateTexture2D(
                 srcpix, src_tex_raw->GetPitch(), sw, sh,
-                TVPTextureFormat::RGBA);
+                src_tex_raw->GetFormat());
             src_tex_raw = converted_src;
         }
     }
@@ -1064,30 +1064,46 @@ bool iTVPBaseBitmap::CopyRect(tjs_int x, tjs_int y, const iTVPBaseBitmap *ref,
     if(refrect.top >= refrect.bottom)
         return false; // not drawable
 
+    iTVPRenderManager *mgr = GetRenderManager();
     iTVPRenderMethod *method;
     switch(plane) {
         case TVP_BB_COPY_MAIN: {
-            static iTVPRenderMethod *_method =
-                TVPGetRenderManager()->GetRenderMethod("CopyColor");
-            method = _method;
+            method = mgr->GetRenderMethod("CopyColor");
         } break;
         case TVP_BB_COPY_MASK: {
-            static iTVPRenderMethod *_method =
-                TVPGetRenderManager()->GetRenderMethod("CopyMask");
-            method = _method;
+            method = mgr->GetRenderMethod("CopyMask");
         } break;
         case TVP_BB_COPY_MAIN | TVP_BB_COPY_MASK: {
-            static iTVPRenderMethod *_method =
-                TVPGetRenderManager()->GetRenderMethod("Copy");
-            method = _method;
+            method = mgr->GetRenderMethod("Copy");
         } break;
     }
+
+    // Convert source texture if it comes from a different render manager.
+    iTVPRenderManager *src_mgr = const_cast<iTVPBaseBitmap*>(
+        static_cast<const iTVPBaseBitmap*>(ref))->GetRenderManager();
+    iTVPTexture2D *src_tex_raw = ref->GetTexture();
+    iTVPTexture2D *converted_src = nullptr;
+    if (mgr != src_mgr) {
+        tjs_uint sw = ref->GetWidth();
+        tjs_uint sh = ref->GetHeight();
+        const void *srcpix = src_tex_raw->GetScanLineForRead(0);
+        if (srcpix) {
+            converted_src = mgr->CreateTexture2D(
+                srcpix, src_tex_raw->GetPitch(), sw, sh,
+                src_tex_raw->GetFormat());
+            src_tex_raw = converted_src;
+        }
+    }
+
     tRenderTexRectArray::Element src_tex[] = { tRenderTexRectArray::Element(
-        ref->GetTexture(), refrect) };
+        src_tex_raw, refrect) };
     iTVPTexture2D *reftex = GetTexture();
-    TVPGetRenderManager()->OperateRect(
+    mgr->OperateRect(
         method, GetTextureForRender(method->IsBlendTarget(), &rect), reftex,
         rect, tRenderTexRectArray(src_tex));
+    if (converted_src) {
+        converted_src->Release();
+    }
     return true;
 }
 #if 0
@@ -1523,7 +1539,7 @@ bool iTVPBaseBitmap::Blt(tjs_int x, tjs_int y, const iTVPBaseBitmap *ref,
         return false; // not drawable
 
     // Always use this bitmap's own render manager.
-    iTVPRenderManager *mgr = TVPGetRenderManager();
+    iTVPRenderManager *mgr = GetRenderManager();
     iTVPRenderMethod *rmethod = mgr->GetRenderMethod(opa, hda, method);
     if(!rmethod)
         return false;
@@ -1533,7 +1549,7 @@ bool iTVPBaseBitmap::Blt(tjs_int x, tjs_int y, const iTVPBaseBitmap *ref,
         static_cast<const iTVPBaseBitmap*>(ref))->GetRenderManager();
     const bool cover = ref->Covered && !ref->Cover.KeepAlpha && ref != this &&
         mgr == src_mgr;
-    if(mgr == src_mgr && ref != this && method == bmAlphaOnAlpha && opa == 255 && !TVPIsSoftwareRenderManager() && ref->OnlyCharacters()) {
+    if(mgr == src_mgr && ref != this && method == bmAlphaOnAlpha && opa == 255 && !mgr->IsSoftware() && ref->OnlyCharacters()) {
         TakeCharacters(*ref, refrect, rect);
         return true;
     }
@@ -1546,7 +1562,7 @@ bool iTVPBaseBitmap::Blt(tjs_int x, tjs_int y, const iTVPBaseBitmap *ref,
         if (srcpix) {
             converted_src = mgr->CreateTexture2D(
                 srcpix, src_tex_raw->GetPitch(), sw, sh,
-                TVPTextureFormat::RGBA);
+                src_tex_raw->GetFormat());
             src_tex_raw = converted_src;
         }
     }
@@ -1554,7 +1570,7 @@ bool iTVPBaseBitmap::Blt(tjs_int x, tjs_int y, const iTVPBaseBitmap *ref,
     tRenderTexRectArray::Element src_tex[] = { tRenderTexRectArray::Element(
         src_tex_raw, refrect) };
     if(method == bmCopy && opa == 255 && hda && mgr == src_mgr && ref != this &&
-       !TVPIsSoftwareRenderManager() && rect.left == 0 && rect.top == 0 &&
+       !mgr->IsSoftware() && rect.left == 0 && rect.top == 0 &&
        rect.right == bmpw && rect.bottom == bmph) {
         // Windows are composed of several full screen layers of which each hides
         // all below it: only the last one gets drawn this way.
@@ -1573,7 +1589,7 @@ bool iTVPBaseBitmap::Blt(tjs_int x, tjs_int y, const iTVPBaseBitmap *ref,
         return true;
     }
     // Small ones wait, as characters do, until somebody wants to see them: laid on two bitmaps in turn, each would take a render pass of its own.
-    if(!cover && mgr == src_mgr && ref != this && !TVPIsSoftwareRenderManager() &&
+    if(!cover && mgr == src_mgr && ref != this && !mgr->IsSoftware() &&
        static_cast<tjs_int64>(refrect.get_width()) * refrect.get_height() <= 160 * 160 && PERF_SWITCH("putoff", 1)) {
         PutOff(src_tex_raw, refrect, rect, method, opa, hda);
         return true;
@@ -2458,7 +2474,7 @@ bool iTVPBaseBitmap::StretchBlt(tTVPRect cliprect, tTVPRect destrect,
     }
 
     // Always use this bitmap's own render manager.
-    iTVPRenderManager *mgr = TVPGetRenderManager();
+    iTVPRenderManager *mgr = GetRenderManager();
     int StretchTypeId = mgr->EnumParameterID("StretchType");
     mgr->SetParameterInt(StretchTypeId, (int)type);
 
@@ -2478,7 +2494,7 @@ bool iTVPBaseBitmap::StretchBlt(tTVPRect cliprect, tTVPRect destrect,
         if (srcpix) {
             converted_src = mgr->CreateTexture2D(
                 srcpix, src_tex_raw->GetPitch(), sw, sh,
-                TVPTextureFormat::RGBA);
+                src_tex_raw->GetFormat());
             src_tex_raw = converted_src;
         }
     }
@@ -4199,7 +4215,7 @@ bool iTVPBaseBitmap::AffineBlt(tTVPRect destrect, const iTVPBaseBitmap *ref,
     // When the source bitmap comes from a different render manager we
     // instead read its pixel data back to CPU and re-upload to a
     // temporary texture created by THIS render manager.
-    iTVPRenderManager *mgr = TVPGetRenderManager();
+    iTVPRenderManager *mgr = GetRenderManager();
     int StretchTypeId = mgr->EnumParameterID("StretchType");
     mgr->SetParameterInt(StretchTypeId, (int)type);
     iTVPRenderMethod *_method = mgr->GetRenderMethod(opa, hda, method);
@@ -4222,7 +4238,7 @@ bool iTVPBaseBitmap::AffineBlt(tTVPRect destrect, const iTVPBaseBitmap *ref,
         if (srcpix) {
             converted_src = mgr->CreateTexture2D(
                 srcpix, src_tex_raw->GetPitch(), sw, sh,
-                TVPTextureFormat::RGBA);
+                src_tex_raw->GetFormat());
             src_tex_raw = converted_src;
         }
     }
@@ -4998,7 +5014,9 @@ tTVPBaseBitmap::tTVPBaseBitmap(tjs_uint w, tjs_uint h, tjs_uint bpp /*= 32*/) {
 }
 
 bool tTVPBaseBitmap::AssignBitmap(tTVPBitmap *bmp) {
-    return AssignTexture(TVPGetRenderManager()->CreateTexture2D(bmp));
+    iTVPRenderManager *mgr =
+        (!bmp->Is32bit()) ? TVPGetSoftwareRenderManager() : TVPGetRenderManager();
+    return AssignTexture(mgr->CreateTexture2D(bmp));
 }
 
 iTVPRenderManager *tTVPBaseBitmap::GetRenderManager() {

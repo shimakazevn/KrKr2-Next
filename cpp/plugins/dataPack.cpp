@@ -176,8 +176,11 @@ struct dataPackScripts {
         return TJS_S_OK;
     }
 
+    static constexpr char kThumbTrailerMagic[8] = { 'K', 'B', 'A', 'D', 'T', 'R', 'L', '1' };
+
     // saveDataPack(storage, data, options, thumbnail) -> octet with the file.
-    // Options and thumbnail only matter to the original format.
+    // When thumbnail is provided (JPEG/PNG octet), prepend it so Layer.loadImages
+    // reads the thumbnail directly and store the KBAD payload offset in a 16-byte trailer.
     static tjs_error TJS_INTF_METHOD saveDataPack(tTJSVariant *result, tjs_int count,
                                                   tTJSVariant **param, iTJSDispatch2 *) {
         if(count < 2)
@@ -194,6 +197,24 @@ struct dataPackScripts {
             0, TJS_W("saveStruct"), nullptr, nullptr, 2, params, param[1]->AsObjectNoAddRef());
         if(TJS_FAILED(error))
             return error;
+
+        if(count >= 4 && param[3]->Type() == tvtOctet) {
+            const tTJSVariantOctet *thumb = param[3]->AsOctetNoAddRef();
+            if(thumb && thumb->GetLength() > 0) {
+                const ttstr storage(*param[0]);
+                const tTJSVariant payloadVar = ReadOctet(storage);
+                const tTJSVariantOctet *payload = payloadVar.AsOctetNoAddRef();
+                if(payload && payload->GetLength() > 0) {
+                    std::unique_ptr<tTJSBinaryStream> out(TVPCreateStream(storage, TJS_BS_WRITE));
+                    out->WriteBuffer(thumb->GetData(), thumb->GetLength());
+                    out->WriteBuffer(payload->GetData(), payload->GetLength());
+                    const tjs_uint64 kbadOffset = thumb->GetLength();
+                    out->WriteBuffer(&kbadOffset, sizeof(kbadOffset));
+                    out->WriteBuffer(kThumbTrailerMagic, sizeof(kThumbTrailerMagic));
+                    out.reset();
+                }
+            }
+        }
         if(result)
             *result = ReadOctet(ttstr(*param[0]));
         return TJS_S_OK;
@@ -206,7 +227,30 @@ struct dataPackScripts {
         const ttstr storage(*param[0]);
         std::unique_ptr<tTJSBinaryStream> stream(TVPCreateStream(storage, TJS_BS_READ));
         tTJSVariant value;
-        if(!TJS::tTJS::LoadBinaryDictionayArray(stream.get(), &value)) {
+        bool loaded = TJS::tTJS::LoadBinaryDictionayArray(stream.get(), &value);
+        if(!loaded) {
+            const tjs_uint64 size = stream->GetSize();
+            if(size >= sizeof(tjs_uint64) + sizeof(kThumbTrailerMagic)) {
+                tjs_uint64 kbadOffset = 0;
+                char trailerMagic[sizeof(kThumbTrailerMagic)] = {};
+                stream->SetPosition(size - (sizeof(tjs_uint64) + sizeof(kThumbTrailerMagic)));
+                stream->ReadBuffer(&kbadOffset, sizeof(kbadOffset));
+                stream->ReadBuffer(trailerMagic, sizeof(trailerMagic));
+                if(std::memcmp(trailerMagic, kThumbTrailerMagic, sizeof(kThumbTrailerMagic)) == 0 &&
+                   kbadOffset < size - (sizeof(tjs_uint64) + sizeof(kThumbTrailerMagic))) {
+                    const tjs_uint64 payloadSize =
+                        (size - (sizeof(tjs_uint64) + sizeof(kThumbTrailerMagic))) - kbadOffset;
+                    std::vector<tjs_uint8> buf(static_cast<size_t>(payloadSize));
+                    stream->SetPosition(kbadOffset);
+                    stream->ReadBuffer(buf.data(), static_cast<tjs_uint>(payloadSize));
+                    tTVPMemoryStream mem;
+                    mem.WriteBuffer(buf.data(), static_cast<tjs_uint>(payloadSize));
+                    mem.SetPosition(0);
+                    loaded = TJS::tTJS::LoadBinaryDictionayArray(&mem, &value);
+                }
+            }
+        }
+        if(!loaded) {
             // An empty list written by the Windows version is this small.
             constexpr tjs_uint64 kEmptyOriginalPack = 64;
             char magic[7] = {};

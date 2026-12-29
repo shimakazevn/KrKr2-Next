@@ -75,6 +75,7 @@ private:
     };
     std::unordered_map<ttstr, tjs_uint, tNameHash> Hash;
     bool Init;
+    bool HasHashedEntries = false;
 
 public:
     ttstr ArchiveName;
@@ -84,8 +85,10 @@ public:
 
 private:
     void AddToHash();
+    bool FindWithHnpFallback(const ttstr &name, tjs_uint &out_idx);
 
 public:
+    bool HasHnpEntries();
     tTJSBinaryStream *CreateStream(const ttstr &name);
 
     bool IsExistent(const ttstr &name);

@@ -1,4 +1,5 @@
 
+#include <algorithm>
 #include "tjsCommHead.h"
 
 #include "GraphicsLoaderIntf.h"
@@ -395,8 +396,7 @@ void TVPSaveAsJPG(void *formatdata, tTJSBinaryStream *dst,
             opt.quality = 100;
     }
 
-    {
-        // EnumCallback を使ってプロパティを設定する
+    if(meta) {
         struct MetaDictionaryEnumCallback : public tTJSDispatch {
             tTVPJPGOption *opt_;
             MetaDictionaryEnumCallback(tTVPJPGOption *opt) : opt_(opt) {}
@@ -465,7 +465,7 @@ void TVPSaveAsJPG(void *formatdata, tTJSBinaryStream *dst,
     tTJSBinaryStream *stream = dst;
     struct jpeg_compress_struct cinfo;
 
-    size_t buff_size = width * height * sizeof(tjs_uint32);
+    size_t buff_size = std::max<size_t>(width * height * sizeof(tjs_uint32), 65536);
     tjs_uint8 *dest_buf = new tjs_uint8[buff_size];
     try {
         TVPClearGraphicCache();
