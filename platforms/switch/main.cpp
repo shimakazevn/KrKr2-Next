@@ -199,12 +199,12 @@ float trigger_norm(Sint16 value) {
     return std::clamp(static_cast<float>(value) / 32767.0f, 0.0f, 1.0f);
 }
 
-struct PadState {
+struct ShellPadState {
     uint32_t buttons = 0;
 };
 
 void send_pad(SDL_GameController* pad, int32_t id, engine_handle_t engine,
-              const SurfaceSize& surface, PadState& state) {
+              const SurfaceSize& surface, ShellPadState& state) {
     std::array<float, 6> axes{};
     if (pad) {
         axes[0] = axis_norm(SDL_GameControllerGetAxis(pad, SDL_CONTROLLER_AXIS_LEFTX));
@@ -407,7 +407,7 @@ int main(int argc, char** argv) {
         }
     }
 
-    PadState pad_state;
+    ShellPadState pad_state;
     uint64_t last_ticks = SDL_GetTicks64();
     uint64_t stat_since = last_ticks;
     uint32_t stat_frames = 0, stat_shown = 0;
